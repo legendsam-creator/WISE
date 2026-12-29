@@ -127,3 +127,27 @@ See docs/WISE-N-v0.5-design-and-evaluation.md and docs/WISE-N-v0.5-results.md. R
 
 python -m pytest -q
 python -m benchmarks.robust_induction_benchmark
+
+
+---
+
+# WISE-N v0.6 — bounded relational logic and zero-shot composition
+
+v0.6 adds typed multi-hop path induction (up to three hops), positive and negated path predicates, and explicit AND/OR/NOT composition of independently learned concepts. The final Boolean expression is never shown labeled combined examples.
+
+The experiment trains alpha, beta and blocker separately, then evaluates (alpha OR beta) AND NOT blocker on held-out graph combinations. A path-feature decision-tree baseline is trained on the same independent component labels and composed with the same Boolean operators.
+
+Implementation:
+- wise_n/robust_induction_v06.py — path mining, signed path predicates, bounded concept induction, Boolean expression trees and a matched path-decision-tree baseline.
+- wise_n/robust_data_v06.py — component and held-out composition data generators.
+- tests/test_robust_induction_v06.py — multi-hop, negation, composition, baseline and validation tests.
+- benchmarks/relational_logic_v06_benchmark.py — five-seed, zero-combined-label transfer benchmark.
+- .github/workflows/wise-n-v06.yml — CI with a 2 GiB per-process virtual-address-space limit.
+
+The current experiment remains symbolic induction over observed paths and a fixed ontology. It is not unrestricted language understanding, autonomous primitive discovery, unbounded recursion, or evidence of frontier intelligence. Hosted process RSS does not establish physical Raspberry Pi 2 GB readiness.
+
+Reproduce with:
+python -m pytest -q
+python -m benchmarks.relational_logic_v06_benchmark
+
+See docs/WISE-N-v0.6-design-and-evaluation.md and docs/WISE-N-v0.6-results.md.
