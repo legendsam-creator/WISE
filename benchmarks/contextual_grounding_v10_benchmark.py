@@ -10,6 +10,36 @@ from wise_n.contextual_grounding_v10 import ContextualLexicon
 from wise_n.system_v10 import WISENContextual
 
 
+def training_rows():
+    rows = []
+    aliases = {
+        "attr:blue": ["blue", "cobalt", "azure", "cerulean"],
+        "attr:red": ["red", "crimson", "scarlet"],
+        "attr:green": ["green", "jade", "emerald"],
+        "attr:silver": ["silver", "metallic", "chrome"],
+        "type:stone": ["stone", "rock", "boulder", "pebble"],
+        "type:tree": ["tree", "oak", "cedar"],
+        "type:device": ["device", "machine"],
+        "type:guardian": ["guardian", "sentinel"],
+        "type:tower": ["tower", "spire"],
+        "rel:connected_to": ["connected", "touching", "linked", "joined"],
+        "rel:protected_by": ["protected", "guarded", "shielding", "shielded"],
+        "rel:adjacent_to": ["adjacent", "beside", "near"],
+    }
+    for label, words in aliases.items():
+        for word in words:
+            rows.extend([(word, label, "known example of " + word)] * 2)
+    rows.extend([
+        ("glimmerstone", "type:stone", "The glimmerstone was a hard mineral rock."),
+        ("glimmerstone", "type:stone", "A glimmerstone is a small stone found outdoors."),
+        ("ceruleaf", "attr:blue", "The ceruleaf colour looked blue in daylight."),
+        ("ceruleaf", "attr:blue", "A ceruleaf object has a blue surface."),
+        ("snarled", "rel:connected_to", "The cable snarled around the post and joined it."),
+        ("snarled", "rel:connected_to", "The branches snarled together and became connected."),
+    ])
+    return rows
+
+
 CASES = [
     ("Count the cobalt boulders touching crimson oaks.",
      ("count", "stone", "blue", (("connected_to", "tree", "red"),))),

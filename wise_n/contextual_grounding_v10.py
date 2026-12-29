@@ -18,9 +18,9 @@ CONTEXT_STOP_WORDS = set(
     "what which who whose how there here are".split()
 )
 ACTION_PATTERNS = (
-    (re.compile(r"^(?:how many|count|number of|give the number of|what is the number of|what number of|total)\\b", re.I), "count"),
-    (re.compile(r"^(?:list|show|find|identify|name|return|give me)\\b", re.I), "list"),
-    (re.compile(r"^(?:does there exist|is there|are there|do any|does any|check whether|check if|whether any)\\b", re.I), "exists"),
+    (re.compile(r"^(?:how many|count|number of|give the number of|what is the number of|what number of|total)\b", re.I), "count"),
+    (re.compile(r"^(?:list|show|find|identify|name|return|give me)\b", re.I), "list"),
+    (re.compile(r"^(?:does there exist|is there|are there|do any|does any|check whether|check if|whether any)\b", re.I), "exists"),
 )
 
 
@@ -265,7 +265,7 @@ def parse_contextual_query(text: str, lexicon: ContextualLexicon):
 
     grounded, unresolved = lexicon.ground_with_status(stripped)
     filler = CONTEXT_STOP_WORDS
-    unknown = [(word, status) for word, status in unresolved if word not in filler]
+    unknown = [(word, status) for word, status in unresolved\n               if word not in filler and not lexicon.is_context_feature(word)]
     if unknown:
         ambiguous = [word for word, status in unknown if status.startswith("ambiguous")]
         if ambiguous:
