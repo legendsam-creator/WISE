@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from typing import Iterable
 
 from .composition import ConceptQuery, RelationConstraint
-from .grounder import PRIMITIVES
+from .ontology import PRIMITIVES
 from .world import Edge, Node, World
 
 ATTRS = tuple(k.removeprefix("attr:") for k in PRIMITIVES if k.startswith("attr:"))
