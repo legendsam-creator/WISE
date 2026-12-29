@@ -14,7 +14,7 @@ Can WISE infer reusable multi-hop relational concepts from separate labeled exam
 - RelationalConceptLibrary stores independently induced concepts and composes them without joint labels.
 - PathDecisionTree is a matched baseline that learns each component from the same component examples and path vocabulary, then uses the same Boolean composition.
 
-The learner is not given the generator's path definitions. It only receives labeled relational graphs. The test expression is (alpha OR beta) AND NOT blocker; alpha, beta and blocker are each trained independently. The combined expression receives zero training examples.
+The learner is not given the generator's path definitions. It only receives labeled relational graphs. The test expression is (alpha OR beta) AND NOT blocker; alpha, beta and blocker are each trained independently. The combined expression receives zero training examples. The component path sequences are present in their respective component training sets; the novel part is the final Boolean combination, not an unseen primitive relation sequence.
 
 ## Benchmark
 
