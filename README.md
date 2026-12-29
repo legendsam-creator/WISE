@@ -167,3 +167,23 @@ v0.7 adds a bounded symbolic primitive-inventory stage. It identifies opaque sym
 The benchmark uses five seeds, three separately labeled concepts per seed, and held-out graphs with fresh identifiers and distractor layouts. The report measures accuracy, balanced accuracy, induction time, inventory size and process RSS.
 
 Important boundary: this is structural role discovery and robustness to opaque labels, not natural-language meaning discovery. It does not infer synonyms or learn semantic equivalence between unrelated symbols. See docs/WISE-N-v0.7-design-and-evaluation.md and docs/WISE-N-v0.7-results.md.
+
+
+---
+
+# WISE-N v0.8 — bounded behavioral relation-equivalence
+
+v0.8 adds a compact symbolic discovery layer that compares opaque relation labels by their observed root-relative typed contexts and their occurrence rates in positive and negative examples. It masks missing relation evidence, skips missing labels, applies conservative complete-link grouping, and canonicalizes the relations only when the evidence passes bounded similarity and prevalence checks.
+
+**v0.8 validation:** GitHub Actions run [52606023076](https://github.com/legendsam-creator/WISE/actions/runs/52606023076) passed the full suite (48 tests) and the five-seed benchmark under a 2 GiB per-process virtual-address-space cap.
+
+Across five seeds and 640 held-out synthetic examples:
+- All three expected relation aliases were recovered in all five seeds.
+- Alias-pair precision and recall were both 100%, with no decoy merges.
+- The downstream bounded path inducer achieved 100% held-out accuracy after canonicalization.
+- Mean equivalence discovery took 1.382 ms; mean downstream induction took 2.737 ms.
+- Peak hosted-process RSS was 35.98 MiB.
+
+**Important boundary:** this is observational equivalence over sampled synthetic typed contexts, not unrestricted synonym learning or natural-language understanding. The benchmark uses three aliases of a single fixture relation, a same-context decoy, 8% unknown evidence, 4% label noise, and 4% missing labels. It does not establish general intelligence or physical Raspberry Pi readiness. No neural model or trainable neural parameters were added.
+
+See docs/WISE-N-v0.8-design-and-evaluation.md and docs/WISE-N-v0.8-results.md.
