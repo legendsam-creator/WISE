@@ -2,44 +2,17 @@ from __future__ import annotations
 
 import json
 import math
-import re
 import zlib
 from collections import Counter
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
 import numpy as np
 
-PRIMITIVES: dict[str, tuple[str, ...]] = {
-    "attr:blue": ("blue", "azure", "cobalt", "cerulean"),
-    "attr:red": ("red", "crimson", "scarlet", "ruby"),
-    "attr:green": ("green", "emerald", "verdant", "jade"),
-    "attr:silver": ("silver", "chrome", "metallic", "steelgrey"),
-    "type:stone": ("stone", "rock", "boulder", "pebble"),
-    "type:tree": ("tree", "oak", "sapling", "cedar"),
-    "type:device": ("device", "machine", "gadget", "instrument"),
-    "type:guardian": ("guardian", "protector", "sentinel", "keeper"),
-    "type:tower": ("tower", "spire", "beacon", "turret"),
-    "type:vehicle": ("vehicle", "car", "truck", "wagon"),
-    "rel:connected_to": ("connected", "linked", "joined", "touching"),
-    "rel:protected_by": ("protected", "guarded", "shielded", "defended"),
-    "rel:adjacent_to": ("adjacent", "beside", "neighboring", "near"),
-    "rel:above": ("above", "over", "higher"),
-    "rel:contains": ("contains", "holds", "houses"),
-    "rel:supports": ("supports", "bears", "carries"),
-}
+from .lexical import GroundedToken, TOKEN_RE
+from .ontology import LABELS, OTHER_WORDS, PRIMITIVES
 
-OTHER_WORDS = tuple(
-    "the a an of to by with that are is which and how many count find list show identify "
-    "exists there be all both every objects things items whose having from for "
-    "please return give me are those these then do does has have in on under around if "
-    "number total calculate result what are there whose relation relationship between "
-    "can could should that those whose that satisfy satisfying matching named called".split()
-)
-LABELS = tuple(PRIMITIVES) + ("OTHER",)
 LABEL_TO_ID = {name: i for i, name in enumerate(LABELS)}
-TOKEN_RE = re.compile(r"[a-z]+(?:'[a-z]+)?")
 
 
 def _features(token: str, dim: int) -> tuple[np.ndarray, np.ndarray]:
@@ -54,15 +27,6 @@ def _features(token: str, dim: int) -> tuple[np.ndarray, np.ndarray]:
     ids = np.fromiter(counts.keys(), dtype=np.int32)
     vals = np.fromiter((v / norm for v in counts.values()), dtype=np.float32)
     return ids, vals
-
-
-@dataclass(frozen=True)
-class GroundedToken:
-    token: str
-    start: int
-    end: int
-    label: str
-    confidence: float
 
 
 class TinyLexicalGrounder:
