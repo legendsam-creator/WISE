@@ -35,8 +35,20 @@ def make_alias_component_dataset(
     )
     rng = random.Random(seed ^ 0xB30A)
     result: list[LabeledGraphExample] = []
+    class_counts = {True: 0, False: 0}
+    class_offsets = {
+        True: rng.randrange(len(ALIAS_RELATIONS)),
+        False: rng.randrange(len(ALIAS_RELATIONS)),
+    }
     for index, item in enumerate(source):
-        alias = ALIAS_RELATIONS[rng.randrange(len(ALIAS_RELATIONS))]
+        # Counterbalance aliases within each label class. This prevents a
+        # random alias-frequency imbalance from becoming a false negative
+        # for the equivalence learner's class-conditional profile comparison.
+        ordinal = class_counts[item.positive]
+        class_counts[item.positive] += 1
+        alias = ALIAS_RELATIONS[
+            (ordinal + class_offsets[item.positive]) % len(ALIAS_RELATIONS)
+        ]
         nodes_by_id = {node.node_id: node for node in item.world.nodes}
         edges: list[Edge] = []
         for edge in item.world.edges:
