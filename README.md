@@ -215,3 +215,16 @@ Across 1,200 held-out generated instructions containing 3–4 relational constra
 - All three unsupported/malformed request controls were refused.
 
 The lexicon was trained on 122 individual word-to-primitive examples and saw zero complete queries. This is supervised exact lexical association plus controlled-English composition, not unrestricted natural-language understanding. The fixed ontology, grammar and templates remain assumptions of the experiment. See docs/WISE-N-v0.9-results.md.
+
+
+---
+
+# WISE-N v1.0 — contextual vocabulary learning
+
+v1.0 adds an incremental, open-label lexical learner that accepts new word-to-concept examples, stores multiple senses for ambiguous words, and uses sparse surrounding-context evidence to resolve them. The new route is separate from v0.9 and does not import the fixed v0.9 primitive inventory.
+
+The semantic parser is broader than the exact v0.9 lexicon: it accepts human-written paraphrases, newly taught aliases, and simple queries without relation constraints. It still uses a bounded shallow action/entity/relation grammar; this is not unrestricted language understanding.
+
+The v1.0 gate checks two context-specific senses of bank, new terms taught from a few examples, eight human-authored English instructions, independent evaluator verification, and refusal when evidence is insufficient. The prompts are authored evaluation items, not an independently collected language corpus.
+
+See docs/WISE-N-v1.0-design-and-evaluation.md and docs/WISE-N-v1.0-results.md. No pretrained model, embeddings, external LLM, NumPy, or trainable neural parameters are used by this research route.
