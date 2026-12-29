@@ -270,6 +270,10 @@ class RelationalConceptInducer:
         return concept
 
 
+# Public name used by the v0.6 tests and benchmark.
+PathConceptInducer = RelationalConceptInducer
+
+
 @dataclass(frozen=True)
 class LogicExpression:
     """A Boolean expression tree over independently induced relational concepts."""
