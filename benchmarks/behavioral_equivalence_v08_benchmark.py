@@ -122,6 +122,36 @@ def run_seed(seed: int) -> dict:
         "unlabeled_examples_skipped": discovery.skipped_unlabeled_examples,
         "discovery_ms": discovery_ms,
         "discovered_groups": [list(group.relations) for group in discovery.groups],
+        "relation_profiles": [
+            {
+                "relation": p.relation,
+                "observed_positive": p.observed_positive,
+                "observed_negative": p.observed_negative,
+                "positive_support": p.positive_support,
+                "negative_support": p.negative_support,
+                "positive_rate": p.positive_rate,
+                "negative_rate": p.negative_rate,
+                "positive_contexts": [
+                    {"context": repr(context), "count": count}
+                    for context, count in p.positive_contexts
+                ],
+                "negative_contexts": [
+                    {"context": repr(context), "count": count}
+                    for context, count in p.negative_contexts
+                ],
+            }
+            for p in discovery.profiles
+        ],
+        "pair_scores": [
+            {
+                "first": pair.first,
+                "second": pair.second,
+                "similarity": pair.similarity,
+                "positive_rate_delta": pair.positive_rate_delta,
+                "negative_rate_delta": pair.negative_rate_delta,
+            }
+            for pair in discovery.pair_scores
+        ],
         "pair_metrics": pairs,
         "all_aliases_recovered": recovered,
         "canonical_induction_ms": canonical_induction_ms,
@@ -173,6 +203,8 @@ def main() -> None:
             "Hosted x86-64 RSS and a per-process VM cap are not a physical Raspberry Pi deployment test.",
         ],
     }
+
+    print(json.dumps(report, indent=2), flush=True)
 
     if not report["aggregate"]["all_aliases_recovered"]:
         raise AssertionError("behavioral-equivalence benchmark failed to recover the alias group")
