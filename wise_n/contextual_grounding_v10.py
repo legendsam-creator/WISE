@@ -220,8 +220,14 @@ class ContextualLexicon:
         return sum(self._examples.values())
 
     @property
-    def parameter_count(self) -> int:
+    def trainable_neural_parameter_count(self) -> int:
         return 0
+
+    @property
+    def stored_count_values(self) -> int:
+        lexical = sum(sum(counts.values()) for counts in self._label_counts.values())
+        contextual = sum(sum(counts.values()) for counts in self._context_counts.values())
+        return lexical + contextual
 
     def to_dict(self) -> dict:
         return {
@@ -230,7 +236,7 @@ class ContextualLexicon:
             "ambiguous_vocabulary": list(self.ambiguous_vocabulary),
             "example_count": self.example_count,
             "label_count": sum(len(rows) for rows in self._label_counts.values()),
-            "trainable_numeric_parameters": 0,
+            "trainable_neural_parameter_count": 0,\n            "stored_count_values": self.stored_count_values,
             "min_support": self.min_support,
             "confidence_threshold": self.confidence_threshold,
             "margin_threshold": self.margin_threshold,
