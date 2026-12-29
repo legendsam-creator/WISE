@@ -187,3 +187,16 @@ Across five seeds and 640 held-out synthetic examples:
 **Important boundary:** this is observational equivalence over sampled synthetic typed contexts, not unrestricted synonym learning or natural-language understanding. The benchmark uses three aliases of a single fixture relation, a same-context decoy, 8% unknown evidence, 4% label noise, and 4% missing labels. It does not establish general intelligence or physical Raspberry Pi readiness. No neural model or trainable neural parameters were added.
 
 See docs/WISE-N-v0.8-design-and-evaluation.md and docs/WISE-N-v0.8-results.md.
+
+
+---
+
+# WISE-N v0.9 — symbolic language-to-TaskIR grounding
+
+v0.9 adds a separate symbolic interpretation route. It maps observed one-word aliases to the existing primitive ontology, composes them through the controlled-English query grammar, and emits the existing `WISE.ConceptQuery.v1` TaskIR. Conflicting aliases, unsupported content words, insufficiently supported tokens, and unconsumed semantic tokens are rejected rather than guessed.
+
+**Non-neural execution route:** v0.9 uses a finite exact lexicon and a bounded parser. It has zero trainable numeric parameters and does not import NumPy or load the legacy TinyLexicalGrounder. The older v0.3 learned path remains available separately.
+
+The evaluation uses lexical examples only for training (zero complete queries), then tests 1,200 generated 3–4-constraint instructions. It compares against a narrow exact-query memorizer that sees 1–2-constraint examples. This is a controlled-English compositional test, not unrestricted natural-language understanding.
+
+See docs/WISE-N-v0.9-design-and-evaluation.md and docs/WISE-N-v0.9-results.md.
