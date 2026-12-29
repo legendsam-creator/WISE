@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pytest
+from dataclasses import replace
 
 from wise_n.robust_induction_v06 import PathConceptInducer
 from wise_n.robust_data_v06 import make_component_dataset
@@ -51,9 +52,16 @@ def test_transform_rejects_unseen_symbol_instead_of_silently_mapping_it():
     examples = make_component_dataset("beta", positives=8, negatives=8, seed=707)
     inventory = discover_primitive_inventory(examples)
     opaque = OpaqueVocabulary.from_inventory(inventory, seed=708)
-    novel = make_component_dataset("blocker", positives=2, negatives=2, seed=709)
+    novel = make_component_dataset("beta", positives=2, negatives=2, seed=709)
+    first = novel[0]
+    assert first.world.edges
+    changed_world = replace(
+        first.world,
+        edges=(replace(first.world.edges[0], relation="never_seen_relation"),) + first.world.edges[1:],
+    )
+    changed = [replace(first, world=changed_world)]
     with pytest.raises(ValueError, match="absent from the discovered inventory"):
-        opaque.transform_examples(novel)
+        opaque.transform_examples(changed)
 
 
 def test_inventory_rejects_empty_training_data():
