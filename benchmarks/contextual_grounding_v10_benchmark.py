@@ -114,7 +114,8 @@ def main() -> None:
             "explicit_word_context_examples": lexicon.example_count,
             "learned_vocabulary": lexicon.vocabulary_size,
             "new_words_added_after_v0_9": ["glimmerstone", "ceruleaf", "snarled"],
-            "trainable_neural_parameters": lexicon.trainable_neural_parameter_count,\n            "stored_count_values": lexicon.stored_count_values,
+            "trainable_neural_parameters": lexicon.trainable_neural_parameter_count,
+            "stored_count_values": lexicon.stored_count_values,
             "numpy_loaded": "numpy" in sys.modules,
         },
         "human_written_instruction_evaluation": {
