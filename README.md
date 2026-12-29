@@ -154,3 +154,16 @@ Important limitation: the final Boolean combination was unseen, but its constitu
 See docs/WISE-N-v0.6-design-and-evaluation.md and docs/WISE-N-v0.6-results.md. Reproduce with:
 python -m pytest -q
 python -m benchmarks.relational_logic_v06_benchmark
+
+
+---
+
+# WISE-N v0.7 — structural primitive discovery
+
+v0.7 adds a bounded symbolic primitive-inventory stage. It identifies opaque symbols by their structural roles in graph data (node type, node attribute, or edge relation), remaps those symbols to randomized opaque identifiers, and tests whether the existing symbolic path inducer still learns the component rules.
+
+**No neural model was added.** This stage adds no trainable parameters, pretrained checkpoint, embedding model, tokenizer model, or external LLM. The implementation uses finite vocabularies, deterministic remapping, bounded path search and symbolic induction.
+
+The benchmark uses five seeds, three separately labeled concepts per seed, and held-out graphs with fresh identifiers and distractor layouts. The report measures accuracy, balanced accuracy, induction time, inventory size and process RSS.
+
+Important boundary: this is structural role discovery and robustness to opaque labels, not natural-language meaning discovery. It does not infer synonyms or learn semantic equivalence between unrelated symbols. See docs/WISE-N-v0.7-design-and-evaluation.md and docs/WISE-N-v0.7-results.md.
