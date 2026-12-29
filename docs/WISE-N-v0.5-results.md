@@ -40,3 +40,8 @@ WISE recovered the intended conjunction under the tested label-noise levels. Its
 - No disjunction, negation, recursive or multi-hop rule induction, novel primitive discovery, unrestricted language grounding, or frontier-reasoning claim is supported.
 - The Gini tree is one matched baseline, not a broad benchmark against ILP, Bayesian program learning, or compact neural models.
 - CI's 2 GiB limit applies to a single Linux process virtual address space. RSS is a hosted x86-64 process measurement, not a physical Raspberry Pi whole-device test.
+
+
+## Abstention accounting
+
+Across the nine partially observed evaluations, WISE's answered predictions were all correct (100% selective accuracy), but it answered only 76.46% of cases. The Gini tree answered 100% of cases and averaged 88.40% balanced accuracy. The tree therefore had better overall coverage-adjusted accuracy, while WISE was more conservative. WISE's abstention is a deterministic consequence of missing a required relation predicate; it is not a calibrated probability estimate.
