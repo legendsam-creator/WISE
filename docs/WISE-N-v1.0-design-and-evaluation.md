@@ -22,7 +22,7 @@ Advance beyond v0.9's exact fixed lexicon by learning word-to-concept associatio
 
 ## Non-neural/resource properties
 
-The route uses Python's standard library and the existing token data structure. It has no trainable numeric neural parameters, pretrained model, embeddings, external LLM, or NumPy dependency. The sparse context-count store grows with examples and vocabulary; memory still needs measurement on target hardware.
+The route uses Python's standard library and the existing token data structure. It has no neural weights, pretrained model, embeddings, external LLM, or NumPy dependency. It does store learned integer frequency counts for word labels and context features; these are statistical state, not neural weights. The sparse context-count store grows with examples and vocabulary; memory still needs measurement on target hardware. The implementation is not parameter-free: it stores discrete association and context counts.
 
 ## Known limitations
 
