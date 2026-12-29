@@ -227,4 +227,4 @@ The semantic parser is broader than the exact v0.9 lexicon: it accepts human-wri
 
 The v1.0 gate checks two context-specific senses of bank, new terms taught from a few examples, eight human-authored English instructions, independent evaluator verification, and refusal when evidence is insufficient. The prompts are authored evaluation items, not an independently collected language corpus.
 
-See docs/WISE-N-v1.0-design-and-evaluation.md and docs/WISE-N-v1.0-results.md. No pretrained model, embeddings, external LLM, NumPy, or trainable neural parameters are used by this research route.
+See docs/WISE-N-v1.0-design-and-evaluation.md and docs/WISE-N-v1.0-results.md. No pretrained model, embeddings, external LLM, NumPy, or trainable neural weights are used by this research route. It stores discrete word and context frequency counts.
