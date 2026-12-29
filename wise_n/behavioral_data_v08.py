@@ -44,11 +44,6 @@ def make_alias_component_dataset(
         # Counterbalance aliases within each label class. This prevents a
         # random alias-frequency imbalance from becoming a false negative
         # for the equivalence learner's class-conditional profile comparison.
-        ordinal = class_counts[item.positive]
-        class_counts[item.positive] += 1
-        alias = ALIAS_RELATIONS[
-            (ordinal + class_offsets[item.positive]) % len(ALIAS_RELATIONS)
-        ]
         nodes_by_id = {node.node_id: node for node in item.world.nodes}
         edges: list[Edge] = []
         for edge in item.world.edges:
@@ -60,6 +55,13 @@ def make_alias_component_dataset(
                 and target.kind == "tree"
                 and "red" in target.attributes
             ):
+                # Balance only over examples where the target relation is
+                # actually present. Negative near-miss graphs may omit it.
+                ordinal = class_counts[item.positive]
+                class_counts[item.positive] += 1
+                alias = ALIAS_RELATIONS[
+                    (ordinal + class_offsets[item.positive]) % len(ALIAS_RELATIONS)
+                ]
                 edges.append(Edge(edge.source, alias, edge.target))
             else:
                 edges.append(edge)
