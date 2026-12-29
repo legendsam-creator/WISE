@@ -131,23 +131,26 @@ python -m benchmarks.robust_induction_benchmark
 
 ---
 
+
 # WISE-N v0.6 — bounded relational logic and zero-shot composition
 
-v0.6 adds typed multi-hop path induction (up to three hops), positive and negated path predicates, and explicit AND/OR/NOT composition of independently learned concepts. The final Boolean expression is never shown labeled combined examples.
+v0.6 adds typed multi-hop path induction (up to three hops), positive and negated path predicates, and explicit AND/OR/NOT composition of independently learned concepts. The evaluation composes three learned components as (alpha OR beta) AND NOT blocker. No labeled examples of that final expression are supplied.
 
-The experiment trains alpha, beta and blocker separately, then evaluates (alpha OR beta) AND NOT blocker on held-out graph combinations. A path-feature decision-tree baseline is trained on the same independent component labels and composed with the same Boolean operators.
+## v0.6 validation
 
-Implementation:
-- wise_n/robust_induction_v06.py — path mining, signed path predicates, bounded concept induction, Boolean expression trees and a matched path-decision-tree baseline.
-- wise_n/robust_data_v06.py — component and held-out composition data generators.
-- tests/test_robust_induction_v06.py — multi-hop, negation, composition, baseline and validation tests.
-- benchmarks/relational_logic_v06_benchmark.py — five-seed, zero-combined-label transfer benchmark.
-- .github/workflows/wise-n-v06.yml — CI with a 2 GiB per-process virtual-address-space limit.
+GitHub Actions run 52599712388 completed successfully. The full repository test suite passed (33 tests) under a 2 GiB per-process virtual-address-space limit.
 
-The current experiment remains symbolic induction over observed paths and a fixed ontology. It is not unrestricted language understanding, autonomous primitive discovery, unbounded recursion, or evidence of frontier intelligence. Hosted process RSS does not establish physical Raspberry Pi 2 GB readiness.
+Across five independent seeds:
+- WISE learned alpha (three hops), beta (two hops), and blocker (two hops) independently from 432 labeled examples per seed.
+- All three exact component rules were recovered in all five seeds.
+- The final Boolean expression received zero combined-concept training examples.
+- WISE classified all 2,560 held-out composition cases correctly (100% accuracy and balanced accuracy).
+- The matched path-feature decision-tree baseline also achieved 100% accuracy. This indicates parity in this controlled benchmark, not superiority.
+- Mean time to induce all three components was about 8.10 ms per seed.
+- Peak process RSS was 38.43 MiB on the hosted x86-64 runner.
 
-Reproduce with:
+Important limitation: the final Boolean combination was unseen, but its constituent typed paths were individually represented in training examples. This is compositional generalisation over known primitives, not discovery of wholly unseen relation meanings or unseen path definitions. The data is synthetic and uses a fixed ontology. CI's 2 GiB limit is per-process virtual address space, not a physical Raspberry Pi whole-device memory test.
+
+See docs/WISE-N-v0.6-design-and-evaluation.md and docs/WISE-N-v0.6-results.md. Reproduce with:
 python -m pytest -q
 python -m benchmarks.relational_logic_v06_benchmark
-
-See docs/WISE-N-v0.6-design-and-evaluation.md and docs/WISE-N-v0.6-results.md.
