@@ -100,3 +100,30 @@ See the v0.4 design and evaluation protocol at docs/WISE-N-v0.4-design-and-evalu
 ## Next falsification gates
 
 Noisy labels; naturally distributed examples; disjunction and negation; held-out primitive relations; recursive/multi-hop induction; natural-language descriptions; strong rule-learning and compact neural baselines; and physical Raspberry Pi testing.
+
+
+---
+
+# WISE-N v0.5 — robust induction with noisy and incomplete evidence
+
+v0.5 adds a separate learner while preserving the exact v0.4 path. It distinguishes a known-false relation from unobserved relation evidence, ignores missing labels during supervised fitting, uses balanced-accuracy scoring for noisy labels, and abstains when a required predicate cannot be evaluated.
+
+A greedy Gini decision-tree baseline with true/false/unknown branches is trained on the same examples and the same primitive feature vocabulary.
+
+## v0.5 validation
+
+GitHub Actions run 52596657223 completed successfully. The full suite passed (26 tests), and the benchmark report was uploaded as the artifact named wise-n-v05-robust-induction-report.
+
+Across three seeds at each of 1%, 5%, and 10% requested label-noise rates:
+- WISE recovered the exact hidden conjunction in all 9 runs.
+- WISE and the decision-tree baseline both achieved 100% balanced accuracy on complete held-out shifted environments.
+- On partially observed shifted environments, WISE had 76.46% coverage and 100% selective accuracy: it abstained where evidence was missing and made no incorrect predictions among the cases it answered.
+- The decision tree had 100% coverage and 88.40% average balanced accuracy on those same partial tests. It answered more cases, but made some errors.
+- Peak process RSS was 38.36 MiB on the hosted x86-64 runner.
+
+This is a coverage-versus-error trade-off, not evidence that WISE outperforms the decision-tree baseline overall. The evaluation remains synthetic and uses a fixed primitive ontology. CI's 2 GiB setting is a per-process virtual-address-space limit, not a physical Raspberry Pi memory test.
+
+See docs/WISE-N-v0.5-design-and-evaluation.md and docs/WISE-N-v0.5-results.md. Reproduce with:
+
+python -m pytest -q
+python -m benchmarks.robust_induction_benchmark
