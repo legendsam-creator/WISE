@@ -2,8 +2,8 @@
 
 **Status: validated by GitHub Actions on the research branch.**
 
-- Commit tested: `8ccbc9414f283ba57886ff8077d636018ec004c5`
-- Workflow run: [52610714115](https://github.com/legendsam-creator/WISE/actions/runs/52610714115)
+- Commit tested: `8630ed016b27da1851e809967df87c3f18ee7e06`
+- Workflow run: [52610998426](https://github.com/legendsam-creator/WISE/actions/runs/52610714115)
 - Full repository test suite: **68 passed** under the workflow's 2 GiB per-process virtual-address-space limit.
 - Contextual grounding benchmark: passed; artifact: `wise-n-v10-contextual-grounding-report`.
 
@@ -20,7 +20,7 @@
 | Low-context ambiguity abstention | Passed |
 | Unknown content word refusal | Passed |
 | Trainable neural weights | 0 |
-| Stored discrete count values | 1,018 |
+| Stored discrete count values | 340 |
 | NumPy imported by v1.0 route | No |
 | Peak hosted-process RSS | 13.34 MiB |
 
