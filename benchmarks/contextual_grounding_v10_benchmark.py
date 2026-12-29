@@ -5,7 +5,6 @@ import resource
 import sys
 from pathlib import Path
 
-from tests.test_contextual_grounding_v10 import training_rows
 from wise_n.contextual_grounding_v10 import ContextualLexicon
 from wise_n.system_v10 import WISENContextual
 

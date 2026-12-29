@@ -176,6 +176,10 @@ class ContextualLexicon:
             return LexicalDecision(None, confidence, "ambiguous_context")
         return LexicalDecision(scores[0][0], confidence, "context_resolved")
 
+    def is_context_feature(self, surface: str) -> bool:
+        token = surface.casefold()
+        return any(counts.get("w:" + token, 0) > 0 for counts in self._context_counts.values())
+
     def ground_with_status(
         self, text: str
     ) -> tuple[list[GroundedToken], list[tuple[str, str]]]:
@@ -265,7 +269,8 @@ def parse_contextual_query(text: str, lexicon: ContextualLexicon):
 
     grounded, unresolved = lexicon.ground_with_status(stripped)
     filler = CONTEXT_STOP_WORDS
-    unknown = [(word, status) for word, status in unresolved\n               if word not in filler and not lexicon.is_context_feature(word)]
+    unknown = [(word, status) for word, status in unresolved
+               if word not in filler and not lexicon.is_context_feature(word)]
     if unknown:
         ambiguous = [word for word, status in unknown if status.startswith("ambiguous")]
         if ambiguous:
