@@ -4,7 +4,7 @@ import random
 from dataclasses import dataclass
 from typing import Sequence
 
-from .grounder import PRIMITIVES
+from .ontology import PRIMITIVES
 from .induction import InducedConcept, LabeledExample, Literal
 from .world import Edge, Node, World
 
