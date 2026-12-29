@@ -137,6 +137,20 @@ def test_relation_inventory_and_depth_are_bounded():
         BehavioralEquivalenceInducer(max_relations=2).induce(partial)
 
 
+
+def test_alias_fixture_counterbalances_aliases_within_each_label_class():
+    examples = make_alias_component_dataset(
+        positives=30, negatives=21, seed=827, domain="v08_counterbalance"
+    )
+    for positive, expected_each in ((True, 10), (False, 7)):
+        rows = [item for item in examples if item.positive is positive]
+        counts = {relation: 0 for relation in ALIAS_RELATIONS}
+        for item in rows:
+            for edge in item.world.edges:
+                if edge.source == item.node_id and edge.relation in counts:
+                    counts[edge.relation] += 1
+        assert set(counts.values()) == {expected_each}
+
 def test_inducer_requires_labeled_examples():
     clean = make_alias_component_dataset(
         positives=8, negatives=8, seed=826, domain="v08_empty_labels"
