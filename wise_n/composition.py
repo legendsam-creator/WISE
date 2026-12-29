@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
-from .grounder import GroundedToken, TinyLexicalGrounder
+from .lexical import GroundedToken
+
+if TYPE_CHECKING:
+    from .grounder import TinyLexicalGrounder
 
 
 @dataclass(frozen=True)
@@ -73,6 +76,18 @@ def parse_compositional_query(text: str, grounder: TinyLexicalGrounder, threshol
     if action is None:
         raise ParseError("missing leading query action (count/list/exists)")
 
+    ambiguous_checker = getattr(grounder, "ambiguous_tokens_in", None)
+    if callable(ambiguous_checker):
+        ambiguous = ambiguous_checker(stripped)
+        if ambiguous:
+            raise ParseError("ambiguous primitive word(s): " + ", ".join(sorted(set(ambiguous))))
+
+    unsupported_checker = getattr(grounder, "unsupported_tokens_in", None)
+    if callable(unsupported_checker):
+        unsupported = unsupported_checker(stripped)
+        if unsupported:
+            raise ParseError("unsupported word(s): " + ", ".join(sorted(set(unsupported))))
+
     if concept_library is not None:
         resolved = concept_library.resolve_query(stripped, action)
         if resolved is not None:
@@ -101,7 +116,9 @@ def parse_compositional_query(text: str, grounder: TinyLexicalGrounder, threshol
     base_attr_token = preceding_base_attrs[-1]
 
     constraints: list[RelationConstraint] = []
+    consumed_positions = {base_type_token.start, base_attr_token.start}
     for index, rel_token in enumerate(rels):
+        consumed_positions.add(rel_token.start)
         clause_start = rel_token.end
         clause_end = rels[index + 1].start if index + 1 < len(rels) else len(stripped)
         clause_types = [t for t in types if clause_start <= t.start < clause_end]
@@ -113,6 +130,8 @@ def parse_compositional_query(text: str, grounder: TinyLexicalGrounder, threshol
         if not preceding_target_attrs:
             raise ParseError(f"relation {rel_token.token!r} target attribute must precede its type")
         target_attr_token = preceding_target_attrs[0]
+        consumed_positions.add(target_type_token.start)
+        consumed_positions.add(target_attr_token.start)
         constraints.append(RelationConstraint(
             relation=rel_token.label.removeprefix("rel:"),
             target_type=target_type_token.label.removeprefix("type:"),
@@ -121,6 +140,9 @@ def parse_compositional_query(text: str, grounder: TinyLexicalGrounder, threshol
 
     if not constraints:
         raise ParseError("at least one relation constraint is required in v0.3")
+    unattached = [token.token for token in concepts if token.start not in consumed_positions]
+    if unattached:
+        raise ParseError("unattached semantic primitive(s): " + ", ".join(unattached))
     return ConceptQuery(
         action=action,
         base_type=base_type_token.label.removeprefix("type:"),

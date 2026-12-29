@@ -187,3 +187,31 @@ Across five seeds and 640 held-out synthetic examples:
 **Important boundary:** this is observational equivalence over sampled synthetic typed contexts, not unrestricted synonym learning or natural-language understanding. The benchmark uses three aliases of a single fixture relation, a same-context decoy, 8% unknown evidence, 4% label noise, and 4% missing labels. It does not establish general intelligence or physical Raspberry Pi readiness. No neural model or trainable neural parameters were added.
 
 See docs/WISE-N-v0.8-design-and-evaluation.md and docs/WISE-N-v0.8-results.md.
+
+
+---
+
+# WISE-N v0.9 — symbolic language-to-TaskIR grounding
+
+v0.9 adds a separate symbolic interpretation route. It maps observed one-word aliases to the existing primitive ontology, composes them through the controlled-English query grammar, and emits the existing `WISE.ConceptQuery.v1` TaskIR. Conflicting aliases, unsupported content words, insufficiently supported tokens, and unconsumed semantic tokens are rejected rather than guessed.
+
+**Non-neural execution route:** v0.9 uses a finite exact lexicon and a bounded parser. It has zero trainable numeric parameters and does not import NumPy or load the legacy TinyLexicalGrounder. The older v0.3 learned path remains available separately.
+
+The evaluation uses lexical examples only for training (zero complete queries), then tests 1,200 generated 3–4-constraint instructions. It compares against a narrow exact-query memorizer that sees 1–2-constraint examples. This is a controlled-English compositional test, not unrestricted natural-language understanding.
+
+See docs/WISE-N-v0.9-design-and-evaluation.md and docs/WISE-N-v0.9-results.md.
+
+
+## v0.9 validation
+
+GitHub Actions run [52607926707](https://github.com/legendsam-creator/WISE/actions/runs/52607926707) passed the full repository suite (60 tests) and the symbolic language-grounding benchmark under a 2 GiB per-process virtual-address-space cap.
+
+Across 1,200 held-out generated instructions containing 3–4 relational constraints:
+- Exact TaskIR: 1,200/1,200.
+- Correct answers and independent verification: 1,200/1,200.
+- Mean parser latency: 0.0753 ms; P95: 0.0926 ms.
+- Peak hosted-process RSS: 102.73 MiB.
+- Zero trainable numeric parameters; NumPy was not imported by this route.
+- All three unsupported/malformed request controls were refused.
+
+The lexicon was trained on 122 individual word-to-primitive examples and saw zero complete queries. This is supervised exact lexical association plus controlled-English composition, not unrestricted natural-language understanding. The fixed ontology, grammar and templates remain assumptions of the experiment. See docs/WISE-N-v0.9-results.md.

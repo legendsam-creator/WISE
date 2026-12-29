@@ -1,5 +1,17 @@
-"""WISE-N experimental compositional intelligence prototype."""
-from .grounder import TinyLexicalGrounder
-from .system import WISENCompositional
+"""WISE-N experimental prototype with lazy public imports.
+
+Importing the package or the v0.9 symbolic route does not load NumPy or the
+legacy numerical lexical grounder. The older learned path remains opt-in.
+"""
 
 __all__ = ["TinyLexicalGrounder", "WISENCompositional"]
+
+
+def __getattr__(name: str):
+    if name == "TinyLexicalGrounder":
+        from .grounder import TinyLexicalGrounder
+        return TinyLexicalGrounder
+    if name == "WISENCompositional":
+        from .system import WISENCompositional
+        return WISENCompositional
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
