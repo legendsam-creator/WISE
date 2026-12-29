@@ -187,7 +187,7 @@ def test_symbolic_contextual_route_does_not_import_numpy():
         "from wise_n.contextual_grounding_v10 import ContextualLexicon; "
         "from wise_n.system_v10 import WISENContextual; "
         "m=ContextualLexicon(); "
-        "assert m.parameter_count == 0; "
+        "assert m.trainable_neural_parameter_count == 0; "
         "assert 'numpy' not in sys.modules"
     )
     result = subprocess.run([sys.executable, "-c", code], capture_output=True,
