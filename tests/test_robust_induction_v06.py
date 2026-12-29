@@ -120,10 +120,13 @@ def test_inducer_rejects_positive_examples_with_conflicting_root_types():
     data = make_component_dataset("alpha", positives=8, negatives=8, seed=108)
     positives = [item for item in data if item.positive]
     altered = []
-    for item in positives:
-        nodes = list(item.world.nodes)
-        nodes[0] = replace(nodes[0], kind="vehicle")
-        altered.append(replace(item, world=replace(item.world, nodes=tuple(nodes))))
+    for index, item in enumerate(positives):
+        if index % 2 == 0:
+            nodes = list(item.world.nodes)
+            nodes[0] = replace(nodes[0], kind="vehicle")
+            altered.append(replace(item, world=replace(item.world, nodes=tuple(nodes))))
+        else:
+            altered.append(item)
     negatives = [item for item in data if not item.positive]
     with pytest.raises(ConceptInductionError):
         PathConceptInducer().induce("conflict", altered + negatives)
