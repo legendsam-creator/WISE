@@ -207,6 +207,7 @@ def _analysis_summary(analyzer: EnglishLinguisticTransfer, rows: list[tuple[str,
     upos_counts: Counter[str] = Counter()
     relation_counts: Counter[str] = Counter()
     argument_source_counts: Counter[str] = Counter()
+    before_role_counts = analyzer.summary().get("semantic_role_matching_diagnostics", {})
     for text, _ in rows:
         result = analyzer.analyze(text)
         reasoning_features = [
@@ -228,6 +229,12 @@ def _analysis_summary(analyzer: EnglishLinguisticTransfer, rows: list[tuple[str,
         upos_counts.update(token.upos for token in words)
         relation_counts.update(item.relation for item in result.arguments)
         argument_source_counts.update(item.source for item in result.arguments)
+    after_role_counts = analyzer.summary().get("semantic_role_matching_diagnostics", {})
+    role_diagnostic_delta = {
+        key: after_role_counts.get(key, 0) - before_role_counts.get(key, 0)
+        for key in sorted(set(before_role_counts) | set(after_role_counts))
+        if after_role_counts.get(key, 0) != before_role_counts.get(key, 0)
+    }
     return {
         "sentences": len(rows),
         "tokens": tokens,
@@ -240,10 +247,12 @@ def _analysis_summary(analyzer: EnglishLinguisticTransfer, rows: list[tuple[str,
             reasoning_sentences / len(rows) if rows else 0.0
         ),
         "semantic_role_reasoning_feature_count": role_candidate_count,
+        "semantic_role_matching_diagnostics": role_diagnostic_delta,
         "upos_counts": dict(upos_counts),
         "argument_relation_counts": dict(relation_counts),
         "argument_source_counts": dict(argument_source_counts),
     }
+
 
 
 def _morphology_metrics(analyzer: EnglishLinguisticTransfer, test_sentences) -> dict:
@@ -737,7 +746,7 @@ def run(
         }
 
     return {
-        "schema": "WISE.UnfamiliarDomainLinguisticTransfer.v8",
+        "schema": "WISE.UnfamiliarDomainLinguisticTransfer.v9",
         "sources": {
             "clinc150": {
                 "commit": CLINC_COMMIT, "license": "CC BY 3.0",

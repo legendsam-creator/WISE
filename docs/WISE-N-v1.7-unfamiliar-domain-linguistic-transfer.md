@@ -206,3 +206,19 @@ role-disambiguated arguments and unresolved competing matches. A nonzero role
 feature count is not itself an adoption result: the held-out benchmark and all
 predeclared false-acceptance, linguistic-quality and uplift gates remain
 authoritative.
+
+
+
+### Per-domain role-matching stage diagnostics (report schema v9)
+
+The held-out aggregate and each held-out domain now include role-matching
+stage-counter deltas measured only while analyzing that partition. The counters
+separate missing verb senses, missing participant senses, syntax-incompatible
+argument relations, absence of a compatible role link on the direct verb sense,
+and a direct role link that has no participant-path intersection.
+
+A two-hop verb-hypernym scan is included as a diagnostic only and does not emit
+features or alter model predictions. It measures whether role inheritance from
+a broader verb concept is a plausible next step without introducing that
+generalization into the current benchmark. This keeps the next implementation
+decision evidence-driven and preserves the existing held-out selection protocol.

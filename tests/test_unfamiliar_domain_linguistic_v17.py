@@ -4,6 +4,7 @@ from wise_n.linguistic_analysis_v15 import ConlluSentence, ConlluToken
 from wise_n.linguistic_transfer_v17 import EnglishLinguisticTransfer
 from benchmarks.unfamiliar_domain_linguistic_v17 import (
     _choose_margin_threshold,
+    _analysis_summary,
     _linguistic_quality_metrics,
     _score_metrics,
     _split_proxy_domain_rows,
@@ -120,3 +121,19 @@ def test_linguistic_quality_metrics_separate_inferred_coordination_from_basic_ud
     assert metrics["argument_error_diagnostics"][
         "inferred_coordination_arguments_excluded_from_basic_ud_f1"
     ] >= 1
+
+
+
+def test_analysis_summary_reports_role_diagnostic_deltas_for_its_partition():
+    sentence = ConlluSentence((
+        ConlluToken(1, "Mechanics", "mechanic", "NOUN", "Number=Plur", 2, "nsubj"),
+        ConlluToken(2, "repair", "repair", "VERB", "VerbForm=Fin", 0, "root"),
+        ConlluToken(3, "engines", "engine", "NOUN", "Number=Plur", 2, "obj"),
+        ConlluToken(4, ".", ".", "PUNCT", "_", 2, "punct"),
+    ))
+    analyzer = EnglishLinguisticTransfer().fit((sentence,))
+    summary = _analysis_summary(analyzer, [("Mechanics repair engines.", "repair_intent")])
+    diagnostics = summary["semantic_role_matching_diagnostics"]
+    # With no WordNet graph, both argument hypotheses are counted at the
+    # earliest unavailable stage. The report must expose this per partition.
+    assert diagnostics["arguments_without_graph_or_arguments"] == 2
