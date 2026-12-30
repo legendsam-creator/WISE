@@ -31,7 +31,8 @@ a gloss overlap score is a gold contextual interpretation.
 The CurriculumSampler accepts only split=train items. Its deterministic greedy
 selection combines relative ranking ambiguity, disagreement between independent
 predictors, externally supplied error signals, evidence confidence and lexical
-novelty, objective balancing, and repeated-lemma penalties. Ranking ambiguity is
+novelty, objective balancing, underrepresented target labels/senses, and
+repeated-lemma penalties. Ranking ambiguity is
 a selection heuristic, not a calibrated probability of correctness.
 
 Prediction disagreement and ranking ambiguity are computed without reading the
