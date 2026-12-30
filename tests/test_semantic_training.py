@@ -493,3 +493,43 @@ def test_curated_tasks_require_explicit_review_and_keep_separate_objectives():
             source_ref="curated/1",
             reviewer="",
         )
+
+
+def test_active_batch_can_trade_unseen_novelty_for_known_lemma_revisits():
+    pool = (
+        _manual_item("seen-bank", lemma="bank"),
+        _manual_item("unseen-shore", lemma="shore"),
+    )
+    signals = {
+        "seen-bank": TrainingSignal(
+            uncertainty=0.5, disagreement=0.4, novelty=0.0,
+            predicted_sense="finance",
+        ),
+        "unseen-shore": TrainingSignal(
+            uncertainty=0.5, disagreement=0.4, novelty=1.0,
+            predicted_sense="shore",
+        ),
+    }
+    selected = _select_active_batch(
+        pool,
+        signals,
+        budget=1,
+        novelty_weight=0.0,
+        target_diversity_weight=0.0,
+        known_lemma_support_weight=0.25,
+        lemma_rarity_weight=0.0,
+        known_lemma_keys={("bank", "n")},
+    )
+    assert [item.example_id for item in selected] == ["seen-bank"]
+
+
+def test_active_batch_policy_weights_are_bounded():
+    item = _manual_item("one", lemma="bank")
+    with pytest.raises(ValueError, match="weights must be between 0 and 1"):
+        _select_active_batch(
+            (item,),
+            {},
+            budget=1,
+            novelty_weight=1.1,
+        )
+

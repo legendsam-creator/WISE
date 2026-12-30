@@ -15,7 +15,7 @@ from pathlib import Path
 from benchmarks.semcor_wsd_v16 import load_semcor
 from wise_n.semantic_training import (
     build_word_sense_training_examples,
-    compare_adaptive_to_random_on_semcor,
+    compare_semcor_sampling_ablations,
 )
 from wise_n.word_sense_v16 import SEM_COR_COMMIT, SEM_COR_SOURCE
 from wise_n.wordnet_semantics_v15 import WORDNET_RELEASE, WordNetLexicalGraph
@@ -100,7 +100,7 @@ def evaluate(semcor_root: Path, wordnet_path: Path) -> dict:
     test_budgets = tuple(sorted({primary_budget, query_pool_count}))
 
     experiment_started = time.perf_counter()
-    comparison = compare_adaptive_to_random_on_semcor(
+    comparison = compare_semcor_sampling_ablations(
         query_pool_items,
         dev_items,
         test_items,
@@ -108,13 +108,12 @@ def evaluate(semcor_root: Path, wordnet_path: Path) -> dict:
         budgets=budgets,
         random_seeds=DEFAULT_RANDOM_SEEDS,
         primary_budget=primary_budget,
-        test_budgets=test_budgets,
     )
     experiment_seconds = time.perf_counter() - experiment_started
 
     total_seconds = time.perf_counter() - started
     report = {
-        "schema": "WISE.SemCorAdaptiveSamplingReport.v1",
+        "schema": "WISE.SemCorSamplingAblationReport.v1",
         "sources": {
             "semcor": {
                 "repository": SEM_COR_SOURCE,
@@ -174,6 +173,8 @@ def evaluate(semcor_root: Path, wordnet_path: Path) -> dict:
             "real_corpus": True,
             "document_held_out": True,
             "adaptive_selection_is_iterative": True,
+            "policy_ablation_screening_uses_development_only": True,
+            "selected_policy_is_the_only_new_policy_evaluated_on_frozen_test": True,
             "random_arms_share_the_same_seeded_bootstrap": True,
             "query_gold_labels_are_masked": True,
             "test_used_for_selection_or_tuning": False,
@@ -222,6 +223,8 @@ def main() -> None:
         "dev_examples": report["corpus"]["usable_examples"]["development"],
         "test_examples": report["corpus"]["usable_examples"]["test"],
         "primary_budget": report["experiment"]["protocol"]["primary_budget"],
+        "selected_policy": comparison["selected_policy_name"],
+        "policy_screening": comparison["policy_screening"],
         "test_budget_deltas": summary,
         "timings_seconds": report["timings_seconds"],
         "output": str(args.output),

@@ -425,15 +425,26 @@ def _select_active_batch(
     signals: Mapping[str, TrainingSignal],
     *,
     budget: int,
+    novelty_weight: float = 0.18,
+    target_diversity_weight: float = 0.02,
+    known_lemma_support_weight: float = 0.0,
+    lemma_rarity_weight: float = 0.01,
+    known_lemma_keys: Iterable[tuple[str, str]] = (),
 ) -> tuple[SemanticTrainingExample, ...]:
-    """Rank a full unlabelled candidate pool once, then take a diverse batch.
+    """Rank one label-free acquisition batch with explicit novelty/revisit weights.
 
-    This is O(N log N) for the whole batch. The generic CurriculumSampler
-    updates greedy diversity scores after each selected item and is appropriate
-    for small mixed-objective pools, but becomes O(N*K) for large WSD batches.
-    Every feature used here comes from label-free predictions or visible
-    lemma/POS metadata; target labels and annotation payloads are never read.
+    The four adjustable components trade off unseen lemma/POS discovery,
+    predicted-sense coverage within a lemma, and additional evidence for
+    lemma/POS pairs already represented in the fitted learner.
     """
+    weights = (
+        novelty_weight,
+        target_diversity_weight,
+        known_lemma_support_weight,
+        lemma_rarity_weight,
+    )
+    if any(not 0.0 <= float(weight) <= 1.0 for weight in weights):
+        raise ValueError("active-selection weights must be between 0 and 1")
     pool = tuple(candidates)
     if any(item.split != "train" for item in pool):
         raise ValueError("active selection accepts training examples only")
@@ -444,6 +455,7 @@ def _select_active_batch(
     if not pool:
         return ()
 
+    known_keys = set(known_lemma_keys)
     predicted_groups = Counter(
         (item.lemma_key, signals[item.example_id].predicted_sense)
         for item in pool
@@ -466,13 +478,17 @@ def _select_active_batch(
                 group_count / max(1, group_max.get(item.lemma_key, group_count))
             )
         lemma_rarity = 1.0 / max(1.0, lemma_totals[item.lemma_key] ** 0.5)
+        metadata = item.metadata_map
+        learner_key = (metadata.get("lemma", ""), metadata.get("pos", ""))
+        known_lemma_support = 1.0 if learner_key in known_keys else 0.0
         score = (
             0.42 * signal.uncertainty
             + 0.32 * signal.disagreement
-            + 0.18 * signal.novelty
+            + novelty_weight * signal.novelty
             + 0.05 * signal.error
-            + 0.02 * target_rarity
-            + 0.01 * lemma_rarity
+            + target_diversity_weight * target_rarity
+            + known_lemma_support_weight * known_lemma_support
+            + lemma_rarity_weight * lemma_rarity
         )
         ranked.append((score, item.example_id, item))
     ranked.sort(key=lambda row: (-row[0], row[1]))
@@ -490,6 +506,11 @@ def compare_adaptive_to_random_on_semcor(
     primary_budget: int,
     test_budgets: Sequence[int] | None = None,
     alpha: float = 0.25,
+    novelty_weight: float = 0.18,
+    target_diversity_weight: float = 0.02,
+    known_lemma_support_weight: float = 0.0,
+    lemma_rarity_weight: float = 0.01,
+    policy_name: str = "adaptive_baseline",
 ) -> dict:
     """Run iterative label-free active selection against matched random subsets.
 
@@ -623,6 +644,11 @@ def compare_adaptive_to_random_on_semcor(
                     adaptive_remaining,
                     selection_signals,
                     budget=additional,
+                    novelty_weight=novelty_weight,
+                    target_diversity_weight=target_diversity_weight,
+                    known_lemma_support_weight=known_lemma_support_weight,
+                    lemma_rarity_weight=lemma_rarity_weight,
+                    known_lemma_keys=adaptive_model.training_keys,
                 )
                 if len(chosen) != additional:
                     raise ValueError("adaptive sampler returned an incomplete batch")
@@ -740,7 +766,17 @@ def compare_adaptive_to_random_on_semcor(
     return {
         "schema": "WISE.SemCorAdaptiveSamplingReport.v1",
         "selection_policy": {
-            "adaptive": "iterative_one_pass_ranked_batch_model_uncertainty_disagreement_novelty_predicted_sense_diversity",
+            "adaptive": "iterative_one_pass_ranked_batch_model_uncertainty_disagreement_novelty_predicted_sense_diversity_known_lemma_revisit",
+            "adaptive_policy_name": policy_name,
+            "adaptive_score_weights": {
+                "uncertainty": 0.42,
+                "disagreement": 0.32,
+                "error": 0.05,
+                "unseen_lemma_pos_novelty": novelty_weight,
+                "predicted_sense_rarity_within_lemma": target_diversity_weight,
+                "known_lemma_pos_revisit": known_lemma_support_weight,
+                "lemma_rarity": lemma_rarity_weight,
+            },
             "adaptive_batch_complexity": "O(N log N) per acquisition batch",
             "random": "seeded_random_order",
             "shared_bootstrap_per_seed": True,
@@ -789,3 +825,140 @@ def compare_adaptive_to_random_on_semcor(
         "paired_test_deltas": paired_deltas,
         "paired_test_summary": summaries,
     }
+
+
+def compare_semcor_sampling_ablations(
+    train_examples: Iterable[SemanticTrainingExample],
+    development_examples: Iterable[SemanticTrainingExample],
+    test_examples: Iterable[SemanticTrainingExample],
+    graph: WordNetLexicalGraph,
+    *,
+    budgets: Sequence[int],
+    random_seeds: Sequence[int] = (11, 29, 47),
+    primary_budget: int,
+    alpha: float = 0.25,
+) -> dict:
+    """Screen predeclared active-sampling policies on dev, then test one policy.
+
+    All corpus examples and the WordNet graph are supplied by the caller and
+    reused in memory. Candidate policies are screened without evaluating the
+    test split. The policy with the highest mean development contextual-NB
+    top-1 accuracy at the primary budget is then evaluated once on frozen test.
+    """
+    policy_configs: dict[str, dict[str, float]] = {
+        "baseline_novelty": {
+            "novelty_weight": 0.18,
+            "target_diversity_weight": 0.02,
+            "known_lemma_support_weight": 0.00,
+            "lemma_rarity_weight": 0.01,
+        },
+        "reduced_novelty": {
+            "novelty_weight": 0.06,
+            "target_diversity_weight": 0.11,
+            "known_lemma_support_weight": 0.03,
+            "lemma_rarity_weight": 0.01,
+        },
+        "balanced_revisit": {
+            "novelty_weight": 0.02,
+            "target_diversity_weight": 0.12,
+            "known_lemma_support_weight": 0.06,
+            "lemma_rarity_weight": 0.01,
+        },
+        "novelty_off": {
+            "novelty_weight": 0.00,
+            "target_diversity_weight": 0.14,
+            "known_lemma_support_weight": 0.06,
+            "lemma_rarity_weight": 0.01,
+        },
+    }
+    screened: list[dict] = []
+    for name, config in policy_configs.items():
+        dev_only = compare_adaptive_to_random_on_semcor(
+            train_examples,
+            development_examples,
+            test_examples,
+            graph,
+            budgets=budgets,
+            random_seeds=random_seeds,
+            primary_budget=primary_budget,
+            test_budgets=(),
+            alpha=alpha,
+            policy_name=name,
+            **config,
+        )
+        seed_rows: list[dict] = []
+        for seed, seed_report in sorted(dev_only["per_seed"].items()):
+            primary_row = next(
+                row for row in seed_report["adaptive"]
+                if row["budget"] == primary_budget
+            )
+            contextual = primary_row["development"]["contextual_nb"]
+            seed_rows.append({
+                "seed": int(seed),
+                "contextual_nb_top1_accuracy": contextual["top1_accuracy"],
+                "contextual_nb_coverage": contextual["coverage"],
+                "contextual_nb_selective_accuracy": contextual["selective_accuracy"],
+                "selected_distinct_lemmas": primary_row["selected_lemmas"],
+            })
+        mean_accuracy = sum(
+            row["contextual_nb_top1_accuracy"] for row in seed_rows
+        ) / len(seed_rows)
+        mean_coverage = sum(
+            row["contextual_nb_coverage"] for row in seed_rows
+        ) / len(seed_rows)
+        mean_selective = sum(
+            row["contextual_nb_selective_accuracy"] or 0.0 for row in seed_rows
+        ) / len(seed_rows)
+        mean_lemmas = sum(
+            row["selected_distinct_lemmas"] for row in seed_rows
+        ) / len(seed_rows)
+        screened.append({
+            "policy": name,
+            "weights": config,
+            "mean_dev_contextual_nb_top1_accuracy": mean_accuracy,
+            "mean_dev_contextual_nb_coverage": mean_coverage,
+            "mean_dev_contextual_nb_selective_accuracy": mean_selective,
+            "mean_selected_distinct_lemmas": mean_lemmas,
+            "seed_results": seed_rows,
+            "test_evaluated_during_screening": False,
+        })
+
+    # The development-set decision is fully specified before the frozen test
+    # evaluation. Alphabetical policy name is the deterministic tie-break.
+    selected_screen = sorted(
+        screened,
+        key=lambda row: (
+            -row["mean_dev_contextual_nb_top1_accuracy"],
+            row["policy"],
+        ),
+    )[0]
+    selected_name = selected_screen["policy"]
+    selected_config = policy_configs[selected_name]
+    final_report = compare_adaptive_to_random_on_semcor(
+        train_examples,
+        development_examples,
+        test_examples,
+        graph,
+        budgets=budgets,
+        random_seeds=random_seeds,
+        primary_budget=primary_budget,
+        test_budgets=(primary_budget,),
+        alpha=alpha,
+        policy_name=selected_name,
+        **selected_config,
+    )
+    final_report["schema"] = "WISE.SemCorSamplingAblationReport.v1"
+    final_report["policy_screening"] = screened
+    final_report["candidate_policy_configs"] = policy_configs
+    final_report["selected_policy_name"] = selected_name
+    final_report["selection_rule"] = (
+        "Highest mean development contextual-NB top-1 accuracy at the "
+        "predeclared primary budget across the fixed seeds; alphabetical "
+        "policy-name tie-break. Test data is not used for screening."
+    )
+    final_report["protocol"]["screening_policy_count"] = len(policy_configs)
+    final_report["protocol"]["policy_screening_test_evaluations"] = 0
+    final_report["protocol"]["selected_policy_test_evaluations"] = 1
+    final_report["protocol"]["test_used_for_selection_or_tuning"] = False
+    return final_report
+
