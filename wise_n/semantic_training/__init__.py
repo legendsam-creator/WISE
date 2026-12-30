@@ -10,6 +10,7 @@ from .objectives import (
     CuratedSemanticAnnotation,
     SemanticTrainingExample,
     build_curated_semantic_examples,
+    build_ud_linguistic_examples,
     build_ud_morphology_examples,
     build_word_sense_training_examples,
     build_wordnet_lexical_examples,
@@ -17,6 +18,7 @@ from .objectives import (
 )
 from .trainer import (
     evaluate_word_sense_model,
+    fit_linguistic_transfer,
     fit_morphology_learner,
     fit_word_sense_disambiguator,
     run_sample_efficiency_curve,
@@ -30,10 +32,12 @@ __all__ = [
     "TrainingSignal",
     "sense_model_signals",
     "build_curated_semantic_examples",
+    "build_ud_linguistic_examples",
     "build_ud_morphology_examples",
     "build_word_sense_training_examples",
     "build_wordnet_lexical_examples",
     "build_wordnet_relation_examples",
+    "fit_linguistic_transfer",
     "fit_morphology_learner",
     "fit_word_sense_disambiguator",
     "evaluate_word_sense_model",
