@@ -44,10 +44,17 @@ For each of three fixed seeds:
 5. Query priorities use ranking ambiguity, disagreement, unseen-lemma novelty,
    and predicted-sense diversity. Query copies have their gold sense field
    blanked before any predictor receives them.
-6. The random arm adds the same number of examples from its fixed random order.
-7. Both arms are refitted at each requested budget and evaluated on the same
+6. A one-pass O(N log N) ranked-batch selector scores the candidate pool once
+   for the requested batch; it avoids recalculating every remaining candidate
+   score after each individual item selected.
+7. The random arm adds the same number of examples from its fixed random order.
+8. Both arms are refitted at each requested budget and evaluated on the same
    development documents. At the predeclared test checkpoints, both fitted
    models are evaluated on the same frozen test documents.
+
+The active arm recomputes model predictions between acquisition rounds, but
+within each round ranks the pool in one pass and sorts once. This keeps the
+query-selection work near O(N log N) per round rather than O(N times batch size).
 
 The primary paired outcome is contextual-NB top-1 accuracy at the 10% training
 budget. MFS and gloss-overlap are reported alongside it. Each seed's paired
