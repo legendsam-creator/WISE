@@ -75,7 +75,7 @@ def evaluate(semcor_root: Path, wordnet_path: Path) -> dict:
     )
     if primary_budget not in budgets:
         budgets = tuple(sorted(set(budgets) | {primary_budget}))
-    test_budgets = tuple(sorted(set((primary_budget, queryable_train_count)))))
+    test_budgets = tuple(sorted({primary_budget, queryable_train_count}))
 
     experiment_started = time.perf_counter()
     comparison = compare_adaptive_to_random_on_semcor(
