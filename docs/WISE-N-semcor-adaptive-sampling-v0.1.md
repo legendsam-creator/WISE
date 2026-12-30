@@ -23,8 +23,10 @@ sentence understanding or general English competence.
 - To bound repeated model scoring, a fixed experiment query pool of at most
   4,000 training examples is selected once by stable SHA-256 order of
   source-derived example IDs. This pool choice is independent of gold labels
-  and is shared by every adaptive and random arm. The complete held-out
-  development and test splits remain unchanged.
+  and is shared by every adaptive and random arm. In the completed run, the
+  full training split had 150,812 lemma/POS-queryable examples; the experiment
+  used a deterministic 4,000-example pool. The complete held-out development
+  and test splits remain unchanged.
 - Examples whose lemma/POS has no OEWN candidate set remain in the dataset and
   coverage denominator, but cannot be queried by this WSD learner. Examples
   with a non-empty candidate set but a gold sense absent from that set remain
@@ -32,9 +34,12 @@ sentence understanding or general English competence.
   their labels are revealed. This distinction is based on the inventory, not
   on filtering by gold labels.
 - Development metrics are reported at each fixed learning-curve budget.
-- The primary frozen-test checkpoint is fixed at 10% of eligible training
-  annotations before the run. A second full-training checkpoint provides a
-  reference. The test split is not used for query selection, threshold tuning,
+- Budget fractions refer to the 4,000-example experiment pool, not to the
+  entire 150,812-example queryable training split. The primary 400-example
+  checkpoint is 10% of the pool (about 0.265% of the full queryable training
+  split). The 4,000-example checkpoint is the full experiment pool (about
+  2.65% of the full queryable training split), not the full SemCor training
+  split. The test split is not used for query selection, threshold tuning,
   or budget choice.
 
 ## Matched experiment
@@ -63,11 +68,74 @@ within each round ranks the fixed query pool in one pass and sorts once. This
 keeps selection scoring O(N) plus O(N log N) sorting per round, rather than
 rescoring all remaining examples after each item selected.
 
-The primary paired outcome is contextual-NB top-1 accuracy at the 10% training
-budget. MFS and gloss-overlap are reported alongside it. Each seed's paired
-adaptive-minus-random difference is retained; mean, sample standard deviation,
-and positive/negative/tie counts are reported. A small seed count is not
-presented as a universal statistical guarantee.
+The primary paired outcome is contextual-NB top-1 accuracy at 400 examples
+(10% of the experiment pool). MFS and gloss-overlap are reported alongside it.
+Each seed's paired adaptive-minus-random difference is retained; mean, sample
+standard deviation, and positive/negative/tie counts are reported. A small
+seed count is not presented as a universal statistical guarantee.
+
+## Completed real-corpus result
+
+Run: [GitHub Actions run 52818599026](https://github.com/legendsam-creator/WISE/actions/runs/52818599026)
+on feature commit `28d4d5a63b3a6237a04e512a32a2bb571d3db611`.
+The complete SemCor corpus was parsed once; OEWN 2026 was loaded once. All
+budgets and three seeds reused those in-memory structures.
+
+Corpus and split counts:
+
+| Measure | Count |
+|---|---:|
+| SemCor source documents | 352 |
+| SemCor sentences | 37,176 |
+| Source sense annotations | 229,571 |
+| Train documents / annotation examples | 238 / 151,701 |
+| Lemma/POS-queryable train examples | 150,812 |
+| Development documents / examples | 52 / 38,429 |
+| Test documents / examples | 62 / 39,441 |
+| Development gold-sense candidate coverage | 98.668% |
+| Test gold-sense candidate coverage | 98.504% |
+
+The experiment selected 4,000 training examples from the 150,812 queryable
+examples using the same stable-hash pool for both arms. Budgets were 200, 400,
+1,200 and 4,000. The primary test checkpoint was 400; the second was 4,000
+(the complete experiment pool, not the complete SemCor training split).
+
+At the primary 400-example test checkpoint:
+
+| Metric | Adaptive | Random | Paired difference |
+|---|---:|---:|---:|
+| Contextual-NB top-1 accuracy | 16.741% | 16.876% | -0.134 pp |
+| Contextual-NB prediction coverage | 28.065% | 26.612% | +1.453 pp |
+| Contextual-NB selective accuracy | 59.656% | 63.429% | -3.773 pp |
+| MFS top-1 accuracy | 16.970% | 16.917% | +0.052 pp |
+| Gloss-overlap top-1 accuracy | 40.045% | 40.045% | 0.000 pp |
+
+Contextual-NB adaptive-minus-random deltas were negative in all three seeds:
+-0.132, -0.246 and -0.025 percentage points. MFS had one positive and two
+negative seed deltas; its small mean advantage is not consistent. Gloss overlap
+was identical because it is not fitted from the selected training labels.
+
+Development contextual-NB accuracy was 0.455 percentage points lower for
+adaptive at 400 examples and 2.788 points lower at 1,200 examples, averaged
+across the three seeds. At 4,000 examples, both arms were identical because
+they had received the same complete experiment pool. The frozen test split was
+not evaluated at the 1,200-example checkpoint.
+
+The adaptive policy did increase lexical breadth: at 400 examples it selected
+about 358 distinct lemmas on average versus 325 for random; at 1,200 it
+selected about 1,158 versus 846. That broader coverage coincided with lower
+contextual-NB accuracy and lower selective accuracy. A plausible explanation
+is that the unseen-lemma novelty bonus spreads the budget too thinly across
+lemmas for this per-lemma sparse learner to observe multiple contexts and
+competing senses. This is a hypothesis supported by the learning-curve pattern,
+not a proven causal finding.
+
+**Decision:** the current adaptive policy does not pass the sample-efficiency
+objective for contextual-NB WSD. Its higher prediction coverage is a real
+trade-off, but it is not an accuracy improvement. Do not claim that adaptive
+selection is better than random on SemCor. The next experiment should ablate
+the unseen-lemma novelty bonus and explicitly test a balance between new-lemma
+coverage and repeated, sense-diverse evidence for already-seen lemmas.
 
 ## Label-leakage controls
 
@@ -110,9 +178,10 @@ python -m benchmarks.semcor_adaptive_sampling_v01 \
 ## Interpretation limits
 
 SemCor is a finite reannotated Brown Corpus sample. This experiment evaluates
-annotated content-word sense selection on that source distribution. Positive
-results would support a sample-efficiency improvement for this WSD learner and
-protocol only. They would not establish domain-general semantics, compositional
-sentence understanding, or improvement to every WISE subsystem. A negative or
-neutral result is a valid research outcome and should not trigger a claim of
-progress.
+annotated content-word sense selection on that source distribution. A positive result would support a sample-efficiency improvement for this WSD
+learner and protocol only. The completed v0.1 result was negative for the
+current adaptive policy: it did not improve contextual-NB top-1 accuracy over
+random at the primary test checkpoint. This does not establish whether a
+revised active-query policy can help. No result here establishes domain-general
+semantics, compositional sentence understanding, or improvement to every WISE
+subsystem.
