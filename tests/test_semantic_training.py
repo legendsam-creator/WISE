@@ -147,6 +147,29 @@ def test_wordnet_builders_preserve_typed_positive_evidence_only():
     assert all(item.metadata_map["level"] in {"sense", "synset"} for item in relations)
 
 
+def test_wordnet_lexical_objectives_normalize_multiword_lemma_keys():
+    graph = WordNetLexicalGraph(
+        version="2026",
+        license="CC BY 4.0",
+        entries=[
+            LexicalEntry("ice-underscore", "ice_cream", "n"),
+            LexicalEntry("ice-space", "ice cream", "n"),
+        ],
+        senses=[
+            LexicalSense("ice-sense-a", None, "ice-underscore", "ice_cream", "n", "ice-a"),
+            LexicalSense("ice-sense-b", None, "ice-space", "ice cream", "n", "ice-b"),
+        ],
+        synsets=[
+            WordNetSynset("ice-a", "n", "i-a", ("frozen dessert",), (), ()),
+            WordNetSynset("ice-b", "n", "i-b", ("dessert made from frozen cream",), (), ()),
+        ],
+        relations=[],
+    )
+    items = build_wordnet_lexical_examples(graph)
+    assert len(items) == 2
+    assert all(item.candidates == ("ice-a", "ice-b") for item in items)
+
+
 def test_curriculum_is_deterministic_balanced_and_train_only():
     sampler = CurriculumSampler()
     items = (
