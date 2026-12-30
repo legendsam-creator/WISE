@@ -12,6 +12,8 @@ from wise_n.word_sense_v16 import (
     _development_calibration_folds,
     _prediction_quality_features,
     _macro_f1,
+    _ece,
+    SensePrediction,
     _symbolic_semantic_scores,
     choose_precision_threshold,
     document_split,
@@ -554,3 +556,28 @@ def test_macro_f1_handles_gold_and_predicted_only_sense_labels_without_union():
     # F1(a)=2/3; c is gold-only and b is predicted-only, each with F1=0.
     assert _macro_f1([("a", "a"), ("a", "b"), ("c", "b")]) == 2 / 9
     assert _macro_f1([]) is None
+
+
+
+def test_ece_streams_equal_width_bins_and_includes_confidence_one():
+    examples = [
+        _example("ece-good", "press_reportage", "finance", [], []),
+        _example("ece-bad", "press_reportage", "river", [], []),
+    ]
+    predictions = [
+        SensePrediction("test", "bank", "n", "finance", (("finance", 1.0),), 1.0, "ok"),
+        SensePrediction("test", "bank", "n", "finance", (("finance", 0.25),), 0.25, "ok"),
+    ]
+
+    assert _ece(examples, predictions, bins=2) == 0.125
+    assert _ece(examples, predictions[:1], bins=2) == 0.0
+    assert _ece([], [], bins=2) is None
+
+
+def test_ece_rejects_non_positive_bin_count():
+    try:
+        _ece([], [], bins=0)
+    except ValueError as error:
+        assert str(error) == "bins must be positive"
+    else:
+        raise AssertionError("expected non-positive bin count to be rejected")

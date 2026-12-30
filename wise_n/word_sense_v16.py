@@ -975,26 +975,42 @@ def _ece(
     predictions: list[SensePrediction],
     bins: int = 10,
 ) -> float | None:
-    rows = [
-        (prediction.confidence, prediction.top_synset_id == example.gold_synset_id)
-        for example, prediction in zip(examples, predictions)
-        if prediction.top_synset_id is not None and prediction.confidence is not None
-    ]
-    if not rows:
-        return None
-    error = 0.0
-    for bin_index in range(bins):
-        lower, upper = bin_index / bins, (bin_index + 1) / bins
-        bucket = [
-            (confidence, correct)
-            for confidence, correct in rows
-            if lower <= confidence < upper or (bin_index == bins - 1 and confidence == 1.0)
-        ]
-        if not bucket:
+    """Compute equal-width expected calibration error with O(bins) memory."""
+    if bins < 1:
+        raise ValueError("bins must be positive")
+    counts = [0] * bins
+    confidence_totals = [0.0] * bins
+    correct_totals = [0] * bins
+    total = 0
+
+    # Stream directly into equal-width bins. This is equivalent to the previous
+    # bucket definition but avoids materializing rows and per-bin bucket lists.
+    for example, prediction in zip(examples, predictions):
+        confidence = prediction.confidence
+        if prediction.top_synset_id is None or confidence is None:
             continue
-        mean_confidence = sum(value for value, _ in bucket) / len(bucket)
-        accuracy = sum(correct for _, correct in bucket) / len(bucket)
-        error += len(bucket) / len(rows) * abs(mean_confidence - accuracy)
+        if not 0.0 <= confidence <= 1.0:
+            continue
+        bin_index = min(bins - 1, int(confidence * bins))
+        counts[bin_index] += 1
+        confidence_totals[bin_index] += confidence
+        correct_totals[bin_index] += int(
+            prediction.top_synset_id == example.gold_synset_id
+        )
+        total += 1
+
+    if total == 0:
+        return None
+
+    error = 0.0
+    for count, confidence_total, correct_total in zip(
+        counts, confidence_totals, correct_totals
+    ):
+        if not count:
+            continue
+        mean_confidence = confidence_total / count
+        accuracy = correct_total / count
+        error += count / total * abs(mean_confidence - accuracy)
     return error
 
 
@@ -2353,6 +2369,9 @@ def evaluate_methods(
     calibrated_log_odds_test_predictions = _with_confidence(
         log_odds_test_predictions, log_odds_test_confidence
     )
+    # The calibrated predictions retain the reportable output. Release the
+    # raw scorer and quality-feature buffers before metric aggregation.
+    del log_odds_test_predictions, log_odds_test_features, log_odds_test_confidence
     timings["test_scoring_all_methods"] = perf_counter() - phase_started
 
     predictions_by_method = {
@@ -2364,11 +2383,14 @@ def evaluate_methods(
             calibrated_log_odds_test_predictions,
         ),
     }
+    # The method map now owns these lists; avoid keeping duplicate local refs.
+    del mfs_test_predictions, gloss_test_predictions, nb_test_predictions
+    del calibrated_log_odds_test_predictions
 
     results: dict[str, Any] = {}
     for method in ("mfs", "gloss_overlap", "contextual_nb", "contextual_log_odds"):
         print(f"[semcor-wsd] scoring method={method}", flush=True)
-        dev_predictions, test_predictions = predictions_by_method[method]
+        dev_predictions, test_predictions = predictions_by_method.pop(method)
         phase_started = perf_counter()
         metrics = _top_level_metrics(
             test, test_predictions, graph, model.training_keys
@@ -2449,10 +2471,11 @@ def evaluate_methods(
         timings[f"{method}_metrics"] = metrics_seconds
         print(
             f"[semcor-wsd] method={method} done: "
-            f"test={test_predictions and len(test_predictions)} examples "
+            f"test={len(test)} examples "
             f"selective={selective_precision} @ {selective_coverage:.3f}",
             flush=True,
         )
+        del dev_predictions, test_predictions, accepted
 
     return {
         "training": fit_stats,
