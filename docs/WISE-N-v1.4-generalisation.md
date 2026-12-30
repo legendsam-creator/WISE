@@ -60,3 +60,8 @@ The virtual-memory cap is not a physical RAM test of the target laptop.
 - Measure resident memory, start-up cost, and continual-learning retention on the actual low-memory target device.
 
 No result in this milestone establishes unrestricted language understanding or general intelligence. Claims must stay within the tested grammar, examples, domains, and operators.
+
+
+## Validation-promotion integrity
+
+The v1.4 concept and operator promotion APIs require a validation certificate recorded by the same learner/discovery instance that issued it. A manually constructed report, or a valid report issued by a different instance, is rejected. Promoted objects carry an internal in-process seal and refuse execution when constructed without it. This protects the normal API workflow; it is not a security boundary against arbitrary code already running inside the Python process.
