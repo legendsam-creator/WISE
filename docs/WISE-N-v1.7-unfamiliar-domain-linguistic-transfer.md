@@ -66,14 +66,25 @@ The linguistic route is eligible for adoption only when every gate passes:
 | Gate | Requirement |
 |---|---:|
 | POS coverage on held-out-domain test tokens | at least 70% |
+| POS accuracy on covered tokens in held-out UD test | at least 85% |
+| Argument relation micro-F1 on held-out UD test | at least 50% |
+| UD token-alignment coverage | at least 70% |
 | Seen-domain raw-accuracy regression | no worse than 1 percentage point |
 | Held-out-domain false-accept rate | at most 5% |
 | OOS test false-accept rate | at most 5% |
 | Measurable uplift | at least 1 percentage point lower held-out false-accept rate, or 1 percentage point higher seen-domain accuracy |
 
+The benchmark also compares POS predictions and subject/object/oblique hypotheses
+against gold dependency annotations in the held-out UD EWT test partition.
+Only sentences whose reconstructed token sequence aligns exactly are scored;
+alignment coverage is reported. POS accuracy is reported both on covered tokens
+and across all aligned tokens. Argument precision, recall and micro-F1 are
+reported overall and by relation.
+
 The morphology report separately publishes coverage and selective accuracy for
-EWT test forms whose lemmas were absent from EWT training. That diagnostic is not
-conflated with the CLINC domain-transfer gate.
+EWT test forms whose lemmas were absent from EWT training. These diagnostics
+measure linguistic-analysis quality directly rather than assuming that POS
+coverage or argument counts imply correctness.
 
 A green CI execution means the experiment completed and its report was uploaded.
 It does not mean the adoption gate passed. The report field

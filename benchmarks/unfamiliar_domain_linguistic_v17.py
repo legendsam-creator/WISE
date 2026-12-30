@@ -141,6 +141,78 @@ def _morphology_metrics(analyzer: EnglishLinguisticTransfer, test_sentences) -> 
     }
 
 
+def _linguistic_quality_metrics(analyzer: EnglishLinguisticTransfer, sentences) -> dict:
+    """Score UPOS and bounded argument hypotheses against held-out UD annotations."""
+    aligned = total_tokens = pos_covered = pos_correct = 0
+    gold_arguments: set[tuple[int, int, str]] = set()
+    predicted_arguments: set[tuple[int, int, str]] = set()
+    for sentence in sentences:
+        forms = [token.form for token in sentence.tokens]
+        analysis = analyzer.analyze(" ".join(forms))
+        if [item.surface.casefold() for item in analysis.tokens] != [
+            item.casefold() for item in forms
+        ]:
+            continue
+        aligned += 1
+        total_tokens += len(sentence.tokens)
+        for gold, predicted in zip(sentence.tokens, analysis.tokens):
+            if predicted.upos != "X":
+                pos_covered += 1
+                pos_correct += int(predicted.upos == gold.upos)
+        token_index = {token.token_id: index for index, token in enumerate(sentence.tokens)}
+        for child in sentence.tokens:
+            relation = child.deprel.split(":", 1)[0]
+            if relation not in {"nsubj", "obj", "obl"}:
+                continue
+            head = token_index.get(child.head)
+            child_index = token_index.get(child.token_id)
+            if head is None or child_index is None:
+                continue
+            if sentence.tokens[head].upos != "VERB":
+                continue
+            gold_arguments.add((head, child_index, relation))
+        for item in analysis.arguments:
+            predicted_arguments.add((
+                item.head_index, item.child_index, item.relation.split(":", 1)[0]
+            ))
+
+    tp = len(gold_arguments & predicted_arguments)
+    fp = len(predicted_arguments - gold_arguments)
+    fn = len(gold_arguments - predicted_arguments)
+    precision = tp / (tp + fp) if tp + fp else 0.0
+    recall = tp / (tp + fn) if tp + fn else 0.0
+    f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
+    per_relation = {}
+    for relation in ("nsubj", "obj", "obl"):
+        gold = {item for item in gold_arguments if item[2] == relation}
+        predicted = {item for item in predicted_arguments if item[2] == relation}
+        rtp = len(gold & predicted)
+        rfp = len(predicted - gold)
+        rfn = len(gold - predicted)
+        rp = rtp / (rtp + rfp) if rtp + rfp else 0.0
+        rr = rtp / (rtp + rfn) if rtp + rfn else 0.0
+        per_relation[relation] = {
+            "gold": len(gold), "predicted": len(predicted),
+            "true_positive": rtp, "precision": rp, "recall": rr,
+            "f1": 2 * rp * rr / (rp + rr) if rp + rr else 0.0,
+        }
+    return {
+        "sentences": len(sentences),
+        "aligned_sentences": aligned,
+        "sentence_alignment_coverage": aligned / len(sentences) if sentences else 0.0,
+        "tokens": total_tokens,
+        "pos_coverage": pos_covered / total_tokens if total_tokens else 0.0,
+        "pos_accuracy_on_covered_tokens": pos_correct / pos_covered if pos_covered else 0.0,
+        "pos_accuracy_over_all_aligned_tokens": pos_correct / total_tokens if total_tokens else 0.0,
+        "argument_relation_metrics": {
+            "gold": len(gold_arguments), "predicted": len(predicted_arguments),
+            "true_positive": tp, "false_positive": fp, "false_negative": fn,
+            "precision": precision, "recall": recall, "f1": f1,
+            "per_relation": per_relation,
+        },
+    }
+
+
 def run(
     dataset_path: Path,
     domains_path: Path,
@@ -293,6 +365,7 @@ def run(
     }
     heldout_analysis = _analysis_summary(analyzer, heldout_test)
     morphology = _morphology_metrics(analyzer, ud_test)
+    linguistic_quality = _linguistic_quality_metrics(analyzer, ud_test)
     seen_delta = (
         linguistic_results["seen_domain"]["raw_candidate_accuracy"]
         - baseline_results["seen_domain"]["raw_candidate_accuracy"]
@@ -310,6 +383,14 @@ def run(
         "oos_false_accept_target": linguistic_results["oos"]["false_accept_rate"] <= target_far,
         "measurable_uplift": (
             heldout_far_delta <= -0.01 or seen_delta >= 0.01
+        ),
+        "heldout_UPOS_accuracy": (
+            linguistic_quality["pos_accuracy_on_covered_tokens"] >= 0.85
+            and linguistic_quality["pos_coverage"] >= 0.70
+        ),
+        "argument_relation_F1": (
+            linguistic_quality["argument_relation_metrics"]["f1"] >= 0.50
+            and linguistic_quality["sentence_alignment_coverage"] >= 0.70
         ),
     }
 
@@ -369,6 +450,7 @@ def run(
             "analyzer": analyzer.summary(),
         },
         "morphology_unseen_lemma_transfer": morphology,
+        "heldout_UD_linguistic_quality": linguistic_quality,
         "unfamiliar_domain_analysis": heldout_analysis,
         "per_heldout_domain": per_domain,
         "comparison": {
@@ -386,6 +468,9 @@ def run(
             "maximum_seen_accuracy_regression": 0.01,
             "maximum_heldout_false_accept_rate": target_far,
             "maximum_OOS_false_accept_rate": target_far,
+            "minimum_UPOS_accuracy_on_covered_tokens": 0.85,
+            "minimum_argument_relation_F1": 0.50,
+            "minimum_sentence_alignment_coverage": 0.70,
             "required_uplift": (
                 "at least 1 percentage point lower held-out false-accept rate "
                 "or 1 percentage point higher seen-domain accuracy"
