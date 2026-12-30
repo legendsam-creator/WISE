@@ -10,11 +10,17 @@ from wise_n.learner_adapters import (
     ContextualLexiconAdapter,
     SparseLabelMemoryAdapter,
     SymbolicGrounderAdapter,
+    SymbolicReasoningAdapter,
     TinyLexicalGrounderAdapter,
 )
 from wise_n.semantic_ir import SemanticFrame, SemanticEvidence, UnresolvedEvidence
 from wise_n.sparse_language_v11 import SparseLabelMemory
 from wise_n.symbolic_grounding_v09 import SymbolicGrounder
+from wise_n.induction import InducedConcept, Literal
+from wise_n.primitive_discovery_v07 import PrimitiveInventory
+from wise_n.robust_induction_v06 import PathPattern, PathStep, RelationalConcept, SignedPathPredicate
+from wise_n.world import Edge, Node, World
+from wise_n.behavioral_equivalence_v08 import EquivalenceDiscovery
 from wise_n.unified import UnifiedWISE, UnsupportedTaskError, WorldTaskExecutor
 
 
@@ -185,3 +191,81 @@ def test_sparse_memory_can_emit_slot_classification_without_calling_it_an_intent
     assert frame.task_schema == SLOT_CLASSIFICATION_SCHEMA
     assert frame.task["label"] == "time"
     assert not frame.executable
+
+
+
+def _symbolic_rule_world():
+    return World(
+        nodes=(
+            Node("stone-1", "stone", frozenset({"blue"})),
+            Node("tree-1", "tree", frozenset({"red"})),
+            Node("stone-2", "stone", frozenset({"blue"})),
+            Node("stone-3", "stone", frozenset({"green"})),
+        ),
+        edges=(Edge("stone-1", "connected_to", "tree-1"),),
+    )
+
+
+def test_v04_induced_concept_uses_shared_rule_frame_and_executor():
+    concept = InducedConcept(
+        name="blue_connected_stone",
+        literals=(
+            Literal.node_type("stone"),
+            Literal.node_attribute("blue"),
+            Literal.outgoing_relation("connected_to", "tree", "red"),
+        ),
+        support=4,
+        counterexamples=0,
+        training_accuracy=1.0,
+    )
+    frame = SymbolicReasoningAdapter().from_induced_concept(concept)
+    assert frame.task_schema == "WISE.SymbolicRule.v1"
+    assert frame.executable
+    receipt = WorldTaskExecutor().execute(frame, _symbolic_rule_world())
+    assert receipt.answer == ["stone-1"]
+    assert receipt.verified
+
+
+def test_v06_multi_hop_and_negated_rules_use_shared_executor():
+    concept = RelationalConcept(
+        name="unconnected_blue_stone",
+        root_type="stone",
+        root_attribute="blue",
+        predicates=(
+            SignedPathPredicate(
+                PathPattern((PathStep("connected_to", "tree", "red"),)),
+                negated=True,
+            ),
+        ),
+        support=1,
+        counterexamples=0,
+        training_accuracy=1.0,
+        searched_patterns=3,
+    )
+    frame = SymbolicReasoningAdapter().from_relational_concept(concept)
+    receipt = WorldTaskExecutor().execute(frame, _symbolic_rule_world())
+    assert receipt.answer == ["stone-2"]
+    assert receipt.verified
+
+
+def test_v07_v08_discovery_artifacts_share_ir_but_cannot_execute():
+    adapter = SymbolicReasoningAdapter()
+    inventory = PrimitiveInventory(
+        node_types=frozenset({"stone", "tree"}),
+        attributes=frozenset({"blue", "red"}),
+        relations=frozenset({"connected_to"}),
+        examples_seen=12,
+        worlds_seen=3,
+    )
+    inventory_frame = adapter.from_primitive_inventory(inventory)
+    equivalence = EquivalenceDiscovery(
+        profiles=(), groups=(), pair_scores=(),
+        labeled_examples=10, skipped_unlabeled_examples=2,
+    )
+    equivalence_frame = adapter.from_relation_equivalence(equivalence)
+    assert inventory_frame.schema == equivalence_frame.schema == "WISE.SemanticFrame.v1"
+    assert inventory_frame.task_schema == "WISE.SymbolicDiscovery.v1"
+    assert equivalence_frame.task["artifact_type"] == "relation_equivalence"
+    assert not inventory_frame.executable
+    with pytest.raises(UnsupportedTaskError):
+        WorldTaskExecutor().execute(inventory_frame, _symbolic_rule_world())

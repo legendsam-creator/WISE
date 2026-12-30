@@ -15,10 +15,14 @@ SEMANTIC_FRAME_SCHEMA = "WISE.SemanticFrame.v1"
 CONCEPT_QUERY_SCHEMA = "WISE.ConceptQuery.v1"
 INTENT_CLASSIFICATION_SCHEMA = "WISE.IntentClassification.v1"
 SLOT_CLASSIFICATION_SCHEMA = "WISE.SlotClassification.v1"
+SYMBOLIC_RULE_SCHEMA = "WISE.SymbolicRule.v1"
+SYMBOLIC_DISCOVERY_SCHEMA = "WISE.SymbolicDiscovery.v1"
 _SUPPORTED_TASK_SCHEMAS = {
     CONCEPT_QUERY_SCHEMA,
     INTENT_CLASSIFICATION_SCHEMA,
     SLOT_CLASSIFICATION_SCHEMA,
+    SYMBOLIC_RULE_SCHEMA,
+    SYMBOLIC_DISCOVERY_SCHEMA,
 }
 
 
@@ -144,6 +148,47 @@ def validate_task(task: dict[str, Any]) -> None:
             _validate_constraint(constraint)
         return
 
+    if schema == SYMBOLIC_RULE_SCHEMA:
+        _nonempty(task.get("name"), "rule.name")
+        _nonempty(task.get("root_type"), "rule.root_type")
+        _nonempty(task.get("root_attribute"), "rule.root_attribute")
+        predicates = task.get("predicates")
+        if not isinstance(predicates, list):
+            raise ValueError("rule.predicates must be a list")
+        for predicate in predicates:
+            if not isinstance(predicate, dict) or not isinstance(predicate.get("path"), list):
+                raise ValueError("each rule predicate needs a path list")
+            path = predicate["path"]
+            if not 1 <= len(path) <= 3:
+                raise ValueError("symbolic rule path depth must be between 1 and 3")
+            if not isinstance(predicate.get("negated", False), bool):
+                raise ValueError("predicate.negated must be boolean")
+            for step in path:
+                if not isinstance(step, dict):
+                    raise ValueError("path steps must be objects")
+                for field in ("relation", "target_type", "target_attribute"):
+                    _nonempty(step.get(field), f"path_step.{field}")
+        for field in ("support", "counterexamples"):
+            amount = task.get(field)
+            if amount is not None and (not isinstance(amount, int) or amount < 0):
+                raise ValueError(f"rule.{field} must be a non-negative integer")
+        return
+
+    if schema == SYMBOLIC_DISCOVERY_SCHEMA:
+        if task.get("artifact_type") not in {"primitive_inventory", "relation_equivalence"}:
+            raise ValueError("unsupported symbolic discovery artifact type")
+        data = task.get("data")
+        if not isinstance(data, dict):
+            raise ValueError("symbolic discovery data must be an object")
+        if task["artifact_type"] == "primitive_inventory":
+            for field in ("node_types", "attributes", "relations"):
+                if not isinstance(data.get(field), list):
+                    raise ValueError(f"primitive inventory {field} must be a list")
+        else:
+            if not isinstance(data.get("groups"), list) or not isinstance(data.get("profiles"), list):
+                raise ValueError("relation-equivalence data needs profiles and groups")
+        return
+
     if schema == INTENT_CLASSIFICATION_SCHEMA:
         candidate = task.get("candidate")
         label = task.get("label")
@@ -205,7 +250,7 @@ class SemanticFrame:
 
     @property
     def executable(self) -> bool:
-        return self.task_schema == CONCEPT_QUERY_SCHEMA
+        return self.task_schema in {CONCEPT_QUERY_SCHEMA, SYMBOLIC_RULE_SCHEMA}
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -279,3 +324,4 @@ class SemanticFrame:
     @classmethod
     def from_intent_prediction(cls, prediction: Any, source: str) -> "SemanticFrame":
         return cls.from_classification(prediction, source, INTENT_CLASSIFICATION_SCHEMA)
+
