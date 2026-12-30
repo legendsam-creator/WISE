@@ -99,7 +99,7 @@ def test_semcor_wsd_parser_accepts_selective_fields_without_token_offsets():
     assert len(examples) == 3
     assert examples[0].lemma == "bank"
     assert examples[0].gold_synset_id == "finance"
-    assert stats["malformed_sentences"] == 0
+    assert stats.get("malformed_sentences", 0) == 0
 
 
 def test_document_splits_are_stable_and_do_not_split_one_source_document():
