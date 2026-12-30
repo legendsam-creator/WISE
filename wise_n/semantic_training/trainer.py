@@ -75,7 +75,11 @@ def fit_word_sense_disambiguator(
         "selected_examples": len(selected),
         "selected_example_ids": [item.example_id for item in selected],
         "selected_by_objective": dict(Counter(item.objective for item in selected)),
+        "training_annotations_seen": fit_stats.get("training_annotations_seen", 0),
         "training_annotations_used": fit_stats.get("training_annotations_used", 0),
+        "training_labels_not_in_wordnet_candidates": fit_stats.get(
+            "training_labels_not_in_wordnet_candidates", 0
+        ),
         "fit_seconds": round(elapsed, 6),
         "source_corpora": sorted({item.source for item in selected}),
         "heldout_documents_used_for_fit": False,
