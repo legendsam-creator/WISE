@@ -13,6 +13,7 @@ from wise_n.word_sense_v16 import (
     _prediction_quality_features,
     _macro_f1,
     _ece,
+    _batched_pos_correctness_probabilities,
     SensePrediction,
     _symbolic_semantic_scores,
     _verb_role_relation_scores,
@@ -665,3 +666,54 @@ def test_candidate_role_relation_evidence_can_change_contextual_ranking():
     role_aware = model.predict(sample, graph, **common, role_relation_weight=2.0)
     assert baseline.top_synset_id == "lead-metal"
     assert role_aware.top_synset_id == "lead-manage"
+
+
+
+def test_batched_pos_correctness_probabilities_matches_full_batch():
+    calibrator = PartOfSpeechCorrectnessCalibrator(minimum_examples=2)
+    features = [
+        (0.1, 0.2), (0.2, 0.7), (0.8, 0.1),
+        (0.9, 0.8), (0.3, 0.4), (0.7, 0.6),
+    ]
+    labels = [0, 0, 1, 1, 0, 1]
+    tags = ["n", "n", "v", "v", "a", "a"]
+    examples = [
+        WordSenseExample(
+            document_id=f"batch-{i}", genre="learned",
+            sentence_id=f"batch-{i}-s1", token_index=0,
+            lemma="test", part_of_speech=tag, gold_synset_id="sense",
+            context_terms=(), context_features=(),
+        )
+        for i, tag in enumerate(tags)
+    ]
+    calibrator.fit(features, labels, tags)
+    expected = calibrator.predict_proba(features, tags, tree_weight=0.25)
+    actual = _batched_pos_correctness_probabilities(
+        calibrator, features, examples, tree_weight=0.25, batch_size=2
+    )
+    assert actual == expected
+
+
+def test_batched_pos_correctness_probabilities_rejects_bad_shapes():
+    calibrator = PartOfSpeechCorrectnessCalibrator()
+    example = WordSenseExample(
+        document_id="batch", genre="learned", sentence_id="batch-s1",
+        token_index=0, lemma="test", part_of_speech="n",
+        gold_synset_id="sense", context_terms=(), context_features=(),
+    )
+    try:
+        _batched_pos_correctness_probabilities(
+            calibrator, [(0.1,)], [], tree_weight=0.5
+        )
+    except ValueError as error:
+        assert str(error) == "calibration features and examples must be aligned"
+    else:
+        raise AssertionError("expected alignment mismatch to be rejected")
+    try:
+        _batched_pos_correctness_probabilities(
+            calibrator, [(0.1,)], [example], tree_weight=0.5, batch_size=0
+        )
+    except ValueError as error:
+        assert str(error) == "batch_size must be positive"
+    else:
+        raise AssertionError("expected non-positive batch size to be rejected")

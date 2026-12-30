@@ -1968,6 +1968,33 @@ class PartOfSpeechCorrectnessCalibrator:
         }
 
 
+def _batched_pos_correctness_probabilities(
+    calibrator: PartOfSpeechCorrectnessCalibrator,
+    features: list[tuple[float, ...]],
+    examples: list[WordSenseExample],
+    *,
+    tree_weight: float,
+    batch_size: int = 2048,
+) -> list[float]:
+    """Predict POS-conditioned confidence in bounded batches."""
+    if len(features) != len(examples):
+        raise ValueError("calibration features and examples must be aligned")
+    if batch_size < 1:
+        raise ValueError("batch_size must be positive")
+    probabilities: list[float] = []
+    for start in range(0, len(features), batch_size):
+        end = min(len(features), start + batch_size)
+        batch_tags = [example.part_of_speech for example in examples[start:end]]
+        probabilities.extend(
+            calibrator.predict_proba(
+                features[start:end],
+                batch_tags,
+                tree_weight=tree_weight,
+            )
+        )
+    return probabilities
+
+
 def _with_confidence(
     predictions: list[SensePrediction],
     probabilities: list[float],
@@ -2137,6 +2164,7 @@ def evaluate_methods(
         if row.get("top1_accuracy") is not None
     ]
     base_macro_pos = sum(base_pos) / len(base_pos) if base_pos else 0.0
+    del base_role_predictions, base_role_metrics, base_pos
     selected_role_relation_weight = 0.0
     selected_role_rank = (
         float(base_accuracy > mfs_selection_accuracy + 1e-12),
@@ -2187,7 +2215,12 @@ def evaluate_methods(
         if beats_mfs and non_degrading and rank > selected_role_rank:
             selected_role_rank = rank
             selected_role_relation_weight = role_weight
+        del role_predictions, role_metrics, pos_accuracies
 
+    if selected_role_relation_weight == 0.0 and hasattr(
+        graph, "_wise_verb_role_relation_index"
+    ):
+        delattr(graph, "_wise_verb_role_relation_index")
     selected = {**selected, "role_relation_weight": selected_role_relation_weight}
     timings["role_relation_dev_ablation"] = perf_counter() - role_phase_started
     print(
@@ -2302,6 +2335,12 @@ def evaluate_methods(
             "fit_stats": fold_fit_stats,
             "pos_fit_stats": fold_pos_fit_stats,
         })
+        del (
+            fold_calibrator, fold_pos_calibrator, fit_indices, heldout_indices,
+            heldout_features, heldout_pos_tags, fold_logistic_probabilities,
+            fold_tree_probabilities, fold_pos_logistic_probabilities,
+            fold_pos_tree_probabilities, fit_documents, heldout_documents,
+        )
 
     if len(crossfit_folds) < 2 or any(
         not fold["documents_disjoint"] for fold in crossfit_folds
@@ -2374,9 +2413,7 @@ def evaluate_methods(
 
     if selected_tree_weight is None or selected_calibration is None:
         raise RuntimeError("no correctness-calibrator blend was selected")
-    calibrated_oof_predictions = _with_confidence(
-        calibrator_base_predictions, selected_oof_probabilities
-    )
+    del calibration_oof_components, blend_probabilities, blend_predictions, blend_calibration
 
     # The deployable correctness model uses every calibration-population row;
     # its blend weight and threshold were selected using only OOF dev scores.
@@ -2441,6 +2478,12 @@ def evaluate_methods(
 
     # These full-development metrics are descriptive only. They are not used to
     # select the base model, fit the correctness estimator, or set its threshold.
+    del (
+        calibrator_base_predictions, calibrator_mfs_predictions,
+        calibrator_nb_predictions, calibrator_features, calibrator_labels,
+        calibrator_fold_ids, oof_logistic_probabilities, oof_tree_probabilities,
+        oof_pos_logistic_probabilities, oof_pos_tree_probabilities,
+    )
     phase_started = perf_counter()
     mfs_dev_predictions = [
         model.predict(example, graph, method="mfs") for example in dev
@@ -2458,10 +2501,10 @@ def evaluate_methods(
             dev, log_odds_dev_predictions, mfs_dev_predictions, nb_dev_predictions
         )
     ]
+    del nb_dev_predictions
     if selected_calibration_mode == "part_of_speech":
-        final_dev_confidence = correctness_calibrator.predict_proba(
-            log_odds_dev_features,
-            [example.part_of_speech for example in dev],
+        final_dev_confidence = _batched_pos_correctness_probabilities(
+            correctness_calibrator, log_odds_dev_features, dev,
             tree_weight=selected_tree_weight,
         )
     else:
@@ -2499,6 +2542,11 @@ def evaluate_methods(
     )
     mfs_dev_accuracy = mfs_dev_metrics["top1_accuracy"] or 0.0
     selected_dev_accuracy = selected_dev_metrics["top1_accuracy"] or 0.0
+    del (
+        log_odds_dev_predictions, log_odds_dev_features, final_dev_confidence,
+        oof_confidence_by_key, dev_confidence, selected_oof_probabilities,
+        mfs_dev_metrics, selected_dev_metrics,
+    )
     timings["full_development_diagnostics"] = perf_counter() - phase_started
 
     selection_summary = {
@@ -2557,9 +2605,8 @@ def evaluate_methods(
         )
     ]
     if selected_calibration_mode == "part_of_speech":
-        log_odds_test_confidence = correctness_calibrator.predict_proba(
-            log_odds_test_features,
-            [example.part_of_speech for example in test],
+        log_odds_test_confidence = _batched_pos_correctness_probabilities(
+            correctness_calibrator, log_odds_test_features, test,
             tree_weight=selected_tree_weight,
         )
     else:
@@ -2621,29 +2668,28 @@ def evaluate_methods(
             if isinstance(best_effort, dict):
                 threshold = best_effort.get("threshold")
                 threshold_from_best_effort = threshold is not None
+        accepted_count = 0
+        selective_correct = 0
         if threshold is not None:
-            accepted = [
-                (example, prediction)
-                for example, prediction in zip(test, test_predictions)
-                if prediction.top_synset_id is not None
-                and prediction.confidence is not None
-                and prediction.confidence >= threshold
-            ]
-        else:
-            accepted = []
-        selective_correct = sum(
-            prediction.top_synset_id == example.gold_synset_id
-            for example, prediction in accepted
-        )
-        selective_coverage = len(accepted) / len(test) if test else 0.0
+            for example, prediction in zip(test, test_predictions):
+                if (
+                    prediction.top_synset_id is not None
+                    and prediction.confidence is not None
+                    and prediction.confidence >= threshold
+                ):
+                    accepted_count += 1
+                    selective_correct += int(
+                        prediction.top_synset_id == example.gold_synset_id
+                    )
+        selective_coverage = accepted_count / len(test) if test else 0.0
         selective_precision = (
-            selective_correct / len(accepted) if accepted else None
+            selective_correct / accepted_count if accepted_count else None
         )
         metrics["selective"] = {
             "threshold": threshold,
             "threshold_from_best_effort": threshold_from_best_effort,
             "development_target_met": bool(calibration.get("target_met", False)),
-            "accepted": len(accepted),
+            "accepted": accepted_count,
             "coverage": selective_coverage,
             "precision": selective_precision,
             "target_precision": target_precision,
@@ -2673,7 +2719,7 @@ def evaluate_methods(
             f"selective={selective_precision} @ {selective_coverage:.3f}",
             flush=True,
         )
-        del dev_predictions, test_predictions, accepted
+        del dev_predictions, test_predictions
 
     return {
         "training": fit_stats,
