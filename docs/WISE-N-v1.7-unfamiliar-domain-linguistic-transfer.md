@@ -55,9 +55,18 @@ intent examples. The second system additionally receives linguistic features
 learned from the pinned UD training corpus and lexical relations from OEWN 2026.
 Neither system receives training examples or labels from the two held-out domains.
 
-Each system's unknown-intent threshold is calibrated independently using only the
-dedicated CLINC150 oos_val split. The final report measures seen-domain accuracy,
-held-out-domain false-accept rate and separate out-of-scope false-accept rate.
+Each system's score threshold is calibrated using the dedicated CLINC150
+oos_val split and a separate leave-one-domain-out proxy validation drawn only
+from the CLINC150 training partition. The fixed proxy domains are `home` and
+`utility`; for each proxy domain, a fold model is trained on the other seen
+training domains, and the proxy domain's rows are split per intent into disjoint
+calibration and validation halves. A minimum top-score margin is selected on
+the proxy calibration half. Variant selection first requires the proxy-domain
+and OOS validation false-accept targets, then prefers seen-domain validation
+accuracy. The real `auto_and_commute` and `travel` domains remain entirely
+unseen by feature, threshold, and margin selection. The final report measures
+seen-domain accuracy, proxy-domain validation rejection, held-out-domain
+false-accept rate and separate out-of-scope false-accept rate.
 
 ## Predeclared adoption criteria
 
@@ -87,8 +96,9 @@ measure linguistic-analysis quality directly rather than assuming that POS
 coverage or argument counts imply correctness.
 
 A green CI execution means the experiment completed and its report was uploaded.
-It does not mean the adoption gate passed. The report field
-acceptance_criteria.adoption_gate_met is authoritative.
+It does not mean the adoption gate passed. Adoption additionally requires the
+independent proxy-domain validation false-accept rate to be at most 5%. The
+report field `acceptance_criteria.adoption_gate_met` is authoritative.
 
 ## Boundaries
 

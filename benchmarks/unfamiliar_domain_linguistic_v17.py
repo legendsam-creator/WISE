@@ -26,6 +26,9 @@ FEATURE_VARIANTS = {
     }),
 }
 
+# Fixed before inspecting the auto/travel held-out test domains.
+PROXY_VALIDATION_DOMAINS = ("home", "utility")
+
 
 def _rows(payload: dict, key: str) -> list[tuple[str, str]]:
     value = payload.get(key)
@@ -51,10 +54,56 @@ def _choose_threshold(scores: list[float], max_far: float) -> float:
     return math.nextafter(max(scores), math.inf)
 
 
-def _known_metrics(memory: SparseLabelMemory, rows: list[tuple[str, str]], threshold: float) -> dict:
+def _score_metrics(
+    scores: list[float],
+    margins: list[float],
+    threshold: float,
+    margin_threshold: float,
+) -> dict:
+    if len(scores) != len(margins):
+        raise ValueError("score and margin arrays must have equal length")
+    accepted = sum(
+        score >= threshold and margin >= margin_threshold
+        for score, margin in zip(scores, margins)
+    )
+    count = len(scores)
+    return {
+        "count": count,
+        "accepted": accepted,
+        "false_accept_rate": accepted / count if count else 0.0,
+        "rejection_rate": 1.0 - accepted / count if count else 0.0,
+    }
+
+
+def _choose_margin_threshold(
+    scores: list[float],
+    margins: list[float],
+    score_threshold: float,
+    max_far: float,
+) -> float:
+    """Choose the least restrictive margin gate meeting the proxy FAR target."""
+    if not scores or len(scores) != len(margins) or not 0.0 <= max_far < 1.0:
+        raise ValueError("invalid proxy calibration scores, margins or FAR target")
+    candidates = sorted({0.0, *(float(value) for value in margins)})
+    for threshold in candidates:
+        metrics = _score_metrics(scores, margins, score_threshold, threshold)
+        if metrics["false_accept_rate"] <= max_far:
+            return threshold
+    return math.nextafter(max(margins), math.inf)
+
+
+def _known_metrics(
+    memory: SparseLabelMemory,
+    rows: list[tuple[str, str]],
+    threshold: float,
+    margin_threshold: float = 0.0,
+) -> dict:
     predictions = [memory.predict(text) for text, _ in rows]
     accepted = [
-        item.candidate is not None and item.score >= threshold for item in predictions
+        item.candidate is not None
+        and item.score >= threshold
+        and item.margin >= margin_threshold
+        for item in predictions
     ]
     count = len(rows)
     accepted_count = sum(accepted)
@@ -72,18 +121,80 @@ def _known_metrics(memory: SparseLabelMemory, rows: list[tuple[str, str]], thres
     }
 
 
-def _unknown_metrics(memory: SparseLabelMemory, rows: list[tuple[str, str]], threshold: float) -> dict:
+def _unknown_metrics(
+    memory: SparseLabelMemory,
+    rows: list[tuple[str, str]],
+    threshold: float,
+    margin_threshold: float = 0.0,
+) -> dict:
     predictions = [memory.predict(text) for text, _ in rows]
-    accepted_count = sum(
-        item.candidate is not None and item.score >= threshold for item in predictions
+    return _score_metrics(
+        [item.score for item in predictions],
+        [item.margin for item in predictions],
+        threshold,
+        margin_threshold,
     )
-    count = len(rows)
-    return {
-        "count": count,
-        "accepted": accepted_count,
-        "false_accept_rate": accepted_count / count if count else 0.0,
-        "rejection_rate": 1.0 - accepted_count / count if count else 0.0,
+
+
+def _split_proxy_domain_rows(
+    rows: list[tuple[str, str]],
+    label_to_domain: dict[str, str],
+    proxy_domains: tuple[str, ...],
+) -> dict[str, dict[str, list[tuple[str, str]]]]:
+    """Split proxy-domain training rows per intent into disjoint calibration/eval halves."""
+    partitions = {
+        domain: {"calibration": [], "validation": []}
+        for domain in proxy_domains
     }
+    seen_per_label: Counter[tuple[str, str]] = Counter()
+    for row in rows:
+        text, label = row
+        domain = label_to_domain.get(label)
+        if domain not in partitions:
+            continue
+        key = (domain, label)
+        bucket = "calibration" if seen_per_label[key] % 2 == 0 else "validation"
+        partitions[domain][bucket].append((text, label))
+        seen_per_label[key] += 1
+    for domain, split in partitions.items():
+        if not split["calibration"] or not split["validation"]:
+            raise ValueError(f"proxy domain {domain!r} needs both calibration and validation rows")
+    return partitions
+
+
+def _proxy_domain_predictions(
+    train: list[tuple[str, str]],
+    partitions: dict[str, dict[str, list[tuple[str, str]]]],
+    label_to_domain: dict[str, str],
+    encode,
+) -> tuple[list[tuple[float, float]], list[tuple[float, float]], dict[str, dict]]:
+    """Collect leave-one-domain-out score/margin pairs without fitting on that domain."""
+    calibration: list[tuple[float, float]] = []
+    validation: list[tuple[float, float]] = []
+    per_domain = {}
+    for domain, split in partitions.items():
+        fold_train = [
+            (encode(text), label)
+            for text, label in train
+            if label_to_domain[label] != domain
+        ]
+        fold_model = SparseLabelMemory(min_score=0.0, min_margin=0.0).fit(fold_train)
+
+        def predict(rows):
+            return [
+                (item.score, item.margin)
+                for item in (fold_model.predict(encode(text)) for text, _ in rows)
+            ]
+
+        domain_calibration = predict(split["calibration"])
+        domain_validation = predict(split["validation"])
+        calibration.extend(domain_calibration)
+        validation.extend(domain_validation)
+        per_domain[domain] = {
+            "calibration_examples": len(domain_calibration),
+            "validation_examples": len(domain_validation),
+        }
+    return calibration, validation, per_domain
 
 
 def _analysis_summary(analyzer: EnglishLinguisticTransfer, rows: list[tuple[str, str]]) -> dict:
@@ -251,6 +362,13 @@ def run(
     heldout_test = [row for row in test_all if held_out(row)]
     if not all((train, seen_validation, heldout_validation, seen_test, heldout_test)):
         raise ValueError("domain-held-out evaluation splits must all be non-empty")
+    if set(PROXY_VALIDATION_DOMAINS) & set(HELD_OUT_DOMAINS):
+        raise ValueError("proxy validation domains must be disjoint from held-out test domains")
+    if set(PROXY_VALIDATION_DOMAINS) - set(domains):
+        raise ValueError("configured proxy validation domains are absent from CLINC150 metadata")
+    proxy_partitions = _split_proxy_domain_rows(
+        train, label_to_domain, PROXY_VALIDATION_DOMAINS
+    )
 
     ud_train = read_conllu(ud_train_path)
     ud_test = read_conllu(ud_test_path)
@@ -279,80 +397,158 @@ def run(
             set(families) if families is not None else None
         )
 
+    def calibrate_model(memory, encode):
+        oos_scores = [
+            memory.predict(encode(text)).score for text, _ in oos_validation
+        ]
+        oos_threshold = _choose_threshold(oos_scores, target_far)
+        proxy_calibration, proxy_validation, proxy_domain_counts = _proxy_domain_predictions(
+            train, proxy_partitions, label_to_domain, encode
+        )
+        proxy_scores = [score for score, _ in proxy_calibration]
+        proxy_margins = [margin for _, margin in proxy_calibration]
+        proxy_score_threshold = _choose_threshold(proxy_scores, target_far)
+        score_threshold = max(oos_threshold, proxy_score_threshold)
+        margin_threshold = _choose_margin_threshold(
+            proxy_scores, proxy_margins, score_threshold, target_far
+        )
+        proxy_validation_metrics = _score_metrics(
+            [score for score, _ in proxy_validation],
+            [margin for _, margin in proxy_validation],
+            score_threshold,
+            margin_threshold,
+        )
+        proxy_calibration_metrics = _score_metrics(
+            proxy_scores, proxy_margins, score_threshold, margin_threshold
+        )
+        oos_validation_metrics = _unknown_metrics(
+            memory,
+            [(encode(text), label) for text, label in oos_validation],
+            score_threshold,
+            margin_threshold,
+        )
+        return {
+            "score_threshold": score_threshold,
+            "oos_score_threshold": oos_threshold,
+            "proxy_score_threshold": proxy_score_threshold,
+            "margin_threshold": margin_threshold,
+            "proxy_calibration": proxy_calibration_metrics,
+            "proxy_validation": proxy_validation_metrics,
+            "proxy_domain_counts": proxy_domain_counts,
+            "oos_validation": oos_validation_metrics,
+        }
+
     baseline = SparseLabelMemory(min_score=0.0, min_margin=0.0).fit(train)
-    baseline_threshold = _choose_threshold(
-        [baseline.predict(text).score for text, _ in oos_validation], target_far
+    baseline_calibration = calibrate_model(baseline, lambda text: text)
+    baseline_threshold = baseline_calibration["score_threshold"]
+    baseline_margin_threshold = baseline_calibration["margin_threshold"]
+    baseline_validation = _known_metrics(
+        baseline, seen_validation, baseline_threshold, baseline_margin_threshold
     )
-    baseline_validation = _known_metrics(baseline, seen_validation, baseline_threshold)
     baseline_results = {
-        "seen_domain": _known_metrics(baseline, seen_test, baseline_threshold),
-        "heldout_domain": _unknown_metrics(baseline, heldout_test, baseline_threshold),
-        "oos": _unknown_metrics(baseline, oos_test, baseline_threshold),
-        "threshold_from_oos_validation": baseline_threshold,
+        "seen_domain": _known_metrics(
+            baseline, seen_test, baseline_threshold, baseline_margin_threshold
+        ),
+        "heldout_domain": _unknown_metrics(
+            baseline, heldout_test, baseline_threshold, baseline_margin_threshold
+        ),
+        "oos": _unknown_metrics(
+            baseline, oos_test, baseline_threshold, baseline_margin_threshold
+        ),
+        "threshold_from_oos_and_proxy_validation": baseline_threshold,
+        "margin_threshold_from_proxy_validation": baseline_margin_threshold,
+        "proxy_domain_validation": baseline_calibration["proxy_validation"],
         "memory_bytes": baseline.serialized_size_bytes,
     }
 
     models = {}
     thresholds = {}
+    margin_thresholds = {}
     validation_metrics = {}
     variant_fit_stats = {}
+    variant_proxy_metrics = {}
     for variant, families in FEATURE_VARIANTS.items():
-        model = SparseLabelMemory(min_score=0.0, min_margin=0.0)
-        model.fit((enrich(text, families), label) for text, label in train)
-        threshold = _choose_threshold(
-            [model.predict(enrich(text, families)).score for text, _ in oos_validation],
-            target_far,
+        encode = lambda text, families=families: enrich(text, families)
+        model = SparseLabelMemory(min_score=0.0, min_margin=0.0).fit(
+            (encode(text), label) for text, label in train
         )
+        calibration = calibrate_model(model, encode)
+        threshold = calibration["score_threshold"]
+        margin_threshold = calibration["margin_threshold"]
         metrics = _known_metrics(
             model,
-            [(enrich(text, families), label) for text, label in seen_validation],
+            [(encode(text), label) for text, label in seen_validation],
             threshold,
+            margin_threshold,
         )
         models[variant] = model
         thresholds[variant] = threshold
+        margin_thresholds[variant] = margin_threshold
         validation_metrics[variant] = metrics
+        variant_proxy_metrics[variant] = calibration["proxy_validation"]
         variant_fit_stats[variant] = {
-            "threshold_from_oos_validation": threshold,
-            "oos_validation_false_accept_rate": _unknown_metrics(
-                model,
-                [(enrich(text, families), label) for text, label in oos_validation],
-                threshold,
-            )["false_accept_rate"],
+            "threshold_from_oos_and_proxy_validation": threshold,
+            "oos_score_threshold": calibration["oos_score_threshold"],
+            "proxy_score_threshold": calibration["proxy_score_threshold"],
+            "margin_threshold_from_proxy_validation": margin_threshold,
+            "oos_validation": calibration["oos_validation"],
+            "proxy_calibration": calibration["proxy_calibration"],
+            "proxy_domain_validation": calibration["proxy_validation"],
+            "proxy_domain_fold_counts": calibration["proxy_domain_counts"],
             "seen_validation": metrics,
             "memory_bytes": model.serialized_size_bytes,
         }
 
-    # Variant selection uses seen-domain and dedicated OOS validation only.
-    # Held-out-domain validation/test examples never select features or thresholds.
-    selected_variant = max(
-        FEATURE_VARIANTS,
-        key=lambda name: (
-            validation_metrics[name]["raw_candidate_accuracy"],
-            validation_metrics[name]["selective_accuracy"],
-            validation_metrics[name]["coverage"],
-            -list(FEATURE_VARIANTS).index(name),
-        ),
-    )
+    # Prefer variants that generalize to disjoint proxy domains; use seen-domain
+    # accuracy only to break ties among variants that meet the proxy rejection gate.
+    eligible_variants = [
+        name for name in FEATURE_VARIANTS
+        if variant_proxy_metrics[name]["false_accept_rate"] <= target_far
+        and variant_fit_stats[name]["oos_validation"]["false_accept_rate"] <= target_far
+    ]
+    if eligible_variants:
+        selected_variant = max(
+            eligible_variants,
+            key=lambda name: (
+                validation_metrics[name]["raw_candidate_accuracy"],
+                validation_metrics[name]["selective_accuracy"],
+                validation_metrics[name]["coverage"],
+                -list(FEATURE_VARIANTS).index(name),
+            ),
+        )
+    else:
+        selected_variant = min(
+            FEATURE_VARIANTS,
+            key=lambda name: (
+                variant_proxy_metrics[name]["false_accept_rate"],
+                -validation_metrics[name]["raw_candidate_accuracy"],
+                -list(FEATURE_VARIANTS).index(name),
+            ),
+        )
     selected_families = FEATURE_VARIANTS[selected_variant]
     selected = models[selected_variant]
     selected_threshold = thresholds[selected_variant]
+    selected_margin_threshold = margin_thresholds[selected_variant]
     variant_test_results = {}
     for variant, families in FEATURE_VARIANTS.items():
         model = models[variant]
         threshold = thresholds[variant]
+        margin_threshold = margin_thresholds[variant]
+        encode = lambda text, families=families: enrich(text, families)
         variant_test_results[variant] = {
             "seen_domain": _known_metrics(
-                model, [(enrich(text, families), label) for text, label in seen_test],
-                threshold,
+                model, [(encode(text), label) for text, label in seen_test],
+                threshold, margin_threshold,
             ),
             "heldout_domain": _unknown_metrics(
-                model, [(enrich(text, families), label) for text, label in heldout_test],
-                threshold,
+                model, [(encode(text), label) for text, label in heldout_test],
+                threshold, margin_threshold,
             ),
             "oos": _unknown_metrics(
-                model, [(enrich(text, families), label) for text, label in oos_test],
-                threshold,
+                model, [(encode(text), label) for text, label in oos_test],
+                threshold, margin_threshold,
             ),
+            "proxy_domain_validation": variant_proxy_metrics[variant],
         }
 
     linguistic = selected
@@ -360,7 +556,8 @@ def run(
     linguistic_results = {
         **variant_test_results[selected_variant],
         "selected_variant": selected_variant,
-        "threshold_from_oos_validation": selected_threshold,
+        "threshold_from_oos_and_proxy_validation": selected_threshold,
+        "margin_threshold_from_proxy_validation": selected_margin_threshold,
         "memory_bytes": selected.serialized_size_bytes,
     }
     heldout_analysis = _analysis_summary(analyzer, heldout_test)
@@ -376,6 +573,9 @@ def run(
     )
     gates = {
         "heldout_pos_coverage": heldout_analysis["pos_coverage"] >= 0.70,
+        "proxy_domain_validation_false_accept_target": (
+            linguistic_results["proxy_domain_validation"]["false_accept_rate"] <= target_far
+        ),
         "seen_accuracy_non_regression": seen_delta >= -0.01,
         "heldout_false_accept_target": (
             linguistic_results["heldout_domain"]["false_accept_rate"] <= target_far
@@ -401,17 +601,18 @@ def run(
             "count": len(rows),
             "analysis": _analysis_summary(analyzer, rows),
             "baseline_false_accept_rate": _unknown_metrics(
-                baseline, rows, baseline_threshold
+                baseline, rows, baseline_threshold, baseline_margin_threshold
             )["false_accept_rate"],
             "selected_linguistic_false_accept_rate": _unknown_metrics(
                 selected,
                 [(enrich(text, selected_families), label) for text, label in rows],
                 selected_threshold,
+                selected_margin_threshold,
             )["false_accept_rate"],
         }
 
     return {
-        "schema": "WISE.UnfamiliarDomainLinguisticTransfer.v2",
+        "schema": "WISE.UnfamiliarDomainLinguisticTransfer.v3",
         "sources": {
             "clinc150": {
                 "commit": CLINC_COMMIT, "license": "CC BY 3.0",
@@ -439,10 +640,25 @@ def run(
             "feature_families": sorted({
                 family for families in FEATURE_VARIANTS.values() for family in families
             }),
+            "proxy_domain_validation": {
+                "domains": list(PROXY_VALIDATION_DOMAINS),
+                "calibration_examples": sum(
+                    len(split["calibration"]) for split in proxy_partitions.values()
+                ),
+                "validation_examples": sum(
+                    len(split["validation"]) for split in proxy_partitions.values()
+                ),
+                "method": (
+                    "for each proxy domain, fit a fold model on all other training domains; "
+                    "split that proxy domain's training rows per intent into disjoint calibration "
+                    "and validation halves"
+                ),
+            },
             "selection_policy": (
-                "choose the feature family with highest seen-domain validation raw accuracy; "
-                "each variant threshold is calibrated on dedicated oos_val; "
-                "held-out-domain validation and test rows are not used for selection"
+                "calibrate score using OOS validation and leave-one-domain-out proxy calibration; "
+                "calibrate minimum top-score margin on proxy calibration; prefer variants meeting "
+                "proxy-domain and OOS validation false-accept targets, then maximize seen-domain "
+                "validation accuracy; real held-out domains are never used for selection"
             ),
             "selected_variant": selected_variant,
             "variant_fit_stats": variant_fit_stats,
@@ -475,7 +691,12 @@ def run(
                 "at least 1 percentage point lower held-out false-accept rate "
                 "or 1 percentage point higher seen-domain accuracy"
             ),
-            "selection_data": "seen-domain validation plus dedicated OOS validation only",
+            "selection_data": (
+                "seen-domain validation, dedicated OOS validation, and leave-one-domain-out "
+                "proxy validation drawn only from CLINC150 training domains"
+            ),
+            "proxy_validation_domains": list(PROXY_VALIDATION_DOMAINS),
+            "maximum_proxy_domain_false_accept_rate": target_far,
             "heldout_domain_validation_used": False,
             "heldout_domain_test_used_for_selection": False,
             "gates": gates,

@@ -2,7 +2,12 @@ from __future__ import annotations
 
 from wise_n.linguistic_analysis_v15 import ConlluSentence, ConlluToken
 from wise_n.linguistic_transfer_v17 import EnglishLinguisticTransfer
-from benchmarks.unfamiliar_domain_linguistic_v17 import _linguistic_quality_metrics
+from benchmarks.unfamiliar_domain_linguistic_v17 import (
+    _choose_margin_threshold,
+    _linguistic_quality_metrics,
+    _score_metrics,
+    _split_proxy_domain_rows,
+)
 
 
 def test_linguistic_quality_metrics_score_pos_and_argument_relations():
@@ -33,3 +38,48 @@ def test_linguistic_quality_metrics_report_unaligned_sentences():
     assert metrics["aligned_sentences"] == 0
     assert metrics["sentence_alignment_coverage"] == 0.0
     assert metrics["tokens"] == 0
+
+
+def test_proxy_domain_rows_are_split_per_intent_without_overlap():
+    rows = [
+        ("home a1", "home_a"), ("home a2", "home_a"),
+        ("home a3", "home_a"), ("home a4", "home_a"),
+        ("utility b1", "utility_b"), ("utility b2", "utility_b"),
+        ("seen c1", "seen_c"),
+    ]
+    label_to_domain = {
+        "home_a": "home",
+        "utility_b": "utility",
+        "seen_c": "banking",
+    }
+    partitions = _split_proxy_domain_rows(
+        rows, label_to_domain, ("home", "utility")
+    )
+    for domain in ("home", "utility"):
+        calibration = partitions[domain]["calibration"]
+        validation = partitions[domain]["validation"]
+        assert calibration
+        assert validation
+        assert not ({text for text, _ in calibration} & {text for text, _ in validation})
+        assert all(label_to_domain[label] == domain for _, label in calibration + validation)
+    assert sum(len(split["calibration"]) for split in partitions.values()) == 3
+    assert sum(len(split["validation"]) for split in partitions.values()) == 3
+
+
+def test_margin_threshold_meets_proxy_false_accept_target_with_minimal_gate():
+    scores = [0.9] * 10
+    margins = [0.05, 0.10, 0.15, 0.20, 0.25, 0.30, 0.35, 0.40, 0.45, 0.50]
+    threshold = _choose_margin_threshold(scores, margins, 0.2, 0.20)
+    metrics = _score_metrics(scores, margins, 0.2, threshold)
+    assert metrics["false_accept_rate"] <= 0.20
+    assert threshold == 0.45
+    assert _score_metrics(scores, margins, 0.2, threshold - 0.01)["false_accept_rate"] > 0.20
+
+
+def test_margin_gate_never_increases_false_acceptance():
+    scores = [0.8, 0.7, 0.9, 0.1]
+    margins = [0.2, 0.1, 0.4, 0.9]
+    without_margin = _score_metrics(scores, margins, 0.5, 0.0)
+    with_margin = _score_metrics(scores, margins, 0.5, 0.3)
+    assert with_margin["accepted"] <= without_margin["accepted"]
+    assert with_margin["false_accept_rate"] <= without_margin["false_accept_rate"]
