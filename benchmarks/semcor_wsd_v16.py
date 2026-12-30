@@ -255,6 +255,10 @@ def main() -> None:
         "gloss_overlap_top1_accuracy": methods["gloss_overlap"]["metrics"]["top1_accuracy"],
         "contextual_nb_top1_accuracy": methods["contextual_nb"]["metrics"]["top1_accuracy"],
         "contextual_nb_selective": methods["contextual_nb"]["metrics"]["selective"],
+        "contextual_log_odds_top1_accuracy": methods["contextual_log_odds"]["metrics"]["top1_accuracy"],
+        "contextual_log_odds_selective": methods["contextual_log_odds"]["metrics"]["selective"],
+        "selected_log_odds_parameters": report["evaluation"]["model_selection"]["parameters"],
+        "acceptance_gate": report["evaluation"]["acceptance_gate"],
         "output": str(args.output),
     }, sort_keys=True))
 
