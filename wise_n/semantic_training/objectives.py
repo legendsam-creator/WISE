@@ -150,10 +150,10 @@ def build_wordnet_lexical_examples(
     built: list[SemanticTrainingExample] = []
     for sense in sorted(
         graph.senses.values(),
-        key=lambda item: (item.lemma.casefold(), item.part_of_speech, item.sense_id),
+        key=lambda item: (normalize_lemma(item.lemma), item.part_of_speech, item.sense_id),
     ):
         candidates = tuple(sorted(candidates_by_lemma[
-            (sense.lemma.casefold(), sense.part_of_speech)
+            (normalize_lemma(sense.lemma), sense.part_of_speech)
         ]))
         if sense.synset_id not in graph.synsets:
             continue
