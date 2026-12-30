@@ -147,3 +147,13 @@ for lexemes with a single supported part of speech. Semantic argument-compositio
 features are ablated separately from generic predicate-frame features, and the
 held-out UD report includes aggregate distance/POS error diagnostics. Adoption
 thresholds remain unchanged.
+
+
+### Evaluation integrity correction (report schema v6)
+
+Argument-edge identity includes the sentence index plus predicate token index,
+participant token index and relation. Identical token-offset patterns in
+different sentences therefore count as separate observations. Argument
+precision/recall/F1 in the v6 report is a corrected re-baseline and must not be
+compared numerically with earlier report schemas. Held-out partitions,
+threshold-selection rules and adoption thresholds are unchanged.
