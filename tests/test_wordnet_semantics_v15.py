@@ -133,7 +133,7 @@ def test_morphology_normalization_can_retrieve_wordnet_candidates_without_select
         ("crews", "crew", "Number=Plur"),
         ("devices", "device", "Number=Plur"),
         ("sensors", "sensor", "Number=Plur"),
-    ], min_support=2, min_confidence=0.5, min_margin=0.0)
+    ], min_support=2, min_confidence=0.51, min_margin=0.0)
     bridge = WordNetSemanticBridge(graph)
     candidate = morphology.predict("crews")
     assert candidate is not None and candidate.lemma == "crew"
@@ -162,7 +162,7 @@ def test_wordnet_candidate_evidence_is_added_to_verified_semantic_frame(tmp_path
         ("beacons", "beacon", "Number=Plur"),
         ("crews", "crew", "Number=Plur"),
         ("sensors", "sensor", "Number=Plur"),
-    ], min_support=2, min_confidence=0.5, min_margin=0.0)
+    ], min_support=2, min_confidence=0.51, min_margin=0.0)
     interpreter = LinguisticLogicInterpreter(
         lexicon, morphology, wordnet_graph=graph
     )
