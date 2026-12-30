@@ -363,11 +363,15 @@ def choose_precision_threshold(
         raise ValueError("examples and predictions must have equal length")
     ranked = sorted(
         (
-            float(prediction.confidence),
-            int(prediction.top_synset_id == example.gold_synset_id),
-        )
-        for example, prediction in zip(examples, predictions)
-        if prediction.top_synset_id is not None and prediction.confidence is not None
+            (
+                float(prediction.confidence),
+                int(prediction.top_synset_id == example.gold_synset_id),
+            )
+            for example, prediction in zip(examples, predictions)
+            if prediction.top_synset_id is not None and prediction.confidence is not None
+        ),
+        key=lambda item: item[0],
+        reverse=True,
     )
     # Sweep confidence groups from highest to lowest once. A threshold accepts
     # the complete group at that score, so tied scores are never split.
