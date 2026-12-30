@@ -338,6 +338,7 @@ class SparseSenseDisambiguator:
         if not known:
             return self._empty(example, method, "no_trained_candidate_sense")
 
+        total_senses = sum(counts[synset_id] for synset_id in known)
         if method == "mfs":
             total = sum(counts[synset_id] for synset_id in known)
             ranked = tuple(sorted(
