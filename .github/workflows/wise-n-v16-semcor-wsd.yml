@@ -10,15 +10,6 @@ on:
       - "tests/test_word_sense_v16.py"
       - "requirements-wsd.txt"
       - "docs/WISE-N-v1.6-open-english-research-plan.md"
-  pull_request:
-    branches:
-      - main
-    paths:
-      - "wise_n/word_sense_v16.py"
-      - "benchmarks/semcor_wsd_v16.py"
-      - "tests/test_word_sense_v16.py"
-      - "requirements-wsd.txt"
-      - "docs/WISE-N-v1.6-open-english-research-plan.md"
   workflow_dispatch:
 
 permissions:
