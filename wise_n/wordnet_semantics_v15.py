@@ -132,6 +132,12 @@ class WordNetLexicalGraph:
         self.synsets = {item.synset_id: item for item in synsets}
         self.relations = tuple(relations)
 
+        # WordNet glosses and candidate sets are immutable for this graph.
+        # Keep bounded lazy caches so repeated corpus tokens avoid rebuilding
+        # identical static data without unbounded growth in constrained CI.
+        self._gloss_term_cache: dict[str, frozenset[str]] = {}
+        self._candidate_synset_cache: dict[tuple[str, str], tuple[str, ...]] = {}
+
         self._lemma_index: dict[str, list[str]] = defaultdict(list)
         self._synset_senses: dict[str, list[str]] = defaultdict(list)
         self._sense_relations: dict[str, list[WordNetRelation]] = defaultdict(list)
@@ -421,12 +427,16 @@ class WordNetLexicalGraph:
             synset = self.synsets.get(sense.synset_id)
             if synset is None:
                 continue
-            description = " ".join(synset.definitions + synset.examples)
-            gloss_terms = {
-                match.group(0).casefold()
-                for match in _TOKEN_RE.finditer(description)
-                if match.group(0).casefold() not in _CONTEXT_STOP
-            }
+            gloss_terms = self._gloss_term_cache.get(sense.synset_id)
+            if gloss_terms is None:
+                description = " ".join(synset.definitions + synset.examples)
+                gloss_terms = frozenset(
+                    match.group(0).casefold()
+                    for match in _TOKEN_RE.finditer(description)
+                    if match.group(0).casefold() not in _CONTEXT_STOP
+                )
+                if len(self._gloss_term_cache) < 16_384:
+                    self._gloss_term_cache[sense.synset_id] = gloss_terms
             matched = tuple(sorted(context_terms & gloss_terms))
             score = len(matched) / max(1, len(context_terms))
             ranked.append(ContextualSenseCandidate(sense, score, matched))

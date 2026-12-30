@@ -113,6 +113,7 @@ def test_sparse_context_model_uses_context_and_returns_only_wordnet_candidates()
     ]
     model = SparseSenseDisambiguator()
     model.fit(train, graph)
+    assert len(graph._candidate_synset_cache) == 1
     assert model.sense_counts[("bank", "n")] == {"finance": 5, "river": 3}
     assert model.feature_counts[("bank", "n", "river")]["w:water"] == 3
     assert model.feature_totals[("bank", "n", "river")] == 6

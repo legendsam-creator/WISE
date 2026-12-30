@@ -9,6 +9,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from hashlib import sha256
 from math import exp, log
+from time import perf_counter
 from typing import Any, Iterable
 
 from .wordnet_semantics_v15 import WordNetLexicalGraph, normalize_lemma
@@ -182,12 +183,19 @@ def candidate_synset_ids(
     lemma: str,
     part_of_speech: str,
 ) -> tuple[str, ...]:
+    key = (normalize_lemma(lemma), part_of_speech)
+    cached = graph._candidate_synset_cache.get(key)
+    if cached is not None:
+        return cached
     allowed = _POS_ALLOWED.get(part_of_speech, frozenset())
-    return tuple(sorted({
+    candidates = tuple(sorted({
         sense.synset_id
         for sense in graph.senses_for(lemma)
         if sense.part_of_speech in allowed and sense.synset_id in graph.synsets
     }))
+    if len(graph._candidate_synset_cache) < 32_768:
+        graph._candidate_synset_cache[key] = candidates
+    return candidates
 
 
 @dataclass(frozen=True)
@@ -473,93 +481,76 @@ def _top_level_metrics(
     training_keys: set[tuple[str, str]],
 ) -> dict[str, Any]:
     total = len(examples)
-    answered = [
-        (example, prediction)
-        for example, prediction in zip(examples, predictions)
-        if prediction.top_synset_id is not None
-    ]
-    correct = sum(
-        prediction.top_synset_id == example.gold_synset_id
-        for example, prediction in answered
-    )
-    reciprocal_ranks = []
-    for example, prediction in answered:
-        ranks = [
-            index for index, (synset_id, _) in enumerate(prediction.ranked_synsets, start=1)
-            if synset_id == example.gold_synset_id
-        ]
-        reciprocal_ranks.append(1.0 / ranks[0] if ranks else 0.0)
+    if len(examples) != len(predictions):
+        raise ValueError("examples and predictions must have equal length")
 
-    gold_candidate_count = sum(
-        example.gold_synset_id in candidate_synset_ids(
-            graph, example.lemma, example.part_of_speech
-        )
-        for example in examples
-    )
-    pairs = [
-        (example.gold_synset_id, prediction.top_synset_id)
-        for example, prediction in answered
-        if prediction.top_synset_id is not None
-    ]
-    by_pos: dict[str, Any] = {}
-    for pos in sorted({example.part_of_speech for example in examples}):
-        rows = [
-            (example, prediction)
-            for example, prediction in zip(examples, predictions)
-            if example.part_of_speech == pos
-        ]
-        local_answered = [
-            (example, prediction) for example, prediction in rows
-            if prediction.top_synset_id is not None
-        ]
-        local_correct = sum(
-            prediction.top_synset_id == example.gold_synset_id
-            for example, prediction in local_answered
-        )
-        by_pos[pos] = {
-            "examples": len(rows),
-            "answered": len(local_answered),
-            "coverage": len(local_answered) / len(rows) if rows else 0.0,
-            "top1_accuracy": local_correct / len(local_answered) if local_answered else None,
+    answered = 0
+    correct = 0
+    reciprocal_rank_total = 0.0
+    gold_candidate_count = 0
+    pairs: list[tuple[str, str]] = []
+    pos_counts: dict[str, list[int]] = defaultdict(lambda: [0, 0, 0])
+    genre_counts: dict[str, list[int]] = defaultdict(lambda: [0, 0, 0])
+    candidate_cache: dict[tuple[str, str], frozenset[str]] = {}
+
+    # One pass over examples replaces a complete scan for every POS and genre.
+    for example, prediction in zip(examples, predictions):
+        key = example.lemma_key
+        candidates = candidate_cache.get(key)
+        if candidates is None:
+            candidates = frozenset(candidate_synset_ids(
+                graph, example.lemma, example.part_of_speech
+            ))
+            candidate_cache[key] = candidates
+        gold_candidate_count += int(example.gold_synset_id in candidates)
+
+        pos_row = pos_counts[example.part_of_speech]
+        genre_row = genre_counts[example.genre]
+        pos_row[0] += 1
+        genre_row[0] += 1
+
+        if prediction.top_synset_id is None:
+            continue
+        answered += 1
+        is_correct = prediction.top_synset_id == example.gold_synset_id
+        correct += int(is_correct)
+        pos_row[1] += 1
+        genre_row[1] += 1
+        pos_row[2] += int(is_correct)
+        genre_row[2] += int(is_correct)
+        pairs.append((example.gold_synset_id, prediction.top_synset_id))
+
+        for rank, (synset_id, _) in enumerate(prediction.ranked_synsets, start=1):
+            if synset_id == example.gold_synset_id:
+                reciprocal_rank_total += 1.0 / rank
+                break
+
+    def slice_metrics(counts: dict[str, list[int]]) -> dict[str, Any]:
+        return {
+            key: {
+                "examples": values[0],
+                "answered": values[1],
+                "coverage": values[1] / values[0] if values[0] else 0.0,
+                "top1_accuracy": values[2] / values[1] if values[1] else None,
+            }
+            for key, values in sorted(counts.items())
         }
-    by_genre: dict[str, Any] = {}
-    for genre in sorted({example.genre for example in examples}):
-        rows = [
-            (example, prediction)
-            for example, prediction in zip(examples, predictions)
-            if example.genre == genre
-        ]
-        local_answered = [
-            (example, prediction) for example, prediction in rows
-            if prediction.top_synset_id is not None
-        ]
-        local_correct = sum(
-            prediction.top_synset_id == example.gold_synset_id
-            for example, prediction in local_answered
-        )
-        by_genre[genre] = {
-            "examples": len(rows),
-            "answered": len(local_answered),
-            "coverage": len(local_answered) / len(rows) if rows else 0.0,
-            "top1_accuracy": local_correct / len(local_answered) if local_answered else None,
-        }
+
     return {
         "examples": total,
-        "answered": len(answered),
-        "coverage": len(answered) / total if total else 0.0,
-        "top1_accuracy": correct / len(answered) if answered else None,
+        "answered": answered,
+        "coverage": answered / total if total else 0.0,
+        "top1_accuracy": correct / answered if answered else None,
         "accuracy_over_all_annotations": correct / total if total else 0.0,
         "candidate_sense_coverage": gold_candidate_count / total if total else 0.0,
         "candidate_sense_examples": gold_candidate_count,
         "seen_lemma_pos_examples": sum(example.lemma_key in training_keys for example in examples),
         "unseen_lemma_pos_examples": sum(example.lemma_key not in training_keys for example in examples),
-        "mean_reciprocal_rank": (
-            sum(reciprocal_ranks) / len(reciprocal_ranks) if reciprocal_ranks else None
-        ),
+        "mean_reciprocal_rank": reciprocal_rank_total / answered if answered else None,
         "macro_f1": _macro_f1(pairs),
         "expected_calibration_error": _ece(examples, predictions),
-        "by_pos": by_pos,
-        "by_genre": by_genre,
+        "by_pos": slice_metrics(pos_counts),
+        "by_genre": slice_metrics(genre_counts),
     }
 
 
@@ -571,13 +562,38 @@ def evaluate_methods(
     *,
     target_precision: float = 0.90,
 ) -> dict[str, Any]:
+    timings: dict[str, float] = {}
+    phase_started = perf_counter()
     model = SparseSenseDisambiguator()
     fit_stats = model.fit(train, graph)
+    timings["training"] = perf_counter() - phase_started
+    print(
+        f"[semcor-wsd] model trained on {fit_stats.get('training_annotations_used', 0)} "
+        f"annotations in {timings['training']:.2f}s",
+        flush=True,
+    )
+
     results: dict[str, Any] = {}
     for method in ("mfs", "gloss_overlap", "contextual_nb"):
-        dev_predictions = [model.predict(example, graph, method=method) for example in dev]
-        test_predictions = [model.predict(example, graph, method=method) for example in test]
-        metrics = _top_level_metrics(test, test_predictions, graph, model.training_keys)
+        print(f"[semcor-wsd] scoring method={method}", flush=True)
+        phase_started = perf_counter()
+        dev_predictions = [
+            model.predict(example, graph, method=method) for example in dev
+        ]
+        dev_seconds = perf_counter() - phase_started
+
+        phase_started = perf_counter()
+        test_predictions = [
+            model.predict(example, graph, method=method) for example in test
+        ]
+        test_seconds = perf_counter() - phase_started
+
+        phase_started = perf_counter()
+        metrics = _top_level_metrics(
+            test, test_predictions, graph, model.training_keys
+        )
+        metrics_seconds = perf_counter() - phase_started
+
         if method == "gloss_overlap":
             calibration: dict[str, Any] = {
                 "status": "not_calibrated",
@@ -585,9 +601,12 @@ def evaluate_methods(
                 "target_precision": target_precision,
             }
         else:
+            phase_started = perf_counter()
             calibration = choose_precision_threshold(
                 dev, dev_predictions, target_precision=target_precision
             )
+            timings[f"{method}_threshold_selection"] = perf_counter() - phase_started
+
         threshold = calibration.get("threshold")
         if threshold is not None:
             accepted = [
@@ -619,7 +638,28 @@ def evaluate_methods(
             "metrics": metrics,
             "development_calibration": calibration,
         }
-    return {"training": fit_stats, "methods": results}
+        timings[f"{method}_dev_scoring"] = dev_seconds
+        timings[f"{method}_test_scoring"] = test_seconds
+        timings[f"{method}_metrics"] = metrics_seconds
+        print(
+            f"[semcor-wsd] method={method} done: "
+            f"dev={dev_seconds:.2f}s test={test_seconds:.2f}s "
+            f"metrics={metrics_seconds:.2f}s",
+            flush=True,
+        )
+
+    return {
+        "training": fit_stats,
+        "methods": results,
+        "timings_seconds": {
+            key: round(value, 3) for key, value in timings.items()
+        },
+        "workload": {
+            "train_examples": len(train),
+            "development_examples": len(dev),
+            "test_examples": len(test),
+        },
+    }
 
 
 def corpus_split_summary(

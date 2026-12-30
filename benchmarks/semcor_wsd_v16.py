@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -66,23 +67,45 @@ def load_semcor(root: Path):
 
 
 def evaluate(semcor_root: Path, wordnet_path: Path) -> dict:
+    phase_started = time.perf_counter()
     graph = WordNetLexicalGraph.from_gwn_lmf(
         wordnet_path,
         expected_version=WORDNET_RELEASE,
     )
+    wordnet_seconds = time.perf_counter() - phase_started
+    print(
+        f"[semcor-wsd] loaded WordNet 2026 in {wordnet_seconds:.2f}s "
+        f"({len(graph.senses)} senses, {len(graph.synsets)} synsets)",
+        flush=True,
+    )
+    phase_started = time.perf_counter()
     integrity = graph.integrity_report()
     if integrity["senses_missing_synset"] or not graph.synsets:
         raise ValueError("Open English WordNet graph failed integrity validation")
 
     splits, corpus_stats, split_summary = load_semcor(semcor_root)
+    corpus_seconds = time.perf_counter() - phase_started
+    print(
+        f"[semcor-wsd] parsed {corpus_stats['documents']} documents and "
+        f"{corpus_stats['annotations']} sense annotations in {corpus_seconds:.2f}s",
+        flush=True,
+    )
     for name in ("train", "dev", "test"):
         if not splits[name] or not split_summary[name]["documents"]:
             raise ValueError(f"document-held-out SemCor {name} split is empty")
     if sum(split_summary[name]["documents"] for name in ("train", "dev", "test")) < 300:
         raise ValueError("SemCor document split summary is incomplete")
 
+    phase_started = time.perf_counter()
     metrics = evaluate_methods(
         splits["train"], splits["dev"], splits["test"], graph
+    )
+    evaluation_seconds = time.perf_counter() - phase_started
+    print(
+        f"[semcor-wsd] completed scoring in {evaluation_seconds:.2f}s; "
+        f"gloss cache={len(graph._gloss_term_cache)}, "
+        f"candidate cache={len(graph._candidate_synset_cache)}",
+        flush=True,
     )
     return {
         "schema": "WISE.SemCorWSDReport.v1",
@@ -113,6 +136,16 @@ def evaluate(semcor_root: Path, wordnet_path: Path) -> dict:
                 },
             },
         },
+        "timings_seconds": {
+            "wordnet_load": round(wordnet_seconds, 3),
+            "semcor_parse": round(corpus_seconds, 3),
+            "evaluation": round(evaluation_seconds, 3),
+            **metrics["timings_seconds"],
+        },
+        "cache_sizes": {
+            "gloss_synsets": len(graph._gloss_term_cache),
+            "lemma_pos_candidates": len(graph._candidate_synset_cache),
+        },
         "corpus": {
             "documents": corpus_stats["documents"],
             "sentences": corpus_stats["sentences"],
@@ -126,7 +159,11 @@ def evaluate(semcor_root: Path, wordnet_path: Path) -> dict:
             ),
             "no_document_overlap": True,
         },
-        "evaluation": metrics,
+        "evaluation": {
+            "training": metrics["training"],
+            "methods": metrics["methods"],
+            "workload": metrics["workload"],
+        },
         "interpretation": {
             "non_neural": True,
             "external_pretrained_models": False,

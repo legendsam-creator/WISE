@@ -111,6 +111,11 @@ def test_synset_membership_and_hypernym_relations_are_distinct(tmp_path):
 def test_gloss_overlap_ranks_but_does_not_force_word_sense_selection(tmp_path):
     graph = WordNetLexicalGraph.from_gwn_lmf(_write_xml(tmp_path))
     river = graph.rank_senses_by_context("bank", "river water shore")
+    assert len(graph._gloss_term_cache) == 2
+    cache_before_repeat = dict(graph._gloss_term_cache)
+    river_again = graph.rank_senses_by_context("bank", "river water shore")
+    assert river_again == river
+    assert graph._gloss_term_cache == cache_before_repeat
     finance = graph.rank_senses_by_context("bank", "deposit money loan mortgage")
     assert river.candidates[0].sense.sense_id == "bank-river"
     assert finance.candidates[0].sense.sense_id == "bank-finance"
