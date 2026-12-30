@@ -18,6 +18,7 @@ INTENT_CLASSIFICATION_SCHEMA = "WISE.IntentClassification.v1"
 SLOT_CLASSIFICATION_SCHEMA = "WISE.SlotClassification.v1"
 SYMBOLIC_RULE_SCHEMA = "WISE.SymbolicRule.v1"
 SYMBOLIC_DISCOVERY_SCHEMA = "WISE.SymbolicDiscovery.v1"
+WORD_SENSE_PREDICTION_SCHEMA = "WISE.WordSensePrediction.v1"
 _SUPPORTED_TASK_SCHEMAS = {
     CONCEPT_QUERY_SCHEMA,
     LOGIC_QUERY_SCHEMA,
@@ -25,6 +26,7 @@ _SUPPORTED_TASK_SCHEMAS = {
     SLOT_CLASSIFICATION_SCHEMA,
     SYMBOLIC_RULE_SCHEMA,
     SYMBOLIC_DISCOVERY_SCHEMA,
+    WORD_SENSE_PREDICTION_SCHEMA,
 }
 
 
@@ -217,6 +219,48 @@ def validate_task(task: dict[str, Any]) -> None:
                 raise ValueError("relation-equivalence data needs profiles and groups")
         return
 
+
+    if schema == WORD_SENSE_PREDICTION_SCHEMA:
+        _nonempty(task.get("lemma"), "word_sense.lemma")
+        if task.get("part_of_speech") not in {"n", "v", "a", "r"}:
+            raise ValueError("word_sense.part_of_speech must be n, v, a, or r")
+        _nonempty(task.get("method"), "word_sense.method")
+        _nonempty(task.get("status"), "word_sense.status")
+        top_synset_id = task.get("top_synset_id")
+        if top_synset_id is not None:
+            _nonempty(top_synset_id, "word_sense.top_synset_id")
+        ranked = task.get("ranked_synsets")
+        if not isinstance(ranked, list):
+            raise ValueError("word_sense.ranked_synsets must be a list")
+        seen_synsets: set[str] = set()
+        previous_score = float("inf")
+        for index, candidate in enumerate(ranked):
+            if not isinstance(candidate, dict):
+                raise ValueError("each ranked word-sense candidate must be an object")
+            synset_id = _nonempty(candidate.get("synset_id"), "candidate.synset_id")
+            if synset_id in seen_synsets:
+                raise ValueError("ranked word-sense candidates must have unique synset IDs")
+            seen_synsets.add(synset_id)
+            score = _confidence(candidate.get("score"), "candidate.score")
+            if score > previous_score + 1e-12:
+                raise ValueError("ranked word-sense candidates must be ordered by descending score")
+            previous_score = score
+            if index == 0 and top_synset_id != synset_id:
+                raise ValueError("top_synset_id must match the first ranked candidate")
+        if top_synset_id is None and ranked:
+            raise ValueError("abstaining word-sense predictions cannot contain ranked candidates")
+        if top_synset_id is not None and not ranked:
+            raise ValueError("a top word-sense candidate requires a ranked candidate list")
+        accepted = task.get("accepted", False)
+        if not isinstance(accepted, bool):
+            raise ValueError("word_sense.accepted must be boolean")
+        calibrated = task.get("calibrated_confidence")
+        if calibrated is not None:
+            _confidence(calibrated, "word_sense.calibrated_confidence")
+        if accepted and (top_synset_id is None or calibrated is None):
+            raise ValueError("an accepted word-sense prediction requires a candidate and calibrated confidence")
+        return
+
     if schema == INTENT_CLASSIFICATION_SCHEMA:
         candidate = task.get("candidate")
         label = task.get("label")
@@ -347,6 +391,97 @@ class SemanticFrame:
             task=task,
             source=source,
             confidence=float(prediction.score) if prediction.label is not None else 0.0,
+        )
+
+
+    @classmethod
+    def from_word_sense_prediction(
+        cls,
+        prediction: Any,
+        source: str,
+        *,
+        calibrated_confidence: float | None = None,
+        accepted: bool = False,
+        surface: str | None = None,
+        start: int | None = None,
+        end: int | None = None,
+    ) -> "SemanticFrame":
+        """Adapt WSD output without allowing a sense prediction to authorize execution.
+
+        ``accepted`` must be supplied by the caller only after its calibrated
+        selective-acceptance gate has passed. Raw model confidence is retained
+        only as candidate ranking data, never promoted to frame confidence.
+        """
+        raw_ranked = getattr(prediction, "ranked_synsets", None)
+        if not isinstance(raw_ranked, (tuple, list)):
+            raise TypeError("prediction.ranked_synsets must be a sequence")
+        ranked: list[dict[str, Any]] = []
+        for item in raw_ranked:
+            if not isinstance(item, (tuple, list)) or len(item) != 2:
+                raise ValueError("each ranked_synsets item must be a (synset_id, score) pair")
+            ranked.append({"synset_id": str(item[0]), "score": float(item[1])})
+
+        if not isinstance(accepted, bool):
+            raise ValueError("accepted must be boolean")
+        calibrated = (
+            None if calibrated_confidence is None
+            else _confidence(calibrated_confidence, "calibrated_confidence")
+        )
+        if accepted and calibrated is None:
+            raise ValueError("accepted WSD predictions require calibrated_confidence")
+
+        span_values = (surface, start, end)
+        if any(value is not None for value in span_values) and not all(
+            value is not None for value in span_values
+        ):
+            raise ValueError("surface, start and end must be supplied together")
+        evidence: tuple[SemanticEvidence, ...] = ()
+        unresolved: tuple[UnresolvedEvidence, ...] = ()
+        if surface is not None:
+            if not isinstance(start, int) or not isinstance(end, int) or start < 0 or end < start:
+                raise ValueError("WSD surface span must satisfy 0 <= start <= end")
+            lemma = str(getattr(prediction, "lemma", ""))
+            top_synset_id = getattr(prediction, "top_synset_id", None)
+            if accepted and top_synset_id is not None:
+                evidence = (SemanticEvidence(
+                    surface=surface,
+                    label=f"word_sense:{lemma}:{top_synset_id}",
+                    start=start,
+                    end=end,
+                    confidence=calibrated or 0.0,
+                    source=source,
+                ),)
+            else:
+                reason = (
+                    "no_candidate_sense"
+                    if top_synset_id is None
+                    else "not_accepted_by_calibrated_wsd_gate"
+                )
+                unresolved = (UnresolvedEvidence(
+                    surface=surface,
+                    start=start,
+                    end=end,
+                    reason=reason,
+                    source=source,
+                ),)
+
+        task = {
+            "schema": WORD_SENSE_PREDICTION_SCHEMA,
+            "lemma": getattr(prediction, "lemma", None),
+            "part_of_speech": getattr(prediction, "part_of_speech", None),
+            "method": getattr(prediction, "method", None),
+            "top_synset_id": getattr(prediction, "top_synset_id", None),
+            "ranked_synsets": ranked,
+            "status": getattr(prediction, "status", None),
+            "accepted": accepted,
+            "calibrated_confidence": calibrated,
+        }
+        return cls(
+            task=task,
+            source=source,
+            evidence=evidence,
+            unresolved=unresolved,
+            confidence=calibrated if accepted and calibrated is not None else 0.0,
         )
 
     @classmethod

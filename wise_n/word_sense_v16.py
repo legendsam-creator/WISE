@@ -67,41 +67,65 @@ def _penn_class(tag: str) -> str:
     return "OTHER"
 
 
+
 def _verb_frame_features(
     lemmas: list[str],
     pos_tags: list[str],
     target_index: int,
 ) -> tuple[str, ...]:
-    """Extract conservative verb-argument/voice cues from aligned lemma/POS tokens.
+    """Extract bounded POS-sequence argument/voice hypotheses for a verb.
 
-    These are dependency-inspired relation hypotheses, not dependency arcs. A
-    relation is emitted only when a nearby nominal survives punctuation,
-    conjunction, preposition and competing-verb boundaries.
+    This is deliberately not a dependency parser. The left scan skips nominal
+    complements of prepositions before choosing a likely subject head, reducing
+    common PP-attachment errors such as treating "bank" as the subject in
+    "the manager of the bank approved ...".
     """
     target_tag = pos_tags[target_index].upper()
     features: list[str] = []
+    auxiliary_lemmas = {"be", "have", "do", "get", "will", "shall", "can", "could",
+                        "would", "should", "may", "might", "must"}
 
-    def nominal(direction: int, maximum: int = 6):
+    def left_nominal_head(maximum: int = 9) -> str | None:
+        candidate: str | None = None
         for distance in range(1, maximum + 1):
-            index = target_index + direction * distance
-            if index < 0 or index >= len(lemmas):
+            index = target_index - distance
+            if index < 0:
                 break
             category = _penn_class(pos_tags[index])
             lemma = normalize_lemma(str(lemmas[index]))
-            if category in {"PUNCT", "CONJ", "PREP"}:
-                break
+            if category in {"PUNCT", "CONJ"}:
+                return candidate
+            if category == "PREP":
+                # Any noun to the right of this preposition is its complement,
+                # not the head of the subject NP.
+                candidate = None
+                continue
             if category == "V":
-                if direction < 0 and lemma in {"be", "have", "do", "get"}:
+                if lemma in auxiliary_lemmas:
                     continue
+                return candidate
+            if category == "N" and lemma and any(char.isalpha() for char in lemma):
+                if candidate is not None:
+                    return candidate
+                candidate = lemma
+        return candidate
+
+    def right_direct_object(maximum: int = 6) -> str | None:
+        for distance in range(1, maximum + 1):
+            index = target_index + distance
+            if index >= len(lemmas):
+                break
+            category = _penn_class(pos_tags[index])
+            lemma = normalize_lemma(str(lemmas[index]))
+            if category in {"PUNCT", "CONJ", "PREP", "V"}:
                 break
             if category == "N" and lemma and any(char.isalpha() for char in lemma):
                 return lemma
         return None
 
-    subject = nominal(-1)
-    direct_object = nominal(1)
-    auxiliaries = []
-    for distance in range(1, 4):
+    subject = left_nominal_head()
+    auxiliaries: list[str] = []
+    for distance in range(1, 6):
         index = target_index - distance
         if index < 0:
             break
@@ -109,15 +133,20 @@ def _verb_frame_features(
         lemma = normalize_lemma(str(lemmas[index]))
         if category in {"PUNCT", "CONJ", "PREP"}:
             break
-        if category == "AUX" or (category == "V" and lemma in {"be", "have", "do", "get"}):
+        if category in {"AUX", "ADV", "DET", "ADJ", "OTHER"}:
+            if category == "AUX" and lemma:
+                auxiliaries.append(lemma)
+            continue
+        if category == "V" and lemma in auxiliary_lemmas:
             auxiliaries.append(lemma)
             continue
-        if category == "V":
+        if category in {"V", "N"}:
             break
 
     passive = target_tag == "VBN" and any(
         auxiliary in {"be", "get"} for auxiliary in auxiliaries
     )
+    direct_object = None if passive else right_direct_object()
     if subject:
         features.append(f"syn:verb_subject:{subject}")
         features.append(f"vrel:{'patient' if passive else 'subj'}:{subject}")
@@ -125,8 +154,8 @@ def _verb_frame_features(
         features.append(f"syn:verb_object:{direct_object}")
         features.append(f"vrel:obj:{direct_object}")
 
-    # Collect a bounded number of nearby prepositional arguments; these remain
-    # POS-sequence hypotheses rather than dependency attachments.
+    # Collect a bounded number of prepositional complements/adjuncts. They are
+    # grammatical-role hypotheses; semantic role mapping is handled separately.
     scan_index = target_index + 1
     scan_limit = min(len(lemmas), target_index + 10)
     obliques_emitted = 0
@@ -172,8 +201,12 @@ def _verb_frame_features(
         else "base"
     )
     features.append(f"vrel:form:{form}")
+    if "have" in auxiliaries:
+        features.append("vrel:aspect:perfect")
+    if "be" in auxiliaries and target_tag == "VBG":
+        features.append("vrel:aspect:progressive")
 
-    for distance in range(1, 4):
+    for distance in range(1, 5):
         found_negative = False
         for index in (target_index - distance, target_index + distance):
             if 0 <= index < len(lemmas):
@@ -185,7 +218,7 @@ def _verb_frame_features(
         if found_negative:
             break
 
-    for index in range(max(0, target_index - 3), target_index):
+    for index in range(max(0, target_index - 5), target_index):
         if _penn_class(pos_tags[index]) == "AUX":
             modal = normalize_lemma(str(lemmas[index]))
             if modal:
@@ -616,40 +649,115 @@ def _symbolic_semantic_scores(
     return scores
 
 
-_ROLE_RELATION_TYPES = frozenset({
-    "agent", "undergoer", "instrument", "result",
-    "by_means_of", "location", "destination",
-})
+
+_ROLE_RELATION_ALIASES = {
+    "agent": "agent",
+    "patient": "patient",
+    "undergoer": "patient",
+    "instrument": "instrument",
+    "by_means_of": "instrument",
+    "result": "result",
+    "location": "location",
+    "destination": "destination",
+    "direction": "destination",
+    "target_direction": "destination",
+    "source_direction": "source",
+}
+
+
+def _wordnet_relation_endpoint(graph: WordNetLexicalGraph, node_id: str, level: str):
+    if level == "sense":
+        return graph.senses.get(node_id)
+    if level == "synset":
+        return graph.synsets.get(node_id)
+    return None
 
 
 def _verb_role_relation_index(
     graph: WordNetLexicalGraph,
 ) -> dict[str, dict[str, frozenset[str]]]:
-    """Index participant-noun -> verb-sense role links by target verb sense."""
+    """Index noun-participant synsets by linked verb synset and semantic role.
+
+    OEWN role information can arrive as sense-level relations while the
+    Global WordNet relation vocabulary also defines synset-level edges.
+    Inverse ``involved_*`` labels are normalized to the same role. Both edge
+    directions are resolved from endpoint POS rather than assumed from ID
+    shape, and the final index is sparse: verb synset -> role -> noun synsets.
+    """
     cached = getattr(graph, "_wise_verb_role_relation_index", None)
     if cached is not None:
         return cached
+
     grouped: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
+    stats = {
+        "edges_scanned": len(graph.relations),
+        "recognized_role_edges": 0,
+        "indexed_edges": 0,
+        "unresolved_role_edges": 0,
+        "by_level": Counter(),
+        "by_relation": Counter(),
+        "by_direction": Counter(),
+    }
+
     for edge in graph.relations:
-        if edge.level != "sense" or edge.relation not in _ROLE_RELATION_TYPES:
+        raw_relation = str(edge.relation).casefold()
+        inverse_name = raw_relation.startswith("involved_")
+        relation_name = raw_relation[len("involved_"):] if inverse_name else raw_relation
+        canonical_role = _ROLE_RELATION_ALIASES.get(relation_name)
+        if canonical_role is None:
             continue
-        participant = graph.senses.get(edge.source_id)
-        verb_sense = graph.senses.get(edge.target_id)
-        if participant is None or verb_sense is None:
+        stats["recognized_role_edges"] += 1
+        stats["by_relation"][raw_relation] += 1
+
+        source_level = edge.level
+        target_level = edge.target_level or edge.level
+        source = _wordnet_relation_endpoint(graph, edge.source_id, source_level)
+        target = _wordnet_relation_endpoint(graph, edge.target_id, target_level)
+        if source is None or target is None:
+            stats["unresolved_role_edges"] += 1
             continue
-        if participant.part_of_speech != "n" or verb_sense.part_of_speech != "v":
+
+        source_pos = str(source.part_of_speech).casefold()
+        target_pos = str(target.part_of_speech).casefold()
+        if source_pos == "n" and target_pos == "v":
+            participant, verb = source, target
+            direction = "noun_to_verb"
+        elif source_pos == "v" and target_pos == "n":
+            participant, verb = target, source
+            direction = "verb_to_noun"
+        else:
+            stats["unresolved_role_edges"] += 1
             continue
-        lemma = normalize_lemma(participant.lemma)
-        if lemma:
-            grouped[verb_sense.sense_id][edge.relation].add(lemma)
+
+        participant_synset = getattr(participant, "synset_id", None)
+        verb_synset = getattr(verb, "synset_id", None)
+        if not participant_synset or not verb_synset:
+            stats["unresolved_role_edges"] += 1
+            continue
+
+        grouped[str(verb_synset)][canonical_role].add(str(participant_synset))
+        stats["indexed_edges"] += 1
+        stats["by_level"][str(edge.level)] += 1
+        stats["by_direction"][direction] += 1
+
     index = {
-        sense_id: {
-            relation: frozenset(lemmas)
-            for relation, lemmas in relation_map.items()
+        verb_synset: {
+            role: frozenset(participant_synsets)
+            for role, participant_synsets in role_map.items()
         }
-        for sense_id, relation_map in grouped.items()
+        for verb_synset, role_map in grouped.items()
     }
     setattr(graph, "_wise_verb_role_relation_index", index)
+    setattr(graph, "_wise_verb_role_relation_stats", {
+        "edges_scanned": stats["edges_scanned"],
+        "recognized_role_edges": stats["recognized_role_edges"],
+        "indexed_edges": stats["indexed_edges"],
+        "unresolved_role_edges": stats["unresolved_role_edges"],
+        "verb_synsets_indexed": len(index),
+        "by_level": dict(stats["by_level"]),
+        "by_relation": dict(stats["by_relation"]),
+        "by_direction": dict(stats["by_direction"]),
+    })
     return index
 
 
@@ -657,9 +765,10 @@ def _verb_role_relation_scores(
     graph: WordNetLexicalGraph,
     example: WordSenseExample,
 ) -> dict[str, float]:
-    """Score candidate verbs by exact observed-participant / OEWN-role matches."""
+    """Score verb candidates using observed noun lemmas and indexed role links."""
     if example.part_of_speech != "v":
         return {}
+
     passive = "vrel:voice:passive" in example.context_features
     observed: dict[tuple[str, tuple[tuple[str, float], ...]], None] = {}
 
@@ -678,37 +787,59 @@ def _verb_role_relation_scores(
         elif kind == "agent":
             add_observation(participant_lemma, (("agent", 1.0),))
         elif kind == "patient":
-            add_observation(participant_lemma, (("undergoer", 1.0),))
+            add_observation(participant_lemma, (("patient", 1.0),))
         elif kind == "obj":
-            add_observation(participant_lemma, (("undergoer", 0.90), ("result", 0.65)))
+            add_observation(participant_lemma, (("patient", 0.90), ("result", 0.55)))
         elif kind == "obl" and len(parts) >= 4:
             prep = parts[2]
             if prep == "with":
-                add_observation(participant_lemma, (("instrument", 0.90), ("by_means_of", 0.60)))
+                add_observation(participant_lemma, (("instrument", 0.90),))
             elif prep == "by" and not passive:
-                add_observation(participant_lemma, (("by_means_of", 0.75), ("instrument", 0.40)))
+                add_observation(participant_lemma, (("instrument", 0.65),))
             elif prep in {"in", "at", "on", "inside", "outside", "under", "near", "within"}:
                 add_observation(participant_lemma, (("location", 0.80),))
             elif prep in {"to", "into", "onto", "toward", "towards"}:
                 add_observation(participant_lemma, (("destination", 0.80),))
+            elif prep == "from":
+                add_observation(participant_lemma, (("source", 0.80),))
 
     if not observed:
         return {}
-    possible_total = sum(max(weight for _, weight in roles) for _, roles in observed)
-    if possible_total <= 0.0:
-        return {}
 
     role_index = _verb_role_relation_index(graph)
+    observations: list[tuple[frozenset[str], tuple[tuple[str, float], ...], float]] = []
+    possible_total = 0.0
+    for participant_lemma, role_options in observed:
+        noun_synsets = frozenset(
+            sense.synset_id
+            for sense in graph.senses_for(participant_lemma, "n")
+            if sense.synset_id in graph.synsets
+        )
+        if not noun_synsets:
+            continue
+        # A relation attached to one of several senses of a participant remains
+        # usable, but a highly polysemous noun receives a conservative discount.
+        ambiguity_discount = max(0.35, 1.0 / (len(noun_synsets) ** 0.5))
+        observations.append((noun_synsets, role_options, ambiguity_discount))
+        possible_total += max(weight for _, weight in role_options)
+
+    if not observations or possible_total <= 0.0:
+        return {}
+
     scores: dict[str, float] = {}
     for sense in graph.senses_for(example.lemma, "v"):
-        candidate_roles = role_index.get(sense.sense_id, {})
+        candidate_roles = role_index.get(sense.synset_id, {})
         matched = 0.0
-        for participant_lemma, role_options in observed:
-            matched += max(
-                (weight for relation, weight in role_options
-                 if participant_lemma in candidate_roles.get(relation, ())),
+        for participant_synsets, role_options, ambiguity_discount in observations:
+            best_match = max(
+                (
+                    weight * ambiguity_discount
+                    for role, weight in role_options
+                    if participant_synsets.intersection(candidate_roles.get(role, ()))
+                ),
                 default=0.0,
             )
+            matched += best_match
         score = matched / possible_total
         scores[sense.synset_id] = max(scores.get(sense.synset_id, 0.0), score)
     return scores
@@ -2178,7 +2309,7 @@ def evaluate_methods(
         "beats_mfs": base_accuracy > mfs_selection_accuracy + 1e-12,
         "non_degrading_vs_base": True,
     })
-    for role_weight in (0.5, 1.0):
+    for role_weight in (0.25, 0.5, 1.0, 2.0):
         role_predictions = [
             model.predict(
                 example, graph, method="contextual_log_odds",
@@ -2223,6 +2354,15 @@ def evaluate_methods(
         delattr(graph, "_wise_verb_role_relation_index")
     selected = {**selected, "role_relation_weight": selected_role_relation_weight}
     timings["role_relation_dev_ablation"] = perf_counter() - role_phase_started
+    role_index_stats = getattr(graph, "_wise_verb_role_relation_stats", {})
+    print(
+        "[semcor-wsd] role index: "
+        f"recognized={role_index_stats.get('recognized_role_edges', 0)} "
+        f"indexed={role_index_stats.get('indexed_edges', 0)} "
+        f"by_level={role_index_stats.get('by_level', {})} "
+        f"by_direction={role_index_stats.get('by_direction', {})}",
+        flush=True,
+    )
     print(
         "[semcor-wsd] role-relation weight selected="
         f"{selected_role_relation_weight:.2f} using development selection only",
@@ -2558,7 +2698,8 @@ def evaluate_methods(
             "candidate_sense_role_relations": selected["role_relation_weight"],
             "syntax_policy": "bounded POS-derived subject/object/prepositional relation hypotheses; not full dependency parses",
             "semantic_policy": "direct synset gloss plus discounted one/two-hop hypernym and instance-hypernym gloss/member terms",
-            "role_relation_policy": "exact participant-lemma matches against incoming noun-sense-to-verb-sense OEWN role links; neutral when no link is recorded; selected by development-only ablation",
+            "role_relation_policy": "participant noun-sense candidates matched to sense- or synset-level OEWN role links in either orientation; positive evidence only; selected by development-only ablation",
+            "role_relation_index": getattr(graph, "_wise_verb_role_relation_stats", {}),
         },
         "development_top1_accuracy": selected_dev_accuracy,
         "mfs_development_top1_accuracy": mfs_dev_accuracy,

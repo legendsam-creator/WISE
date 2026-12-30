@@ -23,6 +23,7 @@ from wise_n.word_sense_v16 import (
     penn_to_wordnet_pos,
     split_examples_by_document,
 )
+from wise_n.semantic_ir import SemanticFrame, WORD_SENSE_PREDICTION_SCHEMA
 from wise_n.wordnet_semantics_v15 import (
     LexicalEntry,
     LexicalSense,
@@ -667,6 +668,164 @@ def test_candidate_role_relation_evidence_can_change_contextual_ranking():
     assert baseline.top_synset_id == "lead-metal"
     assert role_aware.top_synset_id == "lead-manage"
 
+
+
+def test_verb_frame_skips_prepositional_object_when_selecting_subject_head():
+    lemmas = ["the", "manager", "of", "the", "bank", "approve", "the", "loan", "from", "the", "office"]
+    tags = ["DT", "NN", "IN", "DT", "NN", "VBD", "DT", "NN", "IN", "DT", "NN"]
+    _, features = _context_for_token(lemmas, tags, target_index=5, window=5)
+
+    assert "vrel:subj:manager" in features
+    assert "vrel:subj:bank" not in features
+    assert "vrel:obj:loan" in features
+    assert "vrel:obl:from:office" in features
+
+
+def test_verb_role_index_supports_synset_edges_inverse_names_and_ambiguous_nouns():
+    graph = WordNetLexicalGraph(
+        version="2026", license="CC BY 4.0",
+        entries=[
+            LexicalEntry("lead-v", "lead", "v"),
+            LexicalEntry("teacher-n", "teacher", "n"),
+            LexicalEntry("educator-n", "educator", "n"),
+        ],
+        senses=[
+            LexicalSense("lead-manage", None, "lead-v", "lead", "v", "lead-manage"),
+            LexicalSense("lead-metal", None, "lead-v", "lead", "v", "lead-metal"),
+            LexicalSense("teacher-agent", None, "teacher-n", "teacher", "n", "teacher-person"),
+            LexicalSense("teacher-profession", None, "teacher-n", "teacher", "n", "teacher-role"),
+            LexicalSense("educator-agent", None, "educator-n", "educator", "n", "educator-person"),
+        ],
+        synsets=[
+            WordNetSynset("lead-manage", "v", "i1", ("direct a team",), (), ()),
+            WordNetSynset("lead-metal", "v", "i2", ("a soft heavy metal",), (), ()),
+            WordNetSynset("teacher-person", "n", "i3", ("a person who teaches",), (), ()),
+            WordNetSynset("teacher-role", "n", "i4", ("the occupation of teaching",), (), ()),
+            WordNetSynset("educator-person", "n", "i5", ("a person who teaches",), (), ()),
+        ],
+        relations=[
+            WordNetRelation("teacher-person", "lead-manage", "agent", "synset", "synset"),
+            WordNetRelation("lead-manage", "educator-person", "involved_agent", "synset", "synset"),
+        ],
+    )
+    example = WordSenseExample(
+        document_id="role-synset", genre="learned", sentence_id="role-synset-s1",
+        token_index=1, lemma="lead", part_of_speech="v",
+        gold_synset_id="lead-manage", context_terms=(),
+        context_features=("vrel:subj:teacher", "vrel:voice:active_or_unknown"),
+    )
+    scores = _verb_role_relation_scores(graph, example)
+    assert scores["lead-manage"] > scores["lead-metal"]
+    assert scores["lead-metal"] == 0.0
+    stats = graph._wise_verb_role_relation_stats
+    assert stats["indexed_edges"] == 2
+    assert stats["by_level"] == {"synset": 2}
+    assert stats["by_direction"] == {"noun_to_verb": 1, "verb_to_noun": 1}
+
+
+def test_verb_role_index_keeps_sense_level_compatibility_and_source_direction():
+    graph = WordNetLexicalGraph(
+        version="2026", license="CC BY 4.0",
+        entries=[LexicalEntry("run-v", "run", "v"), LexicalEntry("harbour-n", "harbour", "n")],
+        senses=[
+            LexicalSense("run-sense", None, "run-v", "run", "v", "run-syn"),
+            LexicalSense("harbour-sense", None, "harbour-n", "harbour", "n", "harbour-syn"),
+        ],
+        synsets=[
+            WordNetSynset("run-syn", "v", "i1", ("move",), (), ()),
+            WordNetSynset("harbour-syn", "n", "i2", ("port",), (), ()),
+        ],
+        relations=[WordNetRelation("harbour-sense", "run-sense", "source_direction", "sense", "sense")],
+    )
+    example = WordSenseExample(
+        document_id="source-direction", genre="learned", sentence_id="source-direction-s1",
+        token_index=1, lemma="run", part_of_speech="v", gold_synset_id="run-syn",
+        context_terms=(), context_features=("vrel:obl:from:harbour",),
+    )
+    assert _verb_role_relation_scores(graph, example)["run-syn"] == 1.0
+    assert graph._wise_verb_role_relation_stats["by_level"] == {"sense": 1}
+
+
+def test_word_sense_prediction_maps_to_non_executable_semantic_frame():
+    prediction = SensePrediction(
+        "contextual_log_odds", "run", "v", "run-manage",
+        (("run-manage", 0.8), ("run-motion", 0.2)),
+        0.8, "ranked_candidates",
+    )
+    frame = SemanticFrame.from_word_sense_prediction(
+        prediction,
+        source="wise-n-wsd",
+        calibrated_confidence=0.94,
+        accepted=True,
+        surface="runs",
+        start=4,
+        end=8,
+    )
+    assert frame.task_schema == WORD_SENSE_PREDICTION_SCHEMA
+    assert frame.executable is False
+    assert frame.confidence == 0.94
+    assert frame.task["accepted"] is True
+    assert frame.task["ranked_synsets"][0]["synset_id"] == "run-manage"
+    assert frame.evidence[0].label == "word_sense:run:run-manage"
+    restored = SemanticFrame.from_dict(frame.to_dict())
+    assert restored.to_dict() == frame.to_dict()
+    assert restored.executable is False
+
+
+def test_unaccepted_word_sense_remains_unresolved_and_unexecutable():
+    prediction = SensePrediction(
+        "contextual_log_odds", "bank", "n", "bank-river",
+        (("bank-river", 0.55), ("bank-finance", 0.45)),
+        0.55, "ranked_candidates",
+    )
+    frame = SemanticFrame.from_word_sense_prediction(
+        prediction,
+        source="wise-n-wsd",
+        calibrated_confidence=0.72,
+        accepted=False,
+        surface="bank",
+        start=10,
+        end=14,
+    )
+    assert frame.executable is False
+    assert frame.confidence == 0.0
+    assert not frame.evidence
+    assert frame.unresolved[0].reason == "not_accepted_by_calibrated_wsd_gate"
+
+
+def test_word_sense_frame_rejects_uncalibrated_acceptance_and_unsorted_candidates():
+    prediction = SensePrediction(
+        "contextual_log_odds", "bank", "n", "bank-finance",
+        (("bank-finance", 0.7), ("bank-river", 0.3)),
+        0.7, "ranked_candidates",
+    )
+    try:
+        SemanticFrame.from_word_sense_prediction(prediction, "wise-n-wsd", accepted=True)
+    except ValueError as error:
+        assert "calibrated_confidence" in str(error)
+    else:
+        raise AssertionError("uncalibrated WSD acceptance was not rejected")
+
+    invalid_task = {
+        "schema": WORD_SENSE_PREDICTION_SCHEMA,
+        "lemma": "bank",
+        "part_of_speech": "n",
+        "method": "contextual_log_odds",
+        "top_synset_id": "bank-finance",
+        "ranked_synsets": [
+            {"synset_id": "bank-finance", "score": 0.3},
+            {"synset_id": "bank-river", "score": 0.7},
+        ],
+        "status": "ranked_candidates",
+        "accepted": False,
+        "calibrated_confidence": None,
+    }
+    try:
+        SemanticFrame(task=invalid_task, source="test", confidence=0.0)
+    except ValueError as error:
+        assert "descending score" in str(error)
+    else:
+        raise AssertionError("unordered word-sense ranking was accepted")
 
 
 def test_batched_pos_correctness_probabilities_matches_full_batch():

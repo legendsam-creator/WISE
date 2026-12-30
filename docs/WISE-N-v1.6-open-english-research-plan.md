@@ -65,6 +65,17 @@ Report precision, recall, macro-F1, candidate ranking quality, calibration and a
 
 Provisional automatic-selection gate: at least 90% precision at 50% or greater coverage on a held-out all-words set, with no major POS/genre slice below 85% precision. These are proposed release thresholds, not current WISE results. They must be preregistered before the final test is run. When the gate is not met, preserve multiple candidates or abstain.
 
+
+### Implemented symbolic role evidence and SemanticFrame bridge
+
+The v1.6 WSD route now normalizes participant-role relations across both sense-level and synset-level WordNet edges, including inverse `involved_*` labels. A sentence participant is mapped to its available noun synset candidates rather than requiring the surface lemma to equal one lexical relation endpoint. This preserves ambiguity: a polysemous participant can support a role link, but its contribution is conservatively discounted.
+
+The verb-frame extractor remains a bounded Penn-POS sequence heuristic. It now skips nominal complements of prepositions when selecting a likely subject head, distinguishes active subjects, passive patients and passive `by` agents, and records bounded prepositional, aspect, modality, polarity and particle cues. These are evidence hypotheses, not dependency arcs or a complete parse.
+
+`SemanticFrame.from_word_sense_prediction` carries ranked synsets, status and calibrated acceptance metadata into `WISE.SemanticFrame.v1`. A WSD task is deliberately non-executable. Raw model confidence is not promoted to frame confidence; callers must provide a calibrated confidence and explicitly mark a prediction accepted after their selective-acceptance gate. Unaccepted predictions can be preserved as unresolved evidence.
+
+The role index reports recognized and indexed relations by level, relation name and direction in the SemCor benchmark output. Role weights continue to be selected only on document-disjoint development data. No role or grammar feature is assumed beneficial until that ablation supports it.
+
 ## 4. General English syntax and meaning
 
 The current construction inventory counts observed dependency patterns. It must not be described as a parser. Build and test a parser as a separate component.
