@@ -111,9 +111,11 @@ def build_word_sense_training_examples(
         )
         context = " ".join(example.context_terms)
         built.append(SemanticTrainingExample(
+            # IDs must not encode the gold sense: active selection uses them
+            # for deterministic tie-breaking before labels are revealed.
             example_id=_stable_id(
                 "sense_discrimination", "Global WordNet SemCor", source_ref,
-                example.gold_synset_id,
+                "context-only",
             ),
             objective="sense_discrimination",
             input_text=(
