@@ -256,6 +256,12 @@ class SparseSenseDisambiguator:
         self.document_feature_totals: Counter[tuple[str, str, str]] = Counter()
         self.global_document_feature_counts: dict[tuple[str, str], Counter[str]] = defaultdict(Counter)
         self.global_document_totals: Counter[tuple[str, str]] = Counter()
+        # Genre-conditioned counts help distinguish reliable sense/context
+        # combinations from genre-specific distribution shifts.
+        self.genre_sense_counts: dict[tuple[str, str, str], Counter[str]] = defaultdict(Counter)
+        self.genre_document_totals: Counter[tuple[str, str, str]] = Counter()
+        self.genre_feature_counts: dict[tuple[str, str, str], Counter[str]] = defaultdict(Counter)
+        self.genre_sense_feature_counts: dict[tuple[str, str, str, str], Counter[str]] = defaultdict(Counter)
         self.vocabularies: dict[tuple[str, str], set[str]] = defaultdict(set)
         self.training_keys: set[tuple[str, str]] = set()
         self.fit_stats: dict[str, int] = {}
@@ -285,6 +291,13 @@ class SparseSenseDisambiguator:
             self.document_feature_totals[feature_key] += 1
             self.global_document_feature_counts[key].update(unique_features)
             self.global_document_totals[key] += 1
+            genre_key = (example.lemma, example.part_of_speech, example.genre)
+            self.genre_sense_counts[genre_key][example.gold_synset_id] += 1
+            self.genre_document_totals[genre_key] += 1
+            self.genre_feature_counts[genre_key].update(unique_features)
+            self.genre_sense_feature_counts[
+                (*genre_key, example.gold_synset_id)
+            ].update(unique_features)
             self.vocabularies[key].update(example.context_features)
             stats["training_annotations_used"] += 1
         stats["trained_lemma_pos_pairs"] = len(self.training_keys)
@@ -736,6 +749,36 @@ _QUALITY_FEATURE_NAMES = (
     "context_seen_in_training_fraction",
     "context_seen_for_predicted_sense_fraction",
     "log_candidate_sense_count",
+    "predicted_sense_gloss_overlap",
+    "gloss_overlap_margin",
+    "predicted_sense_gloss_match_count",
+    "predicted_sense_gloss_match_fraction",
+    "gloss_best_sense_agreement",
+    "best_candidate_gloss_overlap",
+    "genre_predicted_sense_share",
+    "log_genre_training_examples",
+    "log_genre_predicted_sense_examples",
+    "genre_context_feature_coverage",
+    "genre_predicted_sense_context_coverage",
+    "genre_belles_lettres",
+    "genre_fiction_adventure",
+    "genre_fiction_general",
+    "genre_fiction_mystery",
+    "genre_fiction_romance",
+    "genre_fiction_science",
+    "genre_humor",
+    "genre_learned",
+    "genre_miscellaneous",
+    "genre_popular_lore",
+    "genre_press_editorial",
+    "genre_press_reportage",
+    "genre_press_reviews",
+    "genre_religion",
+    "genre_skill_and_hobbies",
+    "pos_noun",
+    "pos_verb",
+    "pos_adjective",
+    "pos_adverb",
     "mfs_agrees_with_nb",
     "all_three_models_agree",
     "context_agrees_with_mfs_only",
@@ -754,6 +797,7 @@ def _prediction_quality_features(
     mfs_prediction: SensePrediction,
     nb_prediction: SensePrediction,
     model: SparseSenseDisambiguator,
+    graph: WordNetLexicalGraph,
 ) -> tuple[float, ...]:
     """Build small, auditable features for estimating prediction correctness."""
     ranked = prediction.ranked_synsets
@@ -802,6 +846,71 @@ def _prediction_quality_features(
     )
     context_count = len(context_features)
 
+    # WordNet gloss evidence is kept as a confidence feature only; it does not
+    # replace the trained contextual scorer or make a stand-alone decision.
+    gloss_ranking = graph.rank_senses_by_context(
+        example.lemma,
+        " ".join(example.context_terms),
+        example.part_of_speech,
+    )
+    gloss_scores_by_synset: dict[str, float] = {}
+    gloss_matches_by_synset: dict[str, set[str]] = defaultdict(set)
+    for candidate in gloss_ranking.candidates:
+        synset_id = candidate.sense.synset_id
+        gloss_scores_by_synset[synset_id] = max(
+            gloss_scores_by_synset.get(synset_id, 0.0),
+            candidate.score,
+        )
+        gloss_matches_by_synset[synset_id].update(candidate.matched_terms)
+    gloss_order = sorted(
+        gloss_scores_by_synset.items(),
+        key=lambda item: (-item[1], item[0]),
+    )
+    best_gloss_score = gloss_order[0][1] if gloss_order else 0.0
+    best_other_gloss_score = max(
+        (
+            score for synset_id, score in gloss_order
+            if synset_id != top_id
+        ),
+        default=0.0,
+    )
+    top_gloss_score = gloss_scores_by_synset.get(top_id, 0.0) if top_id else 0.0
+    top_gloss_matches = gloss_matches_by_synset.get(top_id, set()) if top_id else set()
+    gloss_context_terms = set(example.context_terms)
+    top_gloss_match_fraction = (
+        len(top_gloss_matches) / len(gloss_context_terms)
+        if gloss_context_terms else 0.0
+    )
+    gloss_best_agreement = float(
+        bool(gloss_order) and top_id == gloss_order[0][0]
+    )
+
+    genre_key = (example.lemma, example.part_of_speech, example.genre)
+    genre_sense_counts = model.genre_sense_counts.get(genre_key, Counter())
+    genre_total = model.genre_document_totals.get(genre_key, 0)
+    genre_top_count = genre_sense_counts.get(top_id, 0) if top_id else 0
+    genre_context_counts = model.genre_feature_counts.get(genre_key, Counter())
+    genre_top_context_counts = (
+        model.genre_sense_feature_counts.get(
+            (*genre_key, top_id), Counter()
+        ) if top_id else Counter()
+    )
+    genre_context_seen = sum(
+        genre_context_counts.get(feature, 0) > 0
+        for feature in context_features
+    )
+    genre_top_context_seen = sum(
+        genre_top_context_counts.get(feature, 0) > 0
+        for feature in context_features
+    )
+    genre_feature_coverage = (
+        genre_context_seen / context_count if context_count else 0.0
+    )
+    genre_sense_context_coverage = (
+        genre_top_context_seen / genre_context_seen
+        if genre_context_seen else 0.0
+    )
+
     return (
         float(top_probability),
         float(probability_margin),
@@ -817,6 +926,38 @@ def _prediction_quality_features(
         known_features / context_count if context_count else 0.0,
         top_sense_features / known_features if known_features else 0.0,
         log(1.0 + len(ranked)),
+        float(top_gloss_score),
+        float(top_gloss_score - best_other_gloss_score),
+        float(len(top_gloss_matches)),
+        float(top_gloss_match_fraction),
+        gloss_best_agreement,
+        float(best_gloss_score),
+        genre_top_count / genre_total if genre_total else 0.0,
+        log(1.0 + genre_total),
+        log(1.0 + genre_top_count),
+        genre_feature_coverage,
+        genre_sense_context_coverage,
+        *(float(example.genre == genre) for genre in (
+            "belles_lettres",
+            "fiction_adventure",
+            "fiction_general",
+            "fiction_mystery",
+            "fiction_romance",
+            "fiction_science",
+            "humor",
+            "learned",
+            "miscellaneous",
+            "popular_lore",
+            "press_editorial",
+            "press_reportage",
+            "press_reviews",
+            "religion",
+            "skill_and_hobbies",
+        )),
+        float(example.part_of_speech == "n"),
+        float(example.part_of_speech == "v"),
+        float(example.part_of_speech == "a"),
+        float(example.part_of_speech == "r"),
         mfs_nb_agreement,
         all_three_agree,
         context_mfs_only,
@@ -1322,7 +1463,7 @@ def evaluate_methods(
         for example in calibrator_dev
     ]
     calibrator_features = [
-        _prediction_quality_features(example, prediction, mfs, nb, model)
+        _prediction_quality_features(example, prediction, mfs, nb, model, graph)
         for example, prediction, mfs, nb in zip(
             calibrator_dev,
             calibrator_base_predictions,
@@ -1451,7 +1592,7 @@ def evaluate_methods(
         for example in dev
     ]
     log_odds_dev_features = [
-        _prediction_quality_features(example, prediction, mfs, nb, model)
+        _prediction_quality_features(example, prediction, mfs, nb, model, graph)
         for example, prediction, mfs, nb in zip(
             dev, log_odds_dev_predictions, mfs_dev_predictions, nb_dev_predictions
         )
@@ -1532,7 +1673,7 @@ def evaluate_methods(
         for example in test
     ]
     log_odds_test_features = [
-        _prediction_quality_features(example, prediction, mfs, nb, model)
+        _prediction_quality_features(example, prediction, mfs, nb, model, graph)
         for example, prediction, mfs, nb in zip(
             test, log_odds_test_predictions, mfs_test_predictions, nb_test_predictions
         )
