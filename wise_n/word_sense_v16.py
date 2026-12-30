@@ -1480,7 +1480,8 @@ def evaluate_methods(
         for example in calibrator_dev
     ]
 
-    oof_probabilities = [0.0] * len(calibrator_dev)
+    oof_logistic_probabilities = [0.0] * len(calibrator_dev)
+    oof_tree_probabilities = [0.0] * len(calibrator_dev)
     crossfit_folds: list[dict[str, Any]] = []
     for heldout_fold in calibrator_folds:
         fit_indices = [
@@ -1498,11 +1499,23 @@ def evaluate_methods(
             [calibrator_features[index] for index in fit_indices],
             [calibrator_labels[index] for index in fit_indices],
         )
-        fold_probabilities = fold_calibrator.predict_proba(
-            [calibrator_features[index] for index in heldout_indices]
+        heldout_features = [
+            calibrator_features[index] for index in heldout_indices
+        ]
+        fold_logistic_probabilities = fold_calibrator.logistic.predict_proba(
+            heldout_features
         )
-        for index, probability in zip(heldout_indices, fold_probabilities):
-            oof_probabilities[index] = probability
+        fold_tree_probabilities = fold_calibrator.tree.predict_proba(
+            heldout_features
+        )
+        for index, probability in zip(
+            heldout_indices, fold_logistic_probabilities
+        ):
+            oof_logistic_probabilities[index] = probability
+        for index, probability in zip(
+            heldout_indices, fold_tree_probabilities
+        ):
+            oof_tree_probabilities[index] = probability
         fit_documents = {
             (calibrator_dev[index].genre, calibrator_dev[index].document_id)
             for index in fit_indices
@@ -1526,19 +1539,67 @@ def evaluate_methods(
     ):
         raise RuntimeError("development correctness cross-fitting failed document-disjoint checks")
 
+    # Select the logistic/tree blend using only document-level OOF
+    # development predictions. The frozen test documents never participate.
+    blend_trials: list[dict[str, Any]] = []
+    selected_tree_weight: float | None = None
+    selected_calibration: dict[str, Any] | None = None
+    selected_oof_probabilities: list[float] = []
+    selected_blend_rank: tuple[float, float, float] | None = None
+    for tree_weight in (0.0, 0.25, 0.5, 0.75, 1.0):
+        blend_probabilities = [
+            (1.0 - tree_weight) * logistic_probability
+            + tree_weight * tree_probability
+            for logistic_probability, tree_probability in zip(
+                oof_logistic_probabilities, oof_tree_probabilities
+            )
+        ]
+        blend_predictions = _with_confidence(
+            calibrator_base_predictions, blend_probabilities
+        )
+        blend_calibration = choose_precision_threshold(
+            calibrator_dev,
+            blend_predictions,
+            target_precision=target_precision,
+            minimum_coverage=target_coverage,
+        )
+        best_precision = blend_calibration.get(
+            "best_precision_at_required_coverage"
+        )
+        best_coverage = (
+            blend_calibration.get("best_effort", {}).get("coverage", 0.0)
+            if isinstance(blend_calibration.get("best_effort"), dict)
+            else 0.0
+        )
+        rank = (
+            float(blend_calibration["target_met"]),
+            float(best_precision if best_precision is not None else -1.0),
+            -abs(best_coverage - target_coverage),
+        )
+        blend_trials.append({
+            "tree_weight": tree_weight,
+            "logistic_weight": 1.0 - tree_weight,
+            "target_met": blend_calibration["target_met"],
+            "best_precision_at_required_coverage": best_precision,
+            "best_effort": blend_calibration.get("best_effort"),
+        })
+        if selected_blend_rank is None or rank > selected_blend_rank:
+            selected_blend_rank = rank
+            selected_tree_weight = tree_weight
+            selected_calibration = blend_calibration
+            selected_oof_probabilities = blend_probabilities
+
+    if selected_tree_weight is None or selected_calibration is None:
+        raise RuntimeError("no correctness-calibrator blend was selected")
     calibrated_oof_predictions = _with_confidence(
-        calibrator_base_predictions, oof_probabilities
-    )
-    selected_calibration = choose_precision_threshold(
-        calibrator_dev,
-        calibrated_oof_predictions,
-        target_precision=target_precision,
-        minimum_coverage=target_coverage,
+        calibrator_base_predictions, selected_oof_probabilities
     )
 
     # The deployable correctness model uses every calibration-population row;
-    # its threshold was selected using only out-of-fold development scores.
-    correctness_calibrator = HybridCorrectnessCalibrator()
+    # its blend weight and threshold were selected using only OOF dev scores.
+    correctness_calibrator = HybridCorrectnessCalibrator(
+        tree_weight=selected_tree_weight
+    )
     calibrator_fit_stats = correctness_calibrator.fit(
         calibrator_features, calibrator_labels
     )
@@ -1569,6 +1630,13 @@ def evaluate_methods(
         },
         "fit_stats": calibrator_fit_stats,
         "crossfit_folds": crossfit_folds,
+        "blend_selection": {
+            "selected_tree_weight": selected_tree_weight,
+            "selected_logistic_weight": 1.0 - selected_tree_weight,
+            "selected_using": "document_level_out_of_fold_development_predictions",
+            "objective": "meet precision and coverage gate, then maximize precision at required coverage",
+            "trials": blend_trials,
+        },
         "threshold_validation": {
             **selected_calibration,
             "method": "document_level_out_of_fold_correctness_calibration",
