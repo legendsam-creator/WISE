@@ -28,7 +28,7 @@ _AND_RE = re.compile(r"\band\b", re.I)
 _LOGICAL_WORDS = {
     "not", "without", "lacking", "excluding", "except", "neither", "no",
     "or", "and", "either", "both", "only", "that", "which", "who",
-    "whose", "where", "with", "having", "has", "have", "are", "is",
+    "whose", "where", "with", "having", "has", "have", "are", "is", "check",
     "being", "be", "to", "the", "a", "an", "of", "in", "on", "by",
     "for", "from", "me", "please", "all", "any", "every", "each",
 }
