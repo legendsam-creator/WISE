@@ -54,16 +54,19 @@ The executor rejects classification-only frames. A future real-world executor mu
 
 ## Demonstration and boundaries
 
-The integration tests exercise several independently written paraphrases through the same contextual-learning route and show that the symbolic and contextual routes emit the same ConceptQuery payload for shared examples.
+The integration tests exercise project-authored paraphrases through the same contextual-learning route and show that the symbolic and contextual routes emit the same ConceptQuery payload for shared examples. They are controlled integration fixtures, not an independently collected human-instruction evaluation. The MASSIVE v1.1 classification benchmark is a separate language-learning evaluation; it does not yet demonstrate the complete utterance-to-TaskIR-to-execution path.
+
+**Current integration boundary:** v1.2 normalizes the lexical grounding routes (v0.3, v0.9, v1.0), the v1.1 intent/slot classification route, and the ConceptQuery/world execution path. The symbolic induction and discovery modules from v0.4-v0.8 (example-driven induction, robust induction, multi-hop path induction, primitive inventory discovery and behavioral relation equivalence) still expose their own artifact types. They are not yet adapters to SemanticFrame.v1 and are an explicit next integration gate.
 
 This establishes interface consistency and a bounded demonstration on the existing relational-world environment. It does not demonstrate unrestricted grammar, open-domain dialogue, arbitrary operator discovery, cross-domain generality or general intelligence.
 
 ## Next engineering gates
 
 1. Bring the v1.1 MASSIVE results to a measured, inspected state.
-2. Add persistent, versioned serialization for each learner's state and migration tests.
-3. Add a common evaluation harness with held-out human-written instructions, not only generated fixtures.
+2. Add adapters and versioned SemanticFrame payloads for the v0.4-v0.8 induced concepts, robust rules, relational path rules, primitive inventories and relation-equivalence discoveries.
+3. Add persistent, versioned serialization for each learner's state and migration tests.
+4. Add a common end-to-end evaluation harness with independently authored held-out human instructions, not only project-authored fixtures.
 4. Add richer Semantic IR constructs for references, negation, quantification, time, modality and multi-step tasks, with independent validators.
-5. Add operator proposals as non-executable hypotheses; only promote them after counterexample-based validation.
-6. Add multi-turn context as a separate memory contract, with explicit expiry and relevance policies.
-7. Expand language and domain coverage incrementally, publishing errors, abstention and coverage alongside accuracy.
+6. Add operator proposals as non-executable hypotheses; only promote them after counterexample-based validation.
+7. Add multi-turn context as a separate memory contract, with explicit expiry and relevance policies.
+8. Expand language and domain coverage incrementally, publishing errors, abstention and coverage alongside accuracy.
