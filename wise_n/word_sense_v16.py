@@ -361,35 +361,37 @@ def choose_precision_threshold(
     """Choose a threshold on development data only, maximizing covered cases."""
     if len(examples) != len(predictions):
         raise ValueError("examples and predictions must have equal length")
-    confidences = sorted({
-        prediction.confidence
-        for prediction in predictions
-        if prediction.top_synset_id is not None and prediction.confidence is not None
-    })
-    best: dict[str, Any] | None = None
-    for threshold in confidences:
-        accepted = [
-            (example, prediction)
-            for example, prediction in zip(examples, predictions)
-            if prediction.top_synset_id is not None
-            and prediction.confidence is not None
-            and prediction.confidence >= threshold
-        ]
-        if len(accepted) < min_predictions:
-            continue
-        correct = sum(
-            prediction.top_synset_id == example.gold_synset_id
-            for example, prediction in accepted
+    ranked = sorted(
+        (
+            float(prediction.confidence),
+            int(prediction.top_synset_id == example.gold_synset_id),
         )
-        precision = correct / len(accepted)
+        for example, prediction in zip(examples, predictions)
+        if prediction.top_synset_id is not None and prediction.confidence is not None
+    )
+    # Sweep confidence groups from highest to lowest once. A threshold accepts
+    # the complete group at that score, so tied scores are never split.
+    best: dict[str, Any] | None = None
+    accepted = 0
+    correct = 0
+    index = 0
+    while index < len(ranked):
+        threshold = ranked[index][0]
+        while index < len(ranked) and ranked[index][0] == threshold:
+            correct += ranked[index][1]
+            accepted += 1
+            index += 1
+        if accepted < min_predictions:
+            continue
+        precision = correct / accepted
         if precision + 1e-12 < target_precision:
             continue
-        if best is None or len(accepted) > best["accepted"]:
+        if best is None or accepted > best["accepted"]:
             best = {
                 "threshold": threshold,
-                "accepted": len(accepted),
+                "accepted": accepted,
                 "precision": precision,
-                "coverage": len(accepted) / len(examples) if examples else 0.0,
+                "coverage": accepted / len(examples) if examples else 0.0,
             }
     if best is None:
         return {
@@ -440,12 +442,20 @@ def _ece(
 def _macro_f1(rows: list[tuple[str, str]]) -> float | None:
     if not rows:
         return None
-    labels = {gold for gold, _ in rows} | {predicted for _, predicted in rows}
+    gold_counts: Counter[str] = Counter()
+    predicted_counts: Counter[str] = Counter()
+    true_positive: Counter[str] = Counter()
+    for gold, predicted in rows:
+        gold_counts[gold] += 1
+        predicted_counts[predicted] += 1
+        if gold == predicted:
+            true_positive[gold] += 1
+    labels = set(gold_counts) | set(predicted_counts)
     scores = []
     for label in labels:
-        tp = sum(gold == label and predicted == label for gold, predicted in rows)
-        fp = sum(gold != label and predicted == label for gold, predicted in rows)
-        fn = sum(gold == label and predicted != label for gold, predicted in rows)
+        tp = true_positive[label]
+        fp = predicted_counts[label] - tp
+        fn = gold_counts[label] - tp
         denominator = 2 * tp + fp + fn
         if denominator:
             scores.append((2 * tp) / denominator)
