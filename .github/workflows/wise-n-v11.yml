@@ -19,7 +19,7 @@ jobs:
     timeout-minutes: 40
     env:
       PYTHONHASHSEED: "0"
-      WISE_MASSIVE_CACHE: ${{ runner.temp }}/wise-massive-cache
+      WISE_MASSIVE_CACHE: /tmp/wise-massive-cache
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
