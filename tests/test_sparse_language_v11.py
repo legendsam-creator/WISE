@@ -1,0 +1,124 @@
+from __future__ import annotations
+
+import subprocess
+import sys
+
+import pytest
+
+from wise_n.sparse_language_v11 import (
+    SparseLabelMemory,
+    extract_slot_mentions,
+    slot_context_text,
+    sparse_features,
+)
+
+
+def test_sparse_features_keep_unicode_and_word_order():
+    features = sparse_features("weka nyumbani, kesho asubuhi")
+    assert "w:nyumbani" in features
+    assert "b:kesho_asubuhi" in features
+    assert any(key.startswith("c3:") for key in features)
+
+
+def test_learner_acquires_new_open_labels_incrementally():
+    model = SparseLabelMemory(min_score=0.0, min_margin=0.0)
+    model.observe("weka kengele saa tano", "alarm_set")
+    model.observe("weka kengele saa sita", "alarm_set")
+    model.observe("cheza wimbo wa taarab", "music_play")
+    assert {"alarm_set", "music_play"} <= set(model.labels)
+    assert model.trainable_neural_parameter_count == 0
+    before = model.example_count
+    model.observe("niamshe kesho asubuhi", "alarm_set")
+    assert model.example_count == before + 1
+    assert model.predict("weka kengele saa tano").candidate == "alarm_set"
+
+
+def test_unknown_input_and_unseen_features_are_not_guessed():
+    model = SparseLabelMemory(min_score=0.1, min_margin=0.02)
+    model.observe("play music", "music_play")
+    result = model.predict("completely unrelated words")
+    assert result.label is None
+    assert result.status in {"no_known_features", "low_evidence"}
+
+
+def test_equal_evidence_abstains_on_ambiguous_class():
+    model = SparseLabelMemory(min_score=0.0, min_margin=0.05)
+    for text in ("set alarm morning", "set alarm evening"):
+        model.observe(text, "alarm_set")
+        model.observe(text, "calendar_create")
+    result = model.predict("set alarm")
+    assert result.candidate in {"alarm_set", "calendar_create"}
+    assert result.label is None
+    assert result.status == "ambiguous"
+
+
+def test_incremental_update_preserves_existing_label_memory():
+    model = SparseLabelMemory(min_score=0.0, min_margin=0.0)
+    model.observe("play taarab music", "music_play")
+    old_features = dict(model.feature_counts["music_play"])
+    model.observe("set morning alarm", "alarm_set")
+    assert dict(model.feature_counts["music_play"]) == old_features
+    assert model.class_counts["alarm_set"] == 1
+    assert model.predict("play taarab music").candidate == "music_play"
+
+
+def test_memory_persistence_round_trip(tmp_path):
+    model = SparseLabelMemory(min_score=0.0, min_margin=0.0)
+    model.observe("play taarab music", "music_play")
+    model.observe("set morning alarm", "alarm_set")
+    target = tmp_path / "memory.json"
+    model.save(target)
+    restored = SparseLabelMemory.load(target)
+    assert restored.to_dict() == model.to_dict()
+    assert restored.predict("play taarab music").candidate == "music_play"
+
+
+def test_memory_rejects_inconsistent_serialized_state():
+    model = SparseLabelMemory(min_score=0.0, min_margin=0.0)
+    model.observe("play taarab music", "music_play")
+    payload = model.to_dict()
+    payload["example_count"] = 99
+    with pytest.raises(ValueError):
+        SparseLabelMemory.from_dict(payload)
+
+
+def test_massive_slot_annotations_recover_context_without_label_leakage():
+    utterance = "wake me up at five am this week"
+    annotated = "wake me up at [time : five am] [date : this week]"
+    mentions = extract_slot_mentions(utterance, annotated)
+    assert [(item.label, item.value) for item in mentions] == [
+        ("time", "five am"),
+        ("date", "this week"),
+    ]
+    first = slot_context_text(mentions[0])
+    assert "five am" in first
+    assert "wake me up at" in first
+    assert "time" not in first
+
+
+def test_slot_parser_handles_swahili_and_repeated_values():
+    utterance = "weka kengele saa tano kisha rudia saa tano"
+    annotated = "weka [device : kengele] [time : saa tano] kisha rudia [time : saa tano]"
+    mentions = extract_slot_mentions(utterance, annotated)
+    assert len(mentions) == 3
+    assert [item.label for item in mentions] == ["device", "time", "time"]
+    assert mentions[1].start != mentions[2].start
+
+
+def test_v11_route_imports_no_neural_frameworks():
+    code = (
+        "import sys; "
+        "from wise_n.sparse_language_v11 import SparseLabelMemory; "
+        "m=SparseLabelMemory(); "
+        "assert m.trainable_neural_parameter_count == 0; "
+        "assert 'numpy' not in sys.modules; "
+        "assert 'torch' not in sys.modules; "
+        "assert 'tensorflow' not in sys.modules"
+    )
+    completed = subprocess.run(
+        [sys.executable, "-c", code],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert completed.returncode == 0, completed.stderr
