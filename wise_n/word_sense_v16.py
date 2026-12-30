@@ -344,7 +344,6 @@ class SparseSenseDisambiguator:
         word_weight: float = 0.65,
         position_weight: float = 1.25,
         pos_weight: float = 0.75,
-        pos_parameters: dict[str, dict[str, float]] | None = None,
     ) -> SensePrediction:
         candidates = candidate_synset_ids(graph, example.lemma, example.part_of_speech)
         if not candidates:
@@ -390,24 +389,6 @@ class SparseSenseDisambiguator:
             )
 
         if method == "contextual_log_odds":
-            if pos_parameters is not None:
-                overrides = pos_parameters.get(example.part_of_speech, {})
-                allowed = {
-                    "feature_alpha", "prior_weight", "context_scale",
-                    "word_weight", "position_weight", "pos_weight",
-                }
-                unknown = set(overrides) - allowed
-                if unknown:
-                    raise ValueError(
-                        "unsupported POS-specific log-odds parameters: "
-                        + ", ".join(sorted(unknown))
-                    )
-                feature_alpha = float(overrides.get("feature_alpha", feature_alpha))
-                prior_weight = float(overrides.get("prior_weight", prior_weight))
-                context_scale = float(overrides.get("context_scale", context_scale))
-                word_weight = float(overrides.get("word_weight", word_weight))
-                position_weight = float(overrides.get("position_weight", position_weight))
-                pos_weight = float(overrides.get("pos_weight", pos_weight))
             if not 0.0 < feature_alpha <= 10.0:
                 raise ValueError("feature_alpha must be in (0, 10]")
             if (
@@ -1340,6 +1321,114 @@ class HybridCorrectnessCalibrator:
         }
 
 
+@dataclass
+class PartOfSpeechCorrectnessCalibrator:
+    """Fit separate correctness estimators when a POS slice has enough support.
+
+    A pooled estimator is retained as a fallback for rare or unseen POS tags.
+    The wrapper exposes separate logistic and tree probabilities so blend
+    weights can be selected with document-level out-of-fold development data.
+    """
+
+    minimum_examples: int = 500
+    fallback: HybridCorrectnessCalibrator = field(
+        default_factory=HybridCorrectnessCalibrator
+    )
+    by_pos: dict[str, HybridCorrectnessCalibrator] = field(default_factory=dict)
+    pos_examples: dict[str, int] = field(default_factory=dict)
+    training_examples: int = 0
+
+    def fit(
+        self,
+        features: list[tuple[float, ...]],
+        labels: list[int],
+        part_of_speech_tags: list[str],
+    ) -> dict[str, Any]:
+        if not features or len(features) != len(labels) or len(features) != len(part_of_speech_tags):
+            raise ValueError("POS calibrator features, labels and tags must be non-empty and aligned")
+        if self.minimum_examples < 2:
+            raise ValueError("minimum_examples must be at least two")
+        self.training_examples = len(features)
+        self.fallback.fit(features, labels)
+        self.by_pos = {}
+        self.pos_examples = {}
+        fit_stats: dict[str, Any] = {}
+        for part_of_speech in ("n", "v", "a", "r"):
+            indices = [
+                index for index, tag in enumerate(part_of_speech_tags)
+                if tag == part_of_speech
+            ]
+            self.pos_examples[part_of_speech] = len(indices)
+            if len(indices) < self.minimum_examples:
+                continue
+            calibrator = HybridCorrectnessCalibrator()
+            fit_stats[part_of_speech] = calibrator.fit(
+                [features[index] for index in indices],
+                [labels[index] for index in indices],
+            )
+            self.by_pos[part_of_speech] = calibrator
+        return {
+            "training_examples": self.training_examples,
+            "minimum_examples_per_pos": self.minimum_examples,
+            "pooled_fallback_fit": self.fallback.logistic.training_examples,
+            "pos_examples": dict(self.pos_examples),
+            "pos_fit_stats": fit_stats,
+        }
+
+    def predict_components(
+        self,
+        features: list[tuple[float, ...]],
+        part_of_speech_tags: list[str],
+    ) -> tuple[list[float], list[float]]:
+        if len(features) != len(part_of_speech_tags):
+            raise ValueError("POS calibrator prediction features and tags must be aligned")
+        logistic_probabilities = [0.0] * len(features)
+        tree_probabilities = [0.0] * len(features)
+        groups: dict[str, list[int]] = defaultdict(list)
+        for index, part_of_speech in enumerate(part_of_speech_tags):
+            groups[part_of_speech].append(index)
+        for part_of_speech, indices in groups.items():
+            calibrator = self.by_pos.get(part_of_speech, self.fallback)
+            rows = [features[index] for index in indices]
+            logistic = calibrator.logistic.predict_proba(rows)
+            tree = calibrator.tree.predict_proba(rows)
+            for index, probability in zip(indices, logistic):
+                logistic_probabilities[index] = probability
+            for index, probability in zip(indices, tree):
+                tree_probabilities[index] = probability
+        return logistic_probabilities, tree_probabilities
+
+    def predict_proba(
+        self,
+        features: list[tuple[float, ...]],
+        part_of_speech_tags: list[str],
+        *,
+        tree_weight: float,
+    ) -> list[float]:
+        if not 0.0 <= tree_weight <= 1.0:
+            raise ValueError("tree_weight must be between 0 and 1")
+        logistic, tree = self.predict_components(features, part_of_speech_tags)
+        return [
+            (1.0 - tree_weight) * logistic_probability
+            + tree_weight * tree_probability
+            for logistic_probability, tree_probability in zip(logistic, tree)
+        ]
+
+    def report(self) -> dict[str, Any]:
+        return {
+            "method": "part-of-speech-conditioned hybrid correctness estimators",
+            "trained_on": "development_calibration_population_only",
+            "training_examples": self.training_examples,
+            "minimum_examples_per_pos": self.minimum_examples,
+            "pos_examples": dict(self.pos_examples),
+            "pooled_fallback": self.fallback.report(),
+            "by_pos": {
+                part_of_speech: calibrator.report()
+                for part_of_speech, calibrator in sorted(self.by_pos.items())
+            },
+        }
+
+
 def _with_confidence(
     predictions: list[SensePrediction],
     probabilities: list[float],
@@ -1465,102 +1554,13 @@ def evaluate_methods(
         flush=True,
     )
 
-    # A single global parameter set can hide substantial POS-specific differences.
-    # Tune each POS on the same document-disjoint selection partition; no calibration
-    # or test rows contribute to these choices.
-    selected_by_pos: dict[str, dict[str, Any]] = {}
-    pos_selection_summary: dict[str, Any] = {}
-    for part_of_speech in ("n", "v", "a", "r"):
-        pos_examples = [
-            example for example in selection_dev
-            if example.part_of_speech == part_of_speech
-        ]
-        if not pos_examples:
-            continue
-        pos_mfs_predictions = [
-            model.predict(example, graph, method="mfs")
-            for example in pos_examples
-        ]
-        pos_mfs_metrics = _top_level_metrics(
-            pos_examples, pos_mfs_predictions, graph, model.training_keys
-        )
-        pos_mfs_accuracy = pos_mfs_metrics["top1_accuracy"] or 0.0
-        pos_trials: list[dict[str, Any]] = []
-        pos_selected: dict[str, Any] | None = None
-        pos_selected_rank: tuple[float, float] | None = None
-        for parameters in configurations:
-            predictions = [
-                model.predict(
-                    example,
-                    graph,
-                    method="contextual_log_odds",
-                    **parameters,
-                )
-                for example in pos_examples
-            ]
-            metrics = _top_level_metrics(
-                pos_examples, predictions, graph, model.training_keys
-            )
-            accuracy = metrics["top1_accuracy"] or 0.0
-            beats_mfs = accuracy > pos_mfs_accuracy + 1e-12
-            rank = (float(beats_mfs), accuracy)
-            pos_trials.append({
-                "parameters": dict(parameters),
-                "development_top1_accuracy": accuracy,
-                "development_beats_mfs": beats_mfs,
-            })
-            if pos_selected_rank is None or rank > pos_selected_rank:
-                pos_selected_rank = rank
-                pos_selected = dict(parameters)
-        if pos_selected is None:
-            raise RuntimeError(
-                f"no contextual log-odds configuration selected for POS {part_of_speech!r}"
-            )
-        selected_by_pos[part_of_speech] = pos_selected
-        pos_selection_summary[part_of_speech] = {
-            "examples": len(pos_examples),
-            "mfs_top1_accuracy": pos_mfs_accuracy,
-            "selected_top1_accuracy": max(
-                trial["development_top1_accuracy"] for trial in pos_trials
-            ),
-            "beats_mfs": max(
-                trial["development_beats_mfs"] for trial in pos_trials
-            ),
-            "parameters": pos_selected,
-            "trials": pos_trials,
-        }
-
-    def predict_contextual(example: WordSenseExample) -> SensePrediction:
-        return model.predict(
-            example,
-            graph,
-            method="contextual_log_odds",
-            **selected,
-            pos_parameters=selected_by_pos,
-        )
-
-    tuned_selection_predictions = [
-        predict_contextual(example) for example in selection_dev
-    ]
-    tuned_selection_metrics = _top_level_metrics(
-        selection_dev, tuned_selection_predictions, graph, model.training_keys
-    )
-    print(
-        "[semcor-wsd] POS-specific context tuning: "
-        + ", ".join(
-            f"{pos}={summary['selected_top1_accuracy']:.4f}/"
-            f"MFS={summary['mfs_top1_accuracy']:.4f}"
-            for pos, summary in sorted(pos_selection_summary.items())
-        ),
-        flush=True,
-    )
-
     # Build correctness features on development documents outside the model-selection fold.
     # Each threshold-validation score will be produced by a calibrator trained on
     # other calibration documents (document-level out-of-fold calibration).
     phase_started = perf_counter()
     calibrator_base_predictions = [
-        predict_contextual(example) for example in calibrator_dev
+        model.predict(example, graph, method="contextual_log_odds", **selected)
+        for example in calibrator_dev
     ]
     calibrator_mfs_predictions = [
         model.predict(example, graph, method="mfs")
@@ -1590,6 +1590,8 @@ def evaluate_methods(
 
     oof_logistic_probabilities = [0.0] * len(calibrator_dev)
     oof_tree_probabilities = [0.0] * len(calibrator_dev)
+    oof_pos_logistic_probabilities = [0.0] * len(calibrator_dev)
+    oof_pos_tree_probabilities = [0.0] * len(calibrator_dev)
     crossfit_folds: list[dict[str, Any]] = []
     for heldout_fold in calibrator_folds:
         fit_indices = [
@@ -1607,8 +1609,17 @@ def evaluate_methods(
             [calibrator_features[index] for index in fit_indices],
             [calibrator_labels[index] for index in fit_indices],
         )
+        fold_pos_calibrator = PartOfSpeechCorrectnessCalibrator()
+        fold_pos_fit_stats = fold_pos_calibrator.fit(
+            [calibrator_features[index] for index in fit_indices],
+            [calibrator_labels[index] for index in fit_indices],
+            [calibrator_dev[index].part_of_speech for index in fit_indices],
+        )
         heldout_features = [
             calibrator_features[index] for index in heldout_indices
+        ]
+        heldout_pos_tags = [
+            calibrator_dev[index].part_of_speech for index in heldout_indices
         ]
         fold_logistic_probabilities = fold_calibrator.logistic.predict_proba(
             heldout_features
@@ -1616,6 +1627,13 @@ def evaluate_methods(
         fold_tree_probabilities = fold_calibrator.tree.predict_proba(
             heldout_features
         )
+        fold_pos_logistic_probabilities, fold_pos_tree_probabilities = (
+            fold_pos_calibrator.predict_components(heldout_features, heldout_pos_tags)
+        )
+        for index, probability in zip(heldout_indices, fold_pos_logistic_probabilities):
+            oof_pos_logistic_probabilities[index] = probability
+        for index, probability in zip(heldout_indices, fold_pos_tree_probabilities):
+            oof_pos_tree_probabilities[index] = probability
         for index, probability in zip(
             heldout_indices, fold_logistic_probabilities
         ):
@@ -1640,6 +1658,7 @@ def evaluate_methods(
             "heldout_documents": len(heldout_documents),
             "documents_disjoint": fit_documents.isdisjoint(heldout_documents),
             "fit_stats": fold_fit_stats,
+            "pos_fit_stats": fold_pos_fit_stats,
         })
 
     if len(crossfit_folds) < 2 or any(
@@ -1651,51 +1670,65 @@ def evaluate_methods(
     # development predictions. The frozen test documents never participate.
     blend_trials: list[dict[str, Any]] = []
     selected_tree_weight: float | None = None
+    selected_calibration_mode: str | None = None
     selected_calibration: dict[str, Any] | None = None
     selected_oof_probabilities: list[float] = []
-    selected_blend_rank: tuple[float, float, float] | None = None
-    for tree_weight in (0.0, 0.25, 0.5, 0.75, 1.0):
-        blend_probabilities = [
-            (1.0 - tree_weight) * logistic_probability
-            + tree_weight * tree_probability
-            for logistic_probability, tree_probability in zip(
-                oof_logistic_probabilities, oof_tree_probabilities
+    selected_blend_rank: tuple[float, float, float, float] | None = None
+    calibration_oof_components = {
+        "pooled": (oof_logistic_probabilities, oof_tree_probabilities),
+        "part_of_speech": (
+            oof_pos_logistic_probabilities,
+            oof_pos_tree_probabilities,
+        ),
+    }
+    for calibration_mode, (logistic_oof, tree_oof) in calibration_oof_components.items():
+        for tree_weight in (0.0, 0.25, 0.5, 0.75, 1.0):
+            blend_probabilities = [
+                (1.0 - tree_weight) * logistic_probability
+                + tree_weight * tree_probability
+                for logistic_probability, tree_probability in zip(
+                    logistic_oof, tree_oof
+                )
+            ]
+            blend_predictions = _with_confidence(
+                calibrator_base_predictions, blend_probabilities
             )
-        ]
-        blend_predictions = _with_confidence(
-            calibrator_base_predictions, blend_probabilities
-        )
-        blend_calibration = choose_precision_threshold(
-            calibrator_dev,
-            blend_predictions,
-            target_precision=target_precision,
-            minimum_coverage=target_coverage,
-        )
-        best_precision = blend_calibration.get(
-            "best_precision_at_required_coverage"
-        )
-        best_coverage = (
-            blend_calibration.get("best_effort", {}).get("coverage", 0.0)
-            if isinstance(blend_calibration.get("best_effort"), dict)
-            else 0.0
-        )
-        rank = (
-            float(blend_calibration["target_met"]),
-            float(best_precision if best_precision is not None else -1.0),
-            -abs(best_coverage - target_coverage),
-        )
-        blend_trials.append({
-            "tree_weight": tree_weight,
-            "logistic_weight": 1.0 - tree_weight,
-            "target_met": blend_calibration["target_met"],
-            "best_precision_at_required_coverage": best_precision,
-            "best_effort": blend_calibration.get("best_effort"),
-        })
-        if selected_blend_rank is None or rank > selected_blend_rank:
-            selected_blend_rank = rank
-            selected_tree_weight = tree_weight
-            selected_calibration = blend_calibration
-            selected_oof_probabilities = blend_probabilities
+            blend_calibration = choose_precision_threshold(
+                calibrator_dev,
+                blend_predictions,
+                target_precision=target_precision,
+                minimum_coverage=target_coverage,
+            )
+            best_precision = blend_calibration.get(
+                "best_precision_at_required_coverage"
+            )
+            best_coverage = (
+                blend_calibration.get("best_effort", {}).get("coverage", 0.0)
+                if isinstance(blend_calibration.get("best_effort"), dict)
+                else 0.0
+            )
+            # Prefer pooled calibration on an exact tie to avoid unnecessary
+            # specialization when it provides no validation benefit.
+            rank = (
+                float(blend_calibration["target_met"]),
+                float(best_precision if best_precision is not None else -1.0),
+                -abs(best_coverage - target_coverage),
+                float(calibration_mode == "pooled"),
+            )
+            blend_trials.append({
+                "calibration_mode": calibration_mode,
+                "tree_weight": tree_weight,
+                "logistic_weight": 1.0 - tree_weight,
+                "target_met": blend_calibration["target_met"],
+                "best_precision_at_required_coverage": best_precision,
+                "best_effort": blend_calibration.get("best_effort"),
+            })
+            if selected_blend_rank is None or rank > selected_blend_rank:
+                selected_blend_rank = rank
+                selected_calibration_mode = calibration_mode
+                selected_tree_weight = tree_weight
+                selected_calibration = blend_calibration
+                selected_oof_probabilities = blend_probabilities
 
     if selected_tree_weight is None or selected_calibration is None:
         raise RuntimeError("no correctness-calibrator blend was selected")
@@ -1705,12 +1738,20 @@ def evaluate_methods(
 
     # The deployable correctness model uses every calibration-population row;
     # its blend weight and threshold were selected using only OOF dev scores.
-    correctness_calibrator = HybridCorrectnessCalibrator(
-        tree_weight=selected_tree_weight
-    )
-    calibrator_fit_stats = correctness_calibrator.fit(
-        calibrator_features, calibrator_labels
-    )
+    if selected_calibration_mode == "part_of_speech":
+        correctness_calibrator = PartOfSpeechCorrectnessCalibrator()
+        calibrator_fit_stats = correctness_calibrator.fit(
+            calibrator_features,
+            calibrator_labels,
+            [example.part_of_speech for example in calibrator_dev],
+        )
+    else:
+        correctness_calibrator = HybridCorrectnessCalibrator(
+            tree_weight=selected_tree_weight
+        )
+        calibrator_fit_stats = correctness_calibrator.fit(
+            calibrator_features, calibrator_labels
+        )
     timings["correctness_calibrator_crossfit_and_fit"] = perf_counter() - phase_started
 
     # Compute non-overlapping document counts for the report.
@@ -1739,9 +1780,11 @@ def evaluate_methods(
         "fit_stats": calibrator_fit_stats,
         "crossfit_folds": crossfit_folds,
         "blend_selection": {
+            "selected_calibration_mode": selected_calibration_mode,
             "selected_tree_weight": selected_tree_weight,
             "selected_logistic_weight": 1.0 - selected_tree_weight,
             "selected_using": "document_level_out_of_fold_development_predictions",
+            "candidates": ["pooled", "part_of_speech"],
             "objective": "meet precision and coverage gate, then maximize precision at required coverage",
             "trials": blend_trials,
         },
@@ -1764,7 +1807,8 @@ def evaluate_methods(
         model.predict(example, graph, method="contextual_nb") for example in dev
     ]
     log_odds_dev_predictions = [
-        predict_contextual(example) for example in dev
+        model.predict(example, graph, method="contextual_log_odds", **selected)
+        for example in dev
     ]
     log_odds_dev_features = [
         _prediction_quality_features(example, prediction, mfs, nb, model, graph)
@@ -1772,7 +1816,14 @@ def evaluate_methods(
             dev, log_odds_dev_predictions, mfs_dev_predictions, nb_dev_predictions
         )
     ]
-    final_dev_confidence = correctness_calibrator.predict_proba(log_odds_dev_features)
+    if selected_calibration_mode == "part_of_speech":
+        final_dev_confidence = correctness_calibrator.predict_proba(
+            log_odds_dev_features,
+            [example.part_of_speech for example in dev],
+            tree_weight=selected_tree_weight,
+        )
+    else:
+        final_dev_confidence = correctness_calibrator.predict_proba(log_odds_dev_features)
     # Use out-of-fold confidence for calibration-population documents and the
     # final calibrator for the disjoint base-selection documents.
     oof_confidence_by_key = {
@@ -1811,20 +1862,17 @@ def evaluate_methods(
     selection_summary = {
         "method": "contextual_log_odds",
         "parameters": selected,
-        "parameters_by_pos": selected_by_pos,
-        "pos_selection": pos_selection_summary,
         "development_top1_accuracy": selected_dev_accuracy,
         "mfs_development_top1_accuracy": mfs_dev_accuracy,
         "beats_mfs_on_development": selected_dev_accuracy > mfs_dev_accuracy + 1e-12,
-        "selection_partition_top1_accuracy": tuned_selection_metrics["top1_accuracy"],
-        "shared_parameter_baseline_selection_top1_accuracy": max(
+        "selection_partition_top1_accuracy": max(
             trial["development_top1_accuracy"] for trial in selection_trials
         ),
         "mfs_selection_partition_top1_accuracy": mfs_selection_accuracy,
         "selection_policy": (
-            "choose shared fallback and POS-specific settings by source-document-held-out "
-            "selection-partition top-1 accuracy; fit correctness calibration and select "
-            "coverage threshold on separate document-disjoint development partitions"
+            "choose by source-document-held-out selection-partition top-1 accuracy; "
+            "fit correctness calibration and select coverage threshold on separate "
+            "document-disjoint development partitions"
         ),
         "trials": selection_trials,
         "selected_using": "development_selection_partition_only",
@@ -1847,7 +1895,8 @@ def evaluate_methods(
         model.predict(example, graph, method="contextual_nb") for example in test
     ]
     log_odds_test_predictions = [
-        predict_contextual(example) for example in test
+        model.predict(example, graph, method="contextual_log_odds", **selected)
+        for example in test
     ]
     log_odds_test_features = [
         _prediction_quality_features(example, prediction, mfs, nb, model, graph)
@@ -1855,7 +1904,14 @@ def evaluate_methods(
             test, log_odds_test_predictions, mfs_test_predictions, nb_test_predictions
         )
     ]
-    log_odds_test_confidence = correctness_calibrator.predict_proba(log_odds_test_features)
+    if selected_calibration_mode == "part_of_speech":
+        log_odds_test_confidence = correctness_calibrator.predict_proba(
+            log_odds_test_features,
+            [example.part_of_speech for example in test],
+            tree_weight=selected_tree_weight,
+        )
+    else:
+        log_odds_test_confidence = correctness_calibrator.predict_proba(log_odds_test_features)
     calibrated_log_odds_test_predictions = _with_confidence(
         log_odds_test_predictions, log_odds_test_confidence
     )

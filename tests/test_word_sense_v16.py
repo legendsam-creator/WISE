@@ -3,6 +3,7 @@ from __future__ import annotations
 from wise_n.word_sense_v16 import (
     DecisionTreeCorrectnessCalibrator,
     HybridCorrectnessCalibrator,
+    PartOfSpeechCorrectnessCalibrator,
     SelectiveCorrectnessCalibrator,
     SparseSenseDisambiguator,
     WordSenseExample,
@@ -165,69 +166,6 @@ def test_sparse_context_model_uses_context_and_returns_only_wordnet_candidates()
     assert {item[0] for item in finance_prediction.ranked_synsets} <= {"finance", "river"}
 
 
-def test_log_odds_prediction_routes_to_part_of_speech_specific_parameters():
-    graph = _graph()
-    train = [
-        _example(f"finance-{index}", "press_reportage", "finance",
-                 ["w:common", "L1:loan", "p:n:loan"], ["common", "loan"])
-        for index in range(6)
-    ] + [
-        _example(f"river-{index}", "fiction_general", "river",
-                 ["w:common", "L1:water", "p:n:water"], ["common", "water"])
-        for index in range(4)
-    ]
-    model = SparseSenseDisambiguator()
-    model.fit(train, graph)
-    sample = _example(
-        "pos-routed", "learned", "river",
-        ["w:common", "L1:water", "p:n:water"], ["common", "water"]
-    )
-    overrides = {
-        "n": {
-            "feature_alpha": 0.5,
-            "prior_weight": 0.35,
-            "context_scale": 1.0,
-            "word_weight": 0.65,
-            "position_weight": 1.25,
-            "pos_weight": 0.75,
-        }
-    }
-    routed = model.predict(
-        sample,
-        graph,
-        method="contextual_log_odds",
-        pos_parameters=overrides,
-    )
-    explicit = model.predict(
-        sample,
-        graph,
-        method="contextual_log_odds",
-        **overrides["n"],
-    )
-    assert routed == explicit
-
-
-def test_log_odds_prediction_rejects_unknown_pos_parameter_names():
-    graph = _graph()
-    model = SparseSenseDisambiguator()
-    model.fit([
-        _example("finance-a", "press_reportage", "finance", ["w:loan"], ["loan"]),
-        _example("river-a", "fiction_general", "river", ["w:water"], ["water"]),
-    ], graph)
-    sample = _example("new", "learned", "finance", ["w:loan"], ["loan"])
-    try:
-        model.predict(
-            sample,
-            graph,
-            method="contextual_log_odds",
-            pos_parameters={"n": {"unknown_weight": 2.0}},
-        )
-    except ValueError as exc:
-        assert "unknown_weight" in str(exc)
-    else:
-        raise AssertionError("unknown POS-specific parameter was accepted")
-
-
 def test_document_log_odds_can_override_a_stronger_mfs_prior_with_context():
     graph = _graph()
     train = [
@@ -378,6 +316,45 @@ def test_hybrid_correctness_calibrator_combines_logistic_and_tree_scores():
     report = calibrator.report()
     assert report["tree_weight"] == 0.4
     assert report["tree"]["method"] == "depth-limited CART correctness estimator"
+
+
+def test_pos_conditioned_correctness_calibrator_learns_pos_specific_reliability():
+    features = []
+    labels = []
+    tags = []
+    for part_of_speech, positive_high in (("n", True), ("v", False)):
+        for index in range(80):
+            features.append((float(index),))
+            labels.append(int(index >= 40) if positive_high else int(index < 40))
+            tags.append(part_of_speech)
+
+    calibrator = PartOfSpeechCorrectnessCalibrator(minimum_examples=20)
+    stats = calibrator.fit(features, labels, tags)
+    probabilities = calibrator.predict_proba(
+        [(75.0,), (75.0,)],
+        ["n", "v"],
+        tree_weight=0.0,
+    )
+
+    assert stats["training_examples"] == 160
+    assert set(calibrator.by_pos) == {"n", "v"}
+    assert probabilities[0] > probabilities[1]
+    fallback_probability = calibrator.predict_proba(
+        [(75.0,)],
+        ["unsupported"],
+        tree_weight=0.0,
+    )[0]
+    assert 0.0 <= fallback_probability <= 1.0
+
+
+def test_pos_conditioned_correctness_calibrator_rejects_misaligned_rows():
+    calibrator = PartOfSpeechCorrectnessCalibrator(minimum_examples=2)
+    try:
+        calibrator.fit([(1.0,)], [1], [])
+    except ValueError as exc:
+        assert "aligned" in str(exc)
+    else:
+        raise AssertionError("misaligned POS calibration rows were accepted")
 
 
 def test_model_abstains_when_no_training_candidates_exist():
