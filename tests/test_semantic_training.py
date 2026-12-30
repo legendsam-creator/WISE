@@ -676,13 +676,59 @@ def test_expected_information_gain_is_label_free_and_bounded():
     model.fit([item.payload for item in items[:8]], graph)
     query = items[8]
     signal = TrainingSignal(predicted_sense="finance")
-    value = _expected_information_gain(query, signal, model, graph)
+    value = _expected_information_gain(query, model)
     relabelled = replace(
         query,
         target="river" if query.target == "finance" else "finance",
     )
     relabelled_value = _expected_information_gain(
-        relabelled, signal, model, graph
+        relabelled, model
     )
     assert 0.0 <= value <= 1.0
     assert relabelled_value == pytest.approx(value)
+
+
+def test_controlled_repeat_fraction_reserves_slots_for_known_lemma_pos_pairs():
+    graph = _graph()
+    bootstrap_payload = _semcor_items("train", 1)[0]
+    model = SparseSenseDisambiguator()
+    model.fit([bootstrap_payload], graph)
+
+    candidates = []
+    for index in range(3):
+        bank_payload = replace(
+            _sense_example(_doc_ids("train", 4)[index], "finance"),
+            context_terms=("money", "loan", f"context-{index}"),
+        )
+        depository_payload = replace(
+            bank_payload,
+            lemma="depository",
+            context_terms=("money", "deposit", f"new-context-{index}"),
+        )
+        candidates.append(_manual_item(
+            f"bank-{index}", lemma="bank", candidates=("finance", "river"),
+            payload=bank_payload,
+        ))
+        candidates.append(_manual_item(
+            f"depository-{index}", lemma="depository", candidates=("finance", "river"),
+            payload=depository_payload,
+        ))
+
+    selected = _select_active_batch(
+        tuple(candidates),
+        {},
+        budget=4,
+        uncertainty_weight=0.0,
+        disagreement_weight=0.0,
+        error_weight=0.0,
+        novelty_weight=0.0,
+        target_diversity_weight=0.0,
+        lemma_rarity_weight=0.0,
+        expected_value_weight=0.0,
+        repeat_fraction=0.5,
+        model=model,
+        graph=graph,
+    )
+    assert len(selected) == 4
+    assert all(item.lemma_key == "bank/n" for item in selected[:2])
+    assert sum(item.lemma_key == "bank/n" for item in selected[:2]) == 2
