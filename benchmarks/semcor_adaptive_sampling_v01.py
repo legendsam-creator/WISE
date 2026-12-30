@@ -35,7 +35,16 @@ def _budget_counts(training_count: int) -> tuple[int, ...]:
     return tuple(sorted(values))
 
 
-def evaluate(semcor_root: Path, wordnet_path: Path) -> dict:
+def evaluate(
+    semcor_root: Path,
+    wordnet_path: Path,
+    *,
+    policy_names: tuple[str, ...] | None = None,
+    budget_values: tuple[int, ...] | None = None,
+    random_seeds: tuple[int, ...] = DEFAULT_RANDOM_SEEDS,
+    query_pool_limit: int = MAX_QUERY_POOL_EXAMPLES,
+    evaluate_all_policies_on_test: bool = False,
+) -> dict:
     started = time.perf_counter()
     wordnet_started = time.perf_counter()
     graph = WordNetLexicalGraph.from_gwn_lmf(
@@ -85,12 +94,14 @@ def evaluate(semcor_root: Path, wordnet_path: Path) -> dict:
             ).digest(),
             item.example_id,
         ),
-    )[:MAX_QUERY_POOL_EXAMPLES])
+    )[:query_pool_limit])
     query_pool_count = len(query_pool_items)
     if query_pool_count <= 0:
         raise ValueError("SemCor train split has no queryable examples in the experiment pool")
 
-    budgets = _budget_counts(query_pool_count)
+    budgets = tuple(sorted(set(budget_values))) if budget_values is not None else _budget_counts(query_pool_count)
+    if not budgets or any(value < 1 or value > query_pool_count for value in budgets):
+        raise ValueError("explicit budgets must be positive and no larger than the query pool")
     primary_budget = max(
         1,
         min(query_pool_count, round(query_pool_count * 0.10)),
@@ -104,8 +115,10 @@ def evaluate(semcor_root: Path, wordnet_path: Path) -> dict:
         test_items,
         graph,
         budgets=budgets,
-        random_seeds=DEFAULT_RANDOM_SEEDS,
+        random_seeds=random_seeds,
         primary_budget=primary_budget,
+        policy_names=policy_names,
+        evaluate_all_policies_on_test=evaluate_all_policies_on_test,
     )
     experiment_seconds = time.perf_counter() - experiment_started
 
@@ -144,7 +157,7 @@ def evaluate(semcor_root: Path, wordnet_path: Path) -> dict:
                 "test": len(test_items),
             },
             "experiment_query_pool": {
-                "limit": MAX_QUERY_POOL_EXAMPLES,
+                "limit": query_pool_limit,
                 "selected_examples": query_pool_count,
                 "sampling": "stable SHA-256 order of source-derived example IDs",
                 "uses_gold_labels": False,
@@ -172,7 +185,7 @@ def evaluate(semcor_root: Path, wordnet_path: Path) -> dict:
             "document_held_out": True,
             "adaptive_selection_is_iterative": True,
             "policy_ablation_screening_uses_development_only": True,
-            "selected_policy_is_the_only_new_policy_evaluated_on_frozen_test": True,
+            "all_predeclared_policies_evaluated_on_frozen_test": evaluate_all_policies_on_test,
             "random_arms_share_the_same_seeded_bootstrap": True,
             "query_gold_labels_are_masked": True,
             "test_used_for_selection_or_tuning": False,
@@ -205,8 +218,24 @@ def main() -> None:
     parser.add_argument("--semcor-root", required=True, type=Path)
     parser.add_argument("--wordnet", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--policy-names", type=str, default=None)
+    parser.add_argument("--budget-values", type=str, default=None)
+    parser.add_argument("--random-seeds", type=str, default="11,29,47")
+    parser.add_argument("--query-pool-limit", type=int, default=MAX_QUERY_POOL_EXAMPLES)
+    parser.add_argument("--evaluate-all-policies-on-test", action="store_true")
     args = parser.parse_args()
-    report = evaluate(args.semcor_root, args.wordnet)
+    policy_names = tuple(value.strip() for value in args.policy_names.split(",") if value.strip()) if args.policy_names else None
+    budget_values = tuple(int(value.strip()) for value in args.budget_values.split(",") if value.strip()) if args.budget_values else None
+    random_seeds = tuple(int(value.strip()) for value in args.random_seeds.split(",") if value.strip())
+    report = evaluate(
+        args.semcor_root,
+        args.wordnet,
+        policy_names=policy_names,
+        budget_values=budget_values,
+        random_seeds=random_seeds,
+        query_pool_limit=args.query_pool_limit,
+        evaluate_all_policies_on_test=args.evaluate_all_policies_on_test,
+    )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(
         json.dumps(report, indent=2, sort_keys=True) + "\n",
@@ -222,6 +251,9 @@ def main() -> None:
         "test_examples": report["corpus"]["usable_examples"]["test"],
         "primary_budget": report["experiment"]["protocol"]["primary_budget"],
         "selected_policy": report["experiment"]["selected_policy_name"],
+        "policy_test_results": report["experiment"].get("policy_test_results", []),
+        "budgets": report["experiment"]["protocol"]["budgets"],
+        "random_seeds": report["experiment"]["protocol"]["random_seeds"],
         "policy_screening": report["experiment"]["policy_screening"],
         "test_budget_deltas": summary,
         "timings_seconds": report["timings_seconds"],
