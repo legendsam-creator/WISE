@@ -30,7 +30,9 @@ Develop multi-turn interaction, context tracking, clarification, explanation, to
 
 ## Goal 5 — independent reasoning-operator discovery
 
-Allow the system to propose candidate operators from examples and observed transformations. Treat proposals as untrusted hypotheses. Require formal preconditions, predicted effects, positive and negative examples, counterexamples, held-out validation and independent checking before an operator can enter the executable library.
+**v1.4 prototype:** WISE can mine bounded typed graph-path operators from source-target demonstrations, reject candidates that also explain training counterexamples, and keep each proposal non-executable until a separate validation split passes. It then measures the promoted operator on an untouched held-out split. This is a first graph-path operator family, not arbitrary program synthesis.
+
+Next gates: discover composable transformations with explicit preconditions and predicted effects; vary graph schemas and relation types; validate on independently authored tasks; and add adversarial counterexamples and noisy examples.
 
 ## Goal 6 — measure broader generality
 
