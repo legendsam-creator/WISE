@@ -152,29 +152,46 @@ class LogicQueryInterpreter:
         if unattached:
             raise LogicParseError("unattached learned concepts: " + ", ".join(unattached))
 
-        groups: dict[str, list[dict[str, str]]] = {"all": [], "any": [], "none": []}
+        categories = ["none" if _NEGATION_RE.search(
+            stripped[root_type.end:relations[0].start]
+        ) else "all"]
         positive_connectors: set[str] = set()
-        previous_end = root_type.end
-        for index, (relation, predicate, pair) in enumerate(zip(relations, predicates, target_pairs)):
-            segment = stripped[previous_end:relation.start] if index else stripped[root_type.end:relation.start]
+        connector_types: list[str] = []
+        previous_end = target_pairs[0][1].end
+        for index, relation in enumerate(relations[1:], start=1):
+            segment = stripped[previous_end:relation.start]
             has_or = bool(_OR_RE.search(segment))
             has_negation = bool(_NEGATION_RE.search(segment))
             if has_or and has_negation:
                 raise LogicParseError("mixed OR and negation in one clause needs explicit grouping")
             if has_or:
-                group = "any"
+                connector = "or"
                 positive_connectors.add("or")
             elif has_negation:
-                group = "none"
+                connector = "none"
             else:
-                group = "all"
-                if index and _AND_RE.search(segment):
+                connector = "and"
+                if _AND_RE.search(segment):
                     positive_connectors.add("and")
-            groups[group].append(predicate)
-            previous_end = pair[1].end
+            connector_types.append(connector)
+            previous_end = target_pairs[index][1].end
 
         if len(positive_connectors) > 1:
             raise LogicParseError("mixed AND/OR precedence is unsupported; separate the clauses")
+        for index, connector in enumerate(connector_types, start=1):
+            if connector == "or":
+                if categories[index - 1] == "none":
+                    raise LogicParseError("OR with a preceding negated condition needs explicit grouping")
+                categories[index - 1] = "any"
+                categories.append("any")
+            elif connector == "none":
+                categories.append("none")
+            else:
+                categories.append("all")
+
+        groups: dict[str, list[dict[str, str]]] = {"all": [], "any": [], "none": []}
+        for category, predicate in zip(categories, predicates):
+            groups[category].append(predicate)
 
         task = {
             "schema": LOGIC_QUERY_SCHEMA,
