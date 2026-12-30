@@ -404,11 +404,15 @@ def _with_label_free_novelty(
     result: dict[str, TrainingSignal] = {}
     for item in items:
         signal = signals.get(item.example_id, TrainingSignal())
+        metadata = item.metadata_map
+        learner_key = (metadata.get("lemma", ""), metadata.get("pos", ""))
         result[item.example_id] = TrainingSignal(
             uncertainty=signal.uncertainty,
             disagreement=signal.disagreement,
             error=signal.error,
-            novelty=1.0 if item.lemma_key not in model.training_keys else signal.novelty,
+            novelty=(
+                1.0 if learner_key not in model.training_keys else signal.novelty
+            ),
             predicted_sense=signal.predicted_sense,
         )
     return result
