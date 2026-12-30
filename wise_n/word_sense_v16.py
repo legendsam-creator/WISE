@@ -2464,9 +2464,6 @@ def evaluate_methods(
         selection_trials.append({
             "parameters": dict(parameters),
             "development_top1_accuracy": accuracy,
-            "development_mrr": mrr,
-            "development_mrr_change_vs_base": mrr - base_mrr,
-            "development_verb_mrr": verb_mrr,
             "development_verb_top1_accuracy": verb_accuracy,
             "development_macro_pos_accuracy": macro_pos_accuracy,
             "development_beats_mfs": beats_mfs,
@@ -2579,6 +2576,9 @@ def evaluate_methods(
         role_relation_trials.append({
             "weight": role_weight,
             "development_top1_accuracy": accuracy,
+            "development_mrr": mrr,
+            "development_mrr_change_vs_base": mrr - base_mrr,
+            "development_verb_mrr": verb_mrr,
             "development_verb_top1_accuracy": verb_accuracy,
             "development_macro_pos_accuracy": macro_pos_accuracy,
             "beats_mfs": beats_mfs,
