@@ -157,3 +157,8 @@ different sentences therefore count as separate observations. Argument
 precision/recall/F1 in the v6 report is a corrected re-baseline and must not be
 compared numerically with earlier report schemas. Held-out partitions,
 threshold-selection rules and adoption thresholds are unchanged.
+
+
+### CI workflow ownership
+
+The v1.7 experiment is executed by .github/workflows/wise-n-v17-unfamiliar-domain-transfer.yml. It owns the CLINC150 held-out-domain benchmark and its v1.7 aggregate report. The separate .github/workflows/wise-n-v15-linguistic-generalisation.yml workflow retains the regression gate and its UD English-ESL morphology/learner-syntax and Open English WordNet 2026 integrity audits. The two workflows are deliberately separate so the displayed workflow identity matches the benchmark family being executed.

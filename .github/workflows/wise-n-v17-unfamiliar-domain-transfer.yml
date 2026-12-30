@@ -13,7 +13,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: wise-n-v17-unfamiliar-domain-\${{ github.ref }}
+  group: wise-n-v17-unfamiliar-domain-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
