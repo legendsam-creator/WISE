@@ -492,12 +492,10 @@ def _participant_learning_profile(
 def _bounded_role_contexts(context_categories: Sequence[str]) -> tuple[str, ...]:
     """Keep bounded structural and lexical evidence for relation-role induction.
 
-    Argument-pair evidence remains the strongest signal, but it is not present
-    for many nominal, copular, and prepositional constructions in scientific
-    prose. Preserve a small amount of predicate/cue evidence alongside it so
-    the learner can distinguish the same participant categories in different
-    local constructions. These are candidate features only; validation gates
-    still decide whether any resulting rule can be promoted.
+    Ordered predicate-marker paths preserve constructions such as
+    "evaluate with", "use for", and "method of" that are lost when cues are
+    treated as unrelated words. These remain candidate features only;
+    document-disjoint validation still controls rule promotion.
     """
     argument_pairs = sorted(
         item for item in context_categories if item.startswith("argpair:")
@@ -513,6 +511,9 @@ def _bounded_role_contexts(context_categories: Sequence[str]) -> tuple[str, ...]
     predicates = sorted(
         item for item in context_categories if item.startswith("predicate:")
     )
+    cue_paths = sorted(
+        item for item in context_categories if item.startswith("cue_path:")
+    )
     cues = sorted(
         item for item in context_categories if item.startswith("cue:")
     )
@@ -520,7 +521,7 @@ def _bounded_role_contexts(context_categories: Sequence[str]) -> tuple[str, ...]
     # each one against training negatives and independent validation.
     selected = (
         argument_pairs[:2] + syntax[:1] + markers[:1]
-        + predicates[:1] + cues[:2]
+        + predicates[:1] + cue_paths[:2] + cues[:1]
     )
     return tuple(selected[:7])
 
@@ -550,6 +551,7 @@ def _context_for_pair(
     arguments_by_head: dict[int, list] = defaultdict(list)
     for argument in analysis.arguments:
         arguments_by_head[argument.head_index].append(argument)
+    token_by_index = {token.index: token for token in analysis.tokens}
     for head_index, arguments in arguments_by_head.items():
         first_arguments = [
             item for item in arguments if item.child_index in first_set
@@ -588,21 +590,53 @@ def _context_for_pair(
             item for item in arguments
             if item.child_index in first_set and item.relation == "obj"
         ]
+
+        # A copular AUX is only the grammatical carrier. Its attr/acomp child
+        # is the semantic predicate ("method", "part", "similar"), so use that
+        # lemma for relation context rather than the generic lemma "be".
+        complement = next((
+            token_by_index[item.child_index]
+            for item in arguments
+            if item.relation in {"attr", "acomp"}
+            and item.child_index in token_by_index
+        ), None)
+        head = token_by_index[head_index]
+        predicate = complement or head
+        predicate_lemma = normalize_lemma(predicate.lemma)
+
         if subject_roles and object_roles:
             context.add("syntax:svo")
-            head = next(token for token in analysis.tokens if token.index == head_index)
-            context.add(f"predicate:{normalize_lemma(head.lemma)}")
+            context.add(f"predicate:{predicate_lemma}")
         elif subject_roles and oblique_roles:
             context.add("syntax:subject_oblique")
-            head = next(token for token in analysis.tokens if token.index == head_index)
-            context.add(f"predicate:{normalize_lemma(head.lemma)}")
+            context.add(f"predicate:{predicate_lemma}")
             for item in oblique_roles:
                 if item.marker:
-                    context.add(f"marker:{normalize_lemma(item.marker)}")
+                    marker = normalize_lemma(item.marker)
+                    context.add(f"marker:{marker}")
+                    if predicate_lemma and marker:
+                        context.add(f"cue_path:{predicate_lemma}_{marker}")
         elif reverse_subject and reverse_object:
             context.add("syntax:reverse_svo")
-            head = next(token for token in analysis.tokens if token.index == head_index)
-            context.add(f"predicate:{normalize_lemma(head.lemma)}")
+            context.add(f"predicate:{predicate_lemma}")
+
+        # Preserve ordered verb/adjective/adposition pairs from the surface
+        # span. Copular complement nouns are added from the analysed frame.
+        cue_sequence: list[str] = []
+        complement_indices = {
+            item.child_index for item in arguments
+            if item.relation in {"attr", "acomp"}
+        }
+        for token in between:
+            lemma = normalize_lemma(token.lemma)
+            if not lemma or (token.upos == "AUX" and lemma == "be"):
+                continue
+            if token.upos in {"VERB", "ADJ", "ADV", "ADP"}:
+                cue_sequence.append(lemma)
+            elif token.index in complement_indices:
+                cue_sequence.append(lemma)
+        for left_cue, right_cue in zip(cue_sequence, cue_sequence[1:]):
+            context.add(f"cue_path:{left_cue}_{right_cue}")
     if not context:
         distance = abs(first.char_start - second.char_start)
         context.add("distance:near" if distance < 48 else "distance:far")
