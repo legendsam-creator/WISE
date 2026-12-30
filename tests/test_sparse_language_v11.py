@@ -122,3 +122,25 @@ def test_v11_route_imports_no_neural_frameworks():
         text=True,
     )
     assert completed.returncode == 0, completed.stderr
+
+
+def test_document_frequency_counts_training_examples_not_class_prototypes():
+    import math
+
+    model = SparseLabelMemory(min_score=0.0, min_margin=0.0)
+    model.observe("play play music", "music_play")
+    model.observe("play podcast", "audio_play")
+    assert model.example_count == 2
+    assert model.feature_document_counts["w:play"] == 2
+    assert model.feature_counts["music_play"]["w:play"] == 2
+    assert model.feature_counts["audio_play"]["w:play"] == 1
+    assert model._idf("w:play") == pytest.approx(math.log(1.0 + 2.0 / 3.0) + 1.0)
+
+
+def test_document_frequency_state_rejects_counts_above_example_count():
+    model = SparseLabelMemory(min_score=0.0, min_margin=0.0)
+    model.observe("play music", "music_play")
+    payload = model.to_dict()
+    payload["feature_document_counts"]["w:play"] = 2
+    with pytest.raises(ValueError, match="cannot exceed example count"):
+        SparseLabelMemory.from_dict(payload)

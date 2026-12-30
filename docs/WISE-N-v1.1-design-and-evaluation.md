@@ -24,7 +24,7 @@ The new v1.1 route is an incremental, non-neural sparse label memory:
 
 - Unicode-aware word unigrams and ordered word bigrams.
 - Character 3-grams and 4-grams to share evidence between related forms and handle some unseen spellings.
-- Per-label feature counters, class counts, and inverse-document-frequency weights.
+- Per-label feature counters, class counts, and inverse-document-frequency weights computed from per-example document frequency.
 - TF-IDF cosine similarity between an instruction and each label prototype.
 - Incremental updates add counts to existing state; they do not reset or retrain a neural network.
 - An evidence and margin threshold permits abstention.
@@ -41,11 +41,12 @@ The model has zero neural weights, zero embeddings, no pretrained checkpoint, an
 4. **Unseen vocabulary:** report the test-token OOV rate against the training word vocabulary. Character n-grams may share evidence with unseen words; they do not create a pretrained language vocabulary.
 5. **Continual learning:** train each learner on a stratified 60% first portion of the official training data, record held-out test scores, add the remaining 40% incrementally, then evaluate the same held-out test rows again.
 6. **Cross-lingual diagnostic:** train English intent memory and evaluate it on Kenyan Swahili test data. This is reported separately from each locale's supervised result and is not a release threshold.
-7. **Resource accounting:** report sparse vocabulary, stored count entries, serialized state bytes, process RSS and neural-weight count.
+7. **Baselines:** compare intent and slot predictions against train-only majority-label baselines on validation and test splits.
+8. **Resource accounting:** report sparse vocabulary, stored count entries, serialized state bytes, process RSS and neural-weight count.
 
 ## Falsification and interpretation
 
-- Compare raw candidate accuracy as well as abstention coverage and selective accuracy. High selective accuracy with very low coverage is not a general solution.
+- Compare against a train-only majority-label baseline. Also compare raw candidate accuracy, abstention coverage and selective accuracy. High selective accuracy with very low coverage is not a general solution.
 - Report results by domain, not only one aggregate score.
 - The gold-span slot task does not measure boundary detection; it isolates slot type and context disambiguation.
 - MASSIVE is translated/localized from an English source. English-to-Swahili transfer is informative but not equivalent to independent cross-cultural or open-domain language learning.

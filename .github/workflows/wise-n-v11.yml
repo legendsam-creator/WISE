@@ -16,7 +16,7 @@ concurrency:
 jobs:
   massive-sparse-learning:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 65
     env:
       PYTHONHASHSEED: "0"
       WISE_MASSIVE_CACHE: /tmp/wise-massive-cache

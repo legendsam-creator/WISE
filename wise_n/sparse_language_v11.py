@@ -99,7 +99,7 @@ class SparseLabelMemory:
     counters. A cosine-score and margin gate lets the model abstain on weak evidence.
     """
 
-    FORMAT_VERSION = 1
+    FORMAT_VERSION = 2
 
     def __init__(self, min_score: float = 0.035, min_margin: float = 0.004) -> None:
         if not 0.0 <= min_score <= 1.0:
@@ -122,10 +122,9 @@ class SparseLabelMemory:
             raise ValueError("text must contain at least one letter or digit")
         self.class_counts[name] += 1
         self.example_count += 1
-        class_features = self.feature_counts[name]
-        new_class_features = features.keys() - class_features.keys()
-        self.feature_document_counts.update(new_class_features)
-        class_features.update(features)
+        # Count each distinct feature once for every training example.
+        self.feature_document_counts.update(features.keys())
+        self.feature_counts[name].update(features)
 
     def fit(self, examples: Iterable[tuple[str, str]]) -> "SparseLabelMemory":
         for text, label in examples:
@@ -149,9 +148,9 @@ class SparseLabelMemory:
         return 0
 
     def _idf(self, feature: str) -> float:
-        label_count = max(1, len(self.class_counts))
+        document_count = max(1, self.example_count)
         present = self.feature_document_counts.get(feature, 0)
-        return math.log(1.0 + label_count / (1.0 + present)) + 1.0
+        return math.log(1.0 + document_count / (1.0 + present)) + 1.0
 
     @staticmethod
     def _tf(value: int) -> float:
@@ -240,6 +239,15 @@ class SparseLabelMemory:
             raise ValueError("example count does not match class counts")
         if set(model.feature_counts) != set(model.class_counts):
             raise ValueError("class feature inventory does not match class counts")
+        if any(count > model.example_count for count in model.feature_document_counts.values()):
+            raise ValueError("feature document frequency cannot exceed example count")
+        expected_features = {
+            feature
+            for class_features in model.feature_counts.values()
+            for feature in class_features
+        }
+        if set(model.feature_document_counts) != expected_features:
+            raise ValueError("feature document-frequency inventory does not match class features")
         return model
 
     def save(self, path: str | Path) -> None:
