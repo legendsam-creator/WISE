@@ -345,6 +345,37 @@ def test_random_sample_efficiency_baseline_is_seeded_nested_and_comparable():
     assert set(comparison["random_baselines"]) == {"3", "7"}
 
 
+def test_iterative_adaptive_sampling_matches_random_on_one_frozen_document_split():
+    graph = _graph()
+    train = build_word_sense_training_examples(_semcor_items("train", 8), graph)
+    dev = build_word_sense_training_examples(_semcor_items("dev", 4), graph)
+    test = build_word_sense_training_examples(_semcor_items("test", 4), graph)
+    report = compare_adaptive_to_random_on_semcor(
+        train,
+        dev,
+        test,
+        graph,
+        budgets=(2, 4, 8),
+        random_seeds=(3, 7),
+        primary_budget=4,
+        test_budgets=(4, 8),
+    )
+    assert report["selection_policy"]["gold_labels_used_in_selection"] is False
+    assert report["selection_policy"]["query_predictions_have_gold_labels_removed"] is True
+    assert report["selection_policy"]["shared_bootstrap_per_seed"] is True
+    assert report["protocol"]["test_used_for_selection_or_tuning"] is False
+    assert report["dataset"]["no_document_overlap"] is True
+    for result in report["per_seed"].values():
+        assert [row["selected_examples"] for row in result["adaptive"]] == [2, 4, 8]
+        assert [row["selected_examples"] for row in result["random"]] == [2, 4, 8]
+        assert result["adaptive"][0]["development"] == result["random"][0]["development"]
+        assert "frozen_test" not in result["adaptive"][0]
+        assert "frozen_test" in result["adaptive"][1]
+        assert "frozen_test" in result["adaptive"][2]
+    assert len(report["paired_test_deltas"]) == 2 * 2 * 3
+    assert all(row["seeds"] == 2 for row in report["paired_test_summary"])
+
+
 def test_ud_builders_feed_morphology_and_linguistic_transfer():
     conllu = (
         "1\tdogs\tdog\tNOUN\tNNS\tNumber=Plur\t2\tnsubj\t_\t_\n"
