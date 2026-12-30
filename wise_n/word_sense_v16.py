@@ -990,24 +990,24 @@ def evaluate_methods(
 
     partitions: dict[str, list[WordSenseExample]] = {
         "selection": [],
-        "calibrator_fit": [],
-        "threshold_validation": [],
+        "calibrator_population": [],
     }
     document_folds = _development_calibration_folds(dev)
     for example in dev:
         fold = document_folds[(example.genre, example.document_id)]
-        name = (
-            "selection" if fold == 0
-            else "calibrator_fit" if fold in (1, 2)
-            else "threshold_validation"
-        )
+        name = "selection" if fold == 0 else "calibrator_population"
         partitions[name].append(example)
     if any(not rows for rows in partitions.values()):
         raise ValueError("document-level development calibration partition is empty")
 
     selection_dev = partitions["selection"]
-    calibrator_dev = partitions["calibrator_fit"]
-    threshold_dev = partitions["threshold_validation"]
+    calibrator_dev = partitions["calibrator_population"]
+    calibrator_folds = sorted({
+        document_folds[(example.genre, example.document_id)]
+        for example in calibrator_dev
+    })
+    if len(calibrator_folds) < 2:
+        raise ValueError("at least two development calibration folds are required")
 
     phase_started = perf_counter()
     mfs_selection_predictions = [
@@ -1080,7 +1080,9 @@ def evaluate_methods(
         flush=True,
     )
 
-    # Fit correctness calibration on a separate set of development documents.
+    # Build correctness features on development documents outside the model-selection fold.
+    # Each threshold-validation score will be produced by a calibrator trained on
+    # other calibration documents (document-level out-of-fold calibration).
     phase_started = perf_counter()
     calibrator_base_predictions = [
         model.predict(example, graph, method="contextual_log_odds", **selected)
@@ -1107,46 +1109,74 @@ def evaluate_methods(
         int(prediction.top_synset_id == example.gold_synset_id)
         for example, prediction in zip(calibrator_dev, calibrator_base_predictions)
     ]
+    calibrator_fold_ids = [
+        document_folds[(example.genre, example.document_id)]
+        for example in calibrator_dev
+    ]
+
+    oof_probabilities = [0.0] * len(calibrator_dev)
+    crossfit_folds: list[dict[str, Any]] = []
+    for heldout_fold in calibrator_folds:
+        fit_indices = [
+            index for index, fold in enumerate(calibrator_fold_ids)
+            if fold != heldout_fold
+        ]
+        heldout_indices = [
+            index for index, fold in enumerate(calibrator_fold_ids)
+            if fold == heldout_fold
+        ]
+        if not fit_indices or not heldout_indices:
+            continue
+        fold_calibrator = SelectiveCorrectnessCalibrator()
+        fold_fit_stats = fold_calibrator.fit(
+            [calibrator_features[index] for index in fit_indices],
+            [calibrator_labels[index] for index in fit_indices],
+        )
+        fold_probabilities = fold_calibrator.predict_proba(
+            [calibrator_features[index] for index in heldout_indices]
+        )
+        for index, probability in zip(heldout_indices, fold_probabilities):
+            oof_probabilities[index] = probability
+        fit_documents = {
+            (calibrator_dev[index].genre, calibrator_dev[index].document_id)
+            for index in fit_indices
+        }
+        heldout_documents = {
+            (calibrator_dev[index].genre, calibrator_dev[index].document_id)
+            for index in heldout_indices
+        }
+        crossfit_folds.append({
+            "heldout_fold": heldout_fold,
+            "fit_examples": len(fit_indices),
+            "fit_documents": len(fit_documents),
+            "heldout_examples": len(heldout_indices),
+            "heldout_documents": len(heldout_documents),
+            "documents_disjoint": fit_documents.isdisjoint(heldout_documents),
+            "fit_stats": fold_fit_stats,
+        })
+
+    if len(crossfit_folds) < 2 or any(
+        not fold["documents_disjoint"] for fold in crossfit_folds
+    ):
+        raise RuntimeError("development correctness cross-fitting failed document-disjoint checks")
+
+    calibrated_oof_predictions = _with_confidence(
+        calibrator_base_predictions, oof_probabilities
+    )
+    selected_calibration = choose_precision_threshold(
+        calibrator_dev,
+        calibrated_oof_predictions,
+        target_precision=target_precision,
+        minimum_coverage=target_coverage,
+    )
+
+    # The deployable correctness model uses every calibration-population row;
+    # its threshold was selected using only out-of-fold development scores.
     correctness_calibrator = SelectiveCorrectnessCalibrator()
     calibrator_fit_stats = correctness_calibrator.fit(
         calibrator_features, calibrator_labels
     )
-    timings["correctness_calibrator_fit"] = perf_counter() - phase_started
-
-    # Choose the acceptance threshold on a third, document-disjoint dev partition.
-    phase_started = perf_counter()
-    threshold_base_predictions = [
-        model.predict(example, graph, method="contextual_log_odds", **selected)
-        for example in threshold_dev
-    ]
-    threshold_mfs_predictions = [
-        model.predict(example, graph, method="mfs")
-        for example in threshold_dev
-    ]
-    threshold_nb_predictions = [
-        model.predict(example, graph, method="contextual_nb")
-        for example in threshold_dev
-    ]
-    threshold_features = [
-        _prediction_quality_features(example, prediction, mfs, nb, model)
-        for example, prediction, mfs, nb in zip(
-            threshold_dev,
-            threshold_base_predictions,
-            threshold_mfs_predictions,
-            threshold_nb_predictions,
-        )
-    ]
-    threshold_probabilities = correctness_calibrator.predict_proba(threshold_features)
-    calibrated_threshold_predictions = _with_confidence(
-        threshold_base_predictions, threshold_probabilities
-    )
-    selected_calibration = choose_precision_threshold(
-        threshold_dev,
-        calibrated_threshold_predictions,
-        target_precision=target_precision,
-        minimum_coverage=target_coverage,
-    )
-    timings["confidence_threshold_selection"] = perf_counter() - phase_started
+    timings["correctness_calibrator_crossfit_and_fit"] = perf_counter() - phase_started
 
     # Compute non-overlapping document counts for the report.
     def document_count(rows: list[WordSenseExample]) -> int:
@@ -1154,20 +1184,32 @@ def evaluate_methods(
 
     calibrator_report = {
         **correctness_calibrator.report(),
+        "trained_on": "development_calibration_population_only",
         "development_partitioning": {
             "selection_examples": len(selection_dev),
             "selection_documents": document_count(selection_dev),
             "calibrator_fit_examples": len(calibrator_dev),
             "calibrator_fit_documents": document_count(calibrator_dev),
-            "threshold_validation_examples": len(threshold_dev),
-            "threshold_validation_documents": document_count(threshold_dev),
+            "threshold_validation_examples": len(calibrator_dev),
+            "threshold_validation_documents": document_count(calibrator_dev),
             "document_disjoint": True,
-            "fold_scheme": "four_folds_stratified_within_genre; roles=25% selection, 50% calibrator fit, 25% threshold validation",
+            "fold_scheme": (
+                "four folds stratified within genre; fold 0 for base model selection; "
+                "folds 1-3 for correctness calibration with document-level out-of-fold "
+                "threshold validation across the full calibration population"
+            ),
             "test_examples_used": 0,
             "test_documents_used": 0,
         },
         "fit_stats": calibrator_fit_stats,
-        "threshold_validation": selected_calibration,
+        "crossfit_folds": crossfit_folds,
+        "threshold_validation": {
+            **selected_calibration,
+            "method": "document_level_out_of_fold_correctness_calibration",
+            "out_of_fold": True,
+            "validation_examples": len(calibrator_dev),
+            "validation_documents": document_count(calibrator_dev),
+        },
     }
 
     # These full-development metrics are descriptive only. They are not used to
@@ -1189,9 +1231,31 @@ def evaluate_methods(
             dev, log_odds_dev_predictions, mfs_dev_predictions, nb_dev_predictions
         )
     ]
-    log_odds_dev_confidence = correctness_calibrator.predict_proba(log_odds_dev_features)
+    final_dev_confidence = correctness_calibrator.predict_proba(log_odds_dev_features)
+    # Use out-of-fold confidence for calibration-population documents and the
+    # final calibrator for the disjoint base-selection documents.
+    oof_confidence_by_key = {
+        (
+            example.genre,
+            example.document_id,
+            example.sentence_id,
+            example.token_index,
+        ): probability
+        for example, probability in zip(calibrator_dev, oof_probabilities)
+    }
+    dev_confidence = []
+    for example, fallback_probability in zip(dev, final_dev_confidence):
+        key = (
+            example.genre,
+            example.document_id,
+            example.sentence_id,
+            example.token_index,
+        )
+        dev_confidence.append(
+            oof_confidence_by_key.get(key, fallback_probability)
+        )
     calibrated_log_odds_dev_predictions = _with_confidence(
-        log_odds_dev_predictions, log_odds_dev_confidence
+        log_odds_dev_predictions, dev_confidence
     )
     mfs_dev_metrics = _top_level_metrics(
         dev, mfs_dev_predictions, graph, model.training_keys
@@ -1223,7 +1287,7 @@ def evaluate_methods(
     }
     print(
         "[semcor-wsd] calibrated correctness estimator: "
-        f"fit={len(calibrator_dev)} threshold-validation={len(threshold_dev)} "
+        f"fit={len(calibrator_dev)} out-of-fold-threshold-validation={len(calibrator_dev)} "
         f"gate={selected_calibration['target_met']}",
         flush=True,
     )
@@ -1325,7 +1389,7 @@ def evaluate_methods(
                 and selective_coverage + 1e-12 >= target_coverage
             ),
             "threshold_selected_on": (
-                "document_disjoint_development_threshold_partition"
+                "document_level_out_of_fold_development_calibration"
                 if method == "contextual_log_odds"
                 else "development_split_only"
             ),
@@ -1359,7 +1423,7 @@ def evaluate_methods(
             "test_examples": len(test),
             "development_selection_examples": len(selection_dev),
             "development_calibrator_fit_examples": len(calibrator_dev),
-            "development_threshold_validation_examples": len(threshold_dev),
+            "development_oof_threshold_validation_examples": len(calibrator_dev),
         },
         "acceptance_gate": {
             "target_precision": target_precision,
