@@ -9,7 +9,9 @@ English utterances. The experiment combines:
    FORM, LEMMA and FEATS observations.
 2. Lexical grammar: UPOS lexicons and dependency-pattern counts learned from UD.
 3. Argument analysis: conservative subject, object and oblique hypotheses derived
-   from token order and UPOS evidence. These are not a full dependency parse.
+   from token order and UPOS evidence. Low-confidence order-only hypotheses are
+   rejected; UD pattern support and confidence remain explicit. These are not a
+   full dependency parse.
 4. Lexical semantics: contextual Open English WordNet sense candidates, synonyms
    and one-hop hypernym members. Unresolved ambiguity is preserved.
 5. Unfamiliar-domain evaluation: CLINC150 auto_and_commute and travel are kept
@@ -106,7 +108,9 @@ sentence coverage and semantic-role abstraction counts. The argument-reasoning
 ablation must independently reduce held-out false acceptance by at least one
 percentage point or improve seen-domain raw accuracy by at least one percentage
 point over the baseline; it cannot be adopted solely because its representation
-is richer. The argument relation F1 target is 70%, not merely the earlier
+is richer. Its feature sentence coverage must reach 50% on held-out-domain
+utterances. Both requirements are separate acceptance gates and are reported
+independently from the combined linguistic variant. The argument relation F1 target is 70%, not merely the earlier
 exploratory 50% floor.
 
 The morphology report separately publishes coverage and selective accuracy for

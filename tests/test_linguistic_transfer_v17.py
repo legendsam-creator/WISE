@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 from wise_n.linguistic_analysis_v15 import ConlluSentence, ConlluToken
-from wise_n.linguistic_transfer_v17 import EnglishLinguisticTransfer
+from wise_n.linguistic_transfer_v17 import (
+    EnglishLinguisticTransfer,
+    LinguisticTransferAnalysis,
+)
 from wise_n.wordnet_semantics_v15 import (
     LexicalEntry,
     LexicalSense,
@@ -69,17 +72,18 @@ def test_argument_reasoning_frames_generalize_across_different_nouns():
     assert "reason_frame_obj_verb_noun" in second_features
     assert "reason_predicate_repair_nsubj" in first_features
     assert "reason_predicate_inspect_nsubj" in second_features
-    assert EnglishLinguisticTransfer  # analyzer remains a symbolic transfer system
+    assert LinguisticTransferAnalysis.feature_family("reason_frame_nsubj_verb_noun") == "argument_reasoning"
 
 
 def test_argument_reasoning_features_are_separately_ablated():
     analyzer = EnglishLinguisticTransfer().fit(_training_sentences())
     result = analyzer.analyze("Mechanics repair engines.")
     assert any(
-        EnglishLinguisticTransfer and feature.startswith("reason_")
+        feature.startswith("reason_")
         for feature in result.features
     )
     assert any(feature.startswith("arg_") for feature in result.features)
+    assert LinguisticTransferAnalysis.feature_family("arg_nsubj_repair_engine") == "argument_structure"
 
 
 def test_unseen_domain_words_keep_conservative_unknown_pos_and_surface_lemma():

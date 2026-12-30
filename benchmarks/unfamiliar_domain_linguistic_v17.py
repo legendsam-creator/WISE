@@ -635,8 +635,25 @@ def run(
         linguistic_results["heldout_domain"]["false_accept_rate"]
         - baseline_results["heldout_domain"]["false_accept_rate"]
     )
+    argument_reasoning_results = variant_test_results["argument_reasoning"]
+    argument_reasoning_seen_delta = (
+        argument_reasoning_results["seen_domain"]["raw_candidate_accuracy"]
+        - baseline_results["seen_domain"]["raw_candidate_accuracy"]
+    )
+    argument_reasoning_heldout_far_delta = (
+        argument_reasoning_results["heldout_domain"]["false_accept_rate"]
+        - baseline_results["heldout_domain"]["false_accept_rate"]
+    )
+    argument_reasoning_uplift = (
+        argument_reasoning_heldout_far_delta <= -0.01
+        or argument_reasoning_seen_delta >= 0.01
+    )
     gates = {
         "heldout_pos_coverage": heldout_analysis["pos_coverage"] >= 0.70,
+        "argument_reasoning_feature_coverage": (
+            heldout_analysis["argument_reasoning_sentence_coverage"] >= 0.50
+        ),
+        "argument_reasoning_measurable_uplift": argument_reasoning_uplift,
         "proxy_domain_validation_false_accept_target": all(
             item["false_accept_rate"] <= target_far
             for item in linguistic_results["proxy_domain_validation_by_domain"].values()
@@ -742,6 +759,14 @@ def run(
                 "seen_accuracy": seen_delta,
                 "heldout_false_accept_rate": heldout_far_delta,
                 "heldout_false_accept_reduction": -heldout_far_delta,
+                "argument_reasoning_seen_accuracy": argument_reasoning_seen_delta,
+                "argument_reasoning_heldout_false_accept_rate": (
+                    argument_reasoning_heldout_far_delta
+                ),
+                "argument_reasoning_heldout_false_accept_reduction": (
+                    -argument_reasoning_heldout_far_delta
+                ),
+                "argument_reasoning_uplift_gate": argument_reasoning_uplift,
             },
         },
         "acceptance_criteria": {
@@ -751,6 +776,11 @@ def run(
             "maximum_OOS_false_accept_rate": target_far,
             "minimum_UPOS_accuracy_on_covered_tokens": 0.85,
             "minimum_argument_relation_F1": 0.70,
+            "minimum_argument_reasoning_sentence_coverage": 0.50,
+            "minimum_argument_reasoning_uplift": (
+                "at least 1 percentage point lower held-out false-accept rate "
+                "or 1 percentage point higher seen-domain accuracy than baseline"
+            ),
             "minimum_sentence_alignment_coverage": 0.70,
             "required_uplift": (
                 "at least 1 percentage point lower held-out false-accept rate "
