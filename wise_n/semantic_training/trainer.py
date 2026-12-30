@@ -388,10 +388,8 @@ def _fit_sparse_wsd(
     model = SparseSenseDisambiguator(alpha=alpha)
     payloads = [payload_by_id[item.example_id] for item in selected]
     fit_stats = model.fit(payloads, graph)
-    if fit_stats.get("training_annotations_used", 0) != len(payloads):
-        raise ValueError(
-            "selected training examples include targets outside the OEWN candidate inventory"
-        )
+    # Candidate misses are retained as queried annotations and counted below;
+    # the learner itself correctly declines to fit labels it cannot represent.
     return model, fit_stats
 
 
@@ -443,22 +441,35 @@ def compare_adaptive_to_random_on_semcor(
     predeclared primary and full-data checkpoints; it is never used to select
     examples, tune thresholds or choose the budget.
     """
-    train_rows = _sense_payloads(tuple(train_examples), required_split="train")
+    all_train_rows = _sense_payloads(tuple(train_examples), required_split="train")
     dev_items = tuple(development_examples)
     test_items = tuple(test_examples)
     dev_rows = _sense_payloads(dev_items, required_split="dev")
     test_rows = _sense_payloads(test_items, required_split="test")
-    if not train_rows or not dev_rows or not test_rows:
+    if not all_train_rows or not dev_rows or not test_rows:
         raise ValueError("train, development and test splits must all be non-empty")
 
+    # This filter uses only the known lemma/POS candidate inventory, not the
+    # gold synset. A gold target absent from a non-empty candidate set remains
+    # selectable and is counted as a learner candidate miss after annotation.
+    train_rows = tuple(
+        row for row in all_train_rows if row[0].candidate_count > 0
+    )
+    if not train_rows:
+        raise ValueError("SemCor training split has no lemma/POS WordNet candidates")
+    all_train_items = tuple(item for item, _ in all_train_rows)
     train_items = tuple(item for item, _ in train_rows)
+    train_target_covered = sum(
+        int(payload.gold_synset_id in item.candidates)
+        for item, payload in train_rows
+    )
     if len({item.example_id for item in train_items}) != len(train_items):
         raise ValueError("training example IDs must be unique")
     payload_by_id = {item.example_id: payload for item, payload in train_rows}
     document_sets = {
         name: {f"{payload.genre}/{payload.document_id}" for _, payload in rows}
         for name, rows in (
-            ("train", train_rows),
+            ("train", all_train_rows),
             ("dev", dev_rows),
             ("test", test_rows),
         )
@@ -580,6 +591,10 @@ def compare_adaptive_to_random_on_semcor(
                 "selected_examples": len(adaptive_selected),
                 "selected_lemmas": len({item.lemma_key for item in adaptive_selected}),
                 "training_annotations_used": adaptive_fit.get("training_annotations_used", 0),
+                "training_candidate_misses": adaptive_fit.get(
+                    "training_labels_not_in_wordnet_candidates", 0
+                ),
+                "development_candidate_coverage": adaptive_dev["candidate_coverage"],
                 "development": adaptive_dev["methods"],
             }
             random_row = {
@@ -588,6 +603,10 @@ def compare_adaptive_to_random_on_semcor(
                 "selected_examples": len(random_selected),
                 "selected_lemmas": len({item.lemma_key for item in random_selected}),
                 "training_annotations_used": random_fit.get("training_annotations_used", 0),
+                "training_candidate_misses": random_fit.get(
+                    "training_labels_not_in_wordnet_candidates", 0
+                ),
+                "development_candidate_coverage": random_dev["candidate_coverage"],
                 "development": random_dev["methods"],
             }
             if budget in test_budget_values:
@@ -599,6 +618,8 @@ def compare_adaptive_to_random_on_semcor(
                     random_model, test_items, graph, expected_split="test",
                     methods=test_methods,
                 )
+                adaptive_row["frozen_test_candidate_coverage"] = adaptive_test["candidate_coverage"]
+                random_row["frozen_test_candidate_coverage"] = random_test["candidate_coverage"]
                 adaptive_row["frozen_test"] = adaptive_test["methods"]
                 random_row["frozen_test"] = random_test["methods"]
                 for method in test_methods:
@@ -659,9 +680,24 @@ def compare_adaptive_to_random_on_semcor(
             "selection_uses_development_or_test_documents": False,
         },
         "dataset": {
-            "training_examples": len(train_items),
+            "training_annotations_total": len(all_train_rows),
+            "training_examples_queryable_from_lemma_pos_inventory": len(train_items),
+            "training_examples_without_any_wordnet_candidate": (
+                len(all_train_rows) - len(train_items)
+            ),
+            "training_gold_in_candidate_coverage_for_queryable_examples": (
+                train_target_covered / len(train_items)
+            ),
             "development_examples": len(dev_rows),
+            "development_gold_in_candidate_coverage": (
+                sum(int(item.target in item.candidates) for item, _ in dev_rows)
+                / len(dev_rows)
+            ),
             "test_examples": len(test_rows),
+            "test_gold_in_candidate_coverage": (
+                sum(int(item.target in item.candidates) for item, _ in test_rows)
+                / len(test_rows)
+            ),
             "training_documents": len(document_sets["train"]),
             "development_documents": len(document_sets["dev"]),
             "test_documents": len(document_sets["test"]),
