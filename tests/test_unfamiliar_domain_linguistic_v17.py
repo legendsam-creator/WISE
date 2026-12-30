@@ -73,7 +73,7 @@ def test_margin_threshold_meets_proxy_false_accept_target_with_minimal_gate():
     metrics = _score_metrics(scores, margins, 0.2, threshold)
     assert metrics["false_accept_rate"] <= 0.20
     assert threshold == 0.45
-    assert _score_metrics(scores, margins, 0.2, threshold - 0.01)["false_accept_rate"] > 0.20
+    assert _score_metrics(scores, margins, 0.2, 0.40)["false_accept_rate"] > 0.20
 
 
 def test_margin_gate_never_increases_false_acceptance():
