@@ -18,6 +18,7 @@ from .objectives import (
 )
 from .trainer import (
     compare_adaptive_to_random_on_semcor,
+    compare_semcor_sampling_ablations,
     compare_sample_efficiency,
     evaluate_word_sense_model,
     fit_linguistic_transfer,
@@ -46,4 +47,5 @@ __all__ = [
     "run_sample_efficiency_curve",
     "compare_sample_efficiency",
     "compare_adaptive_to_random_on_semcor",
+    "compare_semcor_sampling_ablations",
 ]
