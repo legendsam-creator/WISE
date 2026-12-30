@@ -4,6 +4,7 @@ from wise_n.word_sense_v16 import (
     SelectiveCorrectnessCalibrator,
     SparseSenseDisambiguator,
     WordSenseExample,
+    _context_for_token,
     _development_calibration_folds,
     choose_precision_threshold,
     document_split,
@@ -85,6 +86,20 @@ def test_semcor_teanga_annotations_are_read_as_sparse_zero_based_indices():
     assert "river" in bank.context_terms
     assert "w:river" in bank.context_features
     assert stats["annotations"] == 4
+
+
+def test_context_extractor_builds_local_word_pairs_and_cross_window_pos_features():
+    lemmas = ["cash", "reserve", "bank", "loan", "approve"]
+    tags = ["NN", "NN", "NN", "NN", "VB"]
+    terms, features = _context_for_token(lemmas, tags, target_index=2, window=2)
+
+    assert terms == ("cash", "reserve", "loan", "approve")
+    assert "LPAIR:reserve|cash" in features
+    assert "RPAIR:loan|approve" in features
+    assert "XLR:reserve|loan" in features
+    assert "LPOSPAIR:n|n" in features
+    assert "RPOSPAIR:n|v" in features
+    assert "XPOS:n|n" in features
 
 
 def test_semcor_wsd_parser_accepts_selective_fields_without_token_offsets():
