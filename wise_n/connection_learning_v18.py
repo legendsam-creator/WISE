@@ -369,42 +369,41 @@ class ConnectionPatternLearner:
             raise ValueError("all examples in a proposal must use the requested relation")
         positives = [index for index, item in enumerate(training) if item.positive]
         negatives = [item for item in training if not item.positive]
+        positive_coverage: dict[tuple[str, str, str], set[int]] = {}
+        for index in positives:
+            example = training[index]
+            context_options = ("", *sorted(example.context_categories))
+            for subject_category in example.subject.categories:
+                for object_category in example.object.categories:
+                    for context_category in context_options:
+                        key = (subject_category, object_category, context_category)
+                        positive_coverage.setdefault(key, set()).add(index)
+
+        blocked_patterns: set[tuple[str, str, str]] = set()
+        for example in negatives:
+            context_options = ("", *example.context_categories)
+            for subject_category in example.subject.categories:
+                for object_category in example.object.categories:
+                    for context_category in context_options:
+                        key = (subject_category, object_category, context_category)
+                        if key in positive_coverage:
+                            blocked_patterns.add(key)
+
         candidates: dict[RolePattern, set[int]] = {}
-        subject_categories = sorted({
-            category for index in positives for category in training[index].subject.categories
-        })
-        object_categories = sorted({
-            category for index in positives for category in training[index].object.categories
-        })
-        context_options = [""] + sorted({
-            category for index in positives for category in training[index].context_categories
-        })
-        for subject_category in subject_categories:
-            for object_category in object_categories:
-                for context_category in context_options:
-                    covered = {
-                        index for index in positives
-                        if subject_category in training[index].subject.categories
-                        and object_category in training[index].object.categories
-                        and (not context_category or context_category in training[index].context_categories)
-                    }
-                    documents = {training[index].document_id for index in covered}
-                    counterexamples = [
-                        item for item in negatives
-                        if subject_category in item.subject.categories
-                        and object_category in item.object.categories
-                        and (not context_category or context_category in item.context_categories)
-                    ]
-                    if len(documents) < self.min_pattern_support_documents or counterexamples:
-                        continue
-                    support_ids = tuple(sorted({
-                        training[index].evidence_id for index in covered
-                    }))
-                    pattern = RolePattern(
-                        subject_category, object_category, len(documents), len(covered),
-                        support_ids, context_category,
-                    )
-                    candidates[pattern] = covered
+        for (subject_category, object_category, context_category), covered in positive_coverage.items():
+            if (subject_category, object_category, context_category) in blocked_patterns:
+                continue
+            documents = {training[index].document_id for index in covered}
+            if len(documents) < self.min_pattern_support_documents:
+                continue
+            support_ids = tuple(sorted({
+                training[index].evidence_id for index in covered
+            }))
+            pattern = RolePattern(
+                subject_category, object_category, len(documents), len(covered),
+                support_ids, context_category,
+            )
+            candidates[pattern] = covered
 
         patterns = _greedy_cover(candidates, set(positives), self.max_patterns)
         train_metrics = _metrics([
@@ -730,54 +729,47 @@ class RelationCompositionLearner:
             raise ValueError("all composition examples must use the requested output relation")
         positive_indexes = {i for i, item in enumerate(training) if item.positive}
         negatives = [item for item in training if not item.positive]
-        candidates: dict[CompositionPattern, set[int]] = {}
-        for index in sorted(positive_indexes):
+        positive_coverage: dict[tuple[str, str, str, str, str], set[int]] = {}
+        for index in positive_indexes:
             path = training[index].path
-            combinations = (
-                (first, middle, target)
-                for first in path.source.categories
-                for middle in path.middle.categories
-                for target in path.target.categories
+            for source_category in path.source.categories:
+                for middle_category in path.middle.categories:
+                    for target_category in path.target.categories:
+                        key = (
+                            path.first_relation, path.second_relation,
+                            source_category, middle_category, target_category,
+                        )
+                        positive_coverage.setdefault(key, set()).add(index)
+
+        blocked_patterns: set[tuple[str, str, str, str, str]] = set()
+        for example in negatives:
+            path = example.path
+            for source_category in path.source.categories:
+                for middle_category in path.middle.categories:
+                    for target_category in path.target.categories:
+                        key = (
+                            path.first_relation, path.second_relation,
+                            source_category, middle_category, target_category,
+                        )
+                        if key in positive_coverage:
+                            blocked_patterns.add(key)
+
+        candidates: dict[CompositionPattern, set[int]] = {}
+        for pattern_key, covered in positive_coverage.items():
+            if pattern_key in blocked_patterns:
+                continue
+            documents = {training[item].document_id for item in covered}
+            if len(documents) < self.min_pattern_support_documents:
+                continue
+            evidence_ids = tuple(sorted({
+                evidence_id
+                for item in covered
+                for evidence_id in training[item].path.evidence_ids
+            }))
+            pattern = CompositionPattern(
+                *pattern_key, len(documents), len(covered), evidence_ids
             )
-            for source_category, middle_category, target_category in combinations:
-                pattern_key = (
-                    path.first_relation, path.second_relation,
-                    source_category, middle_category, target_category,
-                )
-                covered = {
-                    other_index for other_index in positive_indexes
-                    if (
-                        training[other_index].path.first_relation,
-                        training[other_index].path.second_relation,
-                    ) == pattern_key[:2]
-                    and source_category in training[other_index].path.source.categories
-                    and middle_category in training[other_index].path.middle.categories
-                    and target_category in training[other_index].path.target.categories
-                }
-                documents = {training[item].document_id for item in covered}
-                counterexamples = [
-                    item for item in negatives
-                    if (
-                        item.path.first_relation == pattern_key[0]
-                        and item.path.second_relation == pattern_key[1]
-                        and source_category in item.path.source.categories
-                        and middle_category in item.path.middle.categories
-                        and target_category in item.path.target.categories
-                    )
-                ]
-                if len(documents) < self.min_pattern_support_documents or counterexamples:
-                    continue
-                evidence_ids = tuple(sorted({
-                    training[item].path.evidence_ids[0]
-                    for item in covered
-                } | {
-                    training[item].path.evidence_ids[1]
-                    for item in covered
-                }))
-                pattern = CompositionPattern(
-                    *pattern_key, len(documents), len(covered), evidence_ids
-                )
-                candidates[pattern] = covered
+            candidates[pattern] = covered
 
         patterns = _greedy_cover(candidates, positive_indexes, self.max_patterns)
         metrics = _metrics([
