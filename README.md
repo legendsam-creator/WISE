@@ -261,3 +261,20 @@ The complete integration gate passed:
 This is compositional generalisation within a fixed vocabulary, controlled grammar and synthetic relational World. It is not unrestricted language understanding, open-domain planning or frontier-level intelligence. A physical 2 GB device test and independent human-authored evaluations remain outstanding.
 
 See docs/WISE-N-v1.3-end-to-end.md and docs/WISE-N-v1.3-results.md.
+
+
+---
+
+# WISE-N v1.4 — unfamiliar concept learning and validated operator discovery
+
+v1.4 adds three research components:
+
+- Boolean semantic frames with explicit AND / OR / NOT groups, bounded planning, stale-plan rejection and independent reference evaluation.
+- Example-driven relational concept induction using unfamiliar graph vocabularies, with separate training, validation and held-out splits.
+- Candidate reasoning-operator discovery from demonstrations and counterexamples. Candidate operators are non-executable until a separate validation certificate passes.
+
+The release gate adds a 400-case, two-domain synthetic compositional benchmark and an independent CLINC150 evaluation. The CLINC150 evaluation withholds the complete `auto_and_commute` and `travel` domains from training and measures both held-out-domain rejection and out-of-scope rejection.
+
+**Important:** CLINC150 measures intent-level classification, not full semantic parsing or task execution. The concept and operator tests are graph-based program-induction experiments using labeled examples, not unsupervised concept discovery. Final performance claims remain pending the full v1.4 Actions report.
+
+See [v1.4 design and evaluation](docs/WISE-N-v1.4-generalisation.md). The v1.4 research branch is [research/v1.4-generalisation-and-logic](https://github.com/legendsam-creator/WISE/tree/research/v1.4-generalisation-and-logic).
