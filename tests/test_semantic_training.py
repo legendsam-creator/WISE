@@ -628,7 +628,11 @@ def test_greedy_batch_selection_diminishes_duplicate_pair_and_context_evidence()
         _manual_item(
             f"bank-{index}",
             lemma="bank",
-            payload=rows[index],
+            payload=replace(
+                rows[index],
+                context_terms=rows[0].context_terms,
+                context_features=rows[0].context_features,
+            ),
         )
         for index in range(3)
     )
