@@ -95,6 +95,8 @@ class LinguisticTransferAnalysis:
 
     @staticmethod
     def feature_family(feature: str) -> str:
+        if feature.startswith("reason_"):
+            return "argument_reasoning"
         if feature.startswith(("lemma_", "morph_", "upos_", "upos_pair_")):
             return "morphology_pos"
         if feature.startswith(("gram_", "arg_")):
@@ -153,6 +155,7 @@ class EnglishLinguisticTransfer:
         self._hypernym_cache: dict[str, tuple[str, ...]] = {}
         self._synonym_cache: dict[str, tuple[str, ...]] = {}
         self._role_index_cache: dict[str, dict[str, frozenset[str]]] | None = None
+        self._participant_lineage_cache: dict[str, dict[str, int]] = {}
 
     def fit(self, sentences: Sequence[ConlluSentence]) -> "EnglishLinguisticTransfer":
         if not sentences:
@@ -254,9 +257,10 @@ class EnglishLinguisticTransfer:
                 confidence, source = self._edge_confidence(
                     verb.upos, subject.upos, "nsubj", "left", 0.38
                 )
-                arguments[(verb.index, subject.index, "nsubj")] = ArgumentHypothesis(
-                    verb.index, subject.index, "nsubj", confidence, source
-                )
+                if confidence >= 0.42:
+                    arguments[(verb.index, subject.index, "nsubj")] = ArgumentHypothesis(
+                        verb.index, subject.index, "nsubj", confidence, source
+                    )
 
             # A post-verbal nominal before an adposition is an object hypothesis.
             obj = None
@@ -270,9 +274,10 @@ class EnglishLinguisticTransfer:
                 confidence, source = self._edge_confidence(
                     verb.upos, obj.upos, "obj", "right", 0.35
                 )
-                arguments[(verb.index, obj.index, "obj")] = ArgumentHypothesis(
-                    verb.index, obj.index, "obj", confidence, source
-                )
+                if confidence >= 0.42:
+                    arguments[(verb.index, obj.index, "obj")] = ArgumentHypothesis(
+                        verb.index, obj.index, "obj", confidence, source
+                    )
 
             # Preserve prepositional complements as oblique hypotheses without
             # claiming that every phrase is selected by the verb.
@@ -293,9 +298,10 @@ class EnglishLinguisticTransfer:
                 confidence, source = self._edge_confidence(
                     verb.upos, target.upos, "obl", "right", 0.28
                 )
-                arguments[(verb.index, target.index, "obl")] = ArgumentHypothesis(
-                    verb.index, target.index, "obl", confidence, source, prep.lemma
-                )
+                if confidence >= 0.42:
+                    arguments[(verb.index, target.index, "obl")] = ArgumentHypothesis(
+                        verb.index, target.index, "obl", confidence, source, prep.lemma
+                    )
         return tuple(sorted(
             arguments.values(),
             key=lambda item: (item.head_index, item.child_index, item.relation),
@@ -402,6 +408,60 @@ class EnglishLinguisticTransfer:
         return features, grounded
 
 
+
+    def _argument_reasoning_features(
+        self,
+        tokens: Sequence[TransferToken],
+        arguments: Sequence[ArgumentHypothesis],
+    ) -> set[str]:
+        """Emit reusable predicate-argument frames with explicit evidence quality."""
+        features: set[str] = set()
+        for argument in arguments:
+            head = tokens[argument.head_index]
+            child = tokens[argument.child_index]
+            distance = abs(child.index - head.index)
+            distance_band = (
+                "adjacent" if distance <= 2
+                else "near" if distance <= 5
+                else "far"
+            )
+            confidence_band = (
+                "high" if argument.confidence >= 0.70
+                else "medium" if argument.confidence >= 0.50
+                else "low"
+            )
+            features.add(
+                f"reason_frame_{argument.relation}_{head.upos.lower()}_{child.upos.lower()}"
+            )
+            features.add(f"reason_predicate_{head.lemma}_{argument.relation}")
+            features.add(
+                f"reason_evidence_{argument.source}_{argument.relation}"
+            )
+            features.add(
+                f"reason_confidence_{argument.relation}_{confidence_band}"
+            )
+            features.add(
+                f"reason_distance_{argument.relation}_{distance_band}"
+            )
+            if argument.marker:
+                features.add(
+                    f"reason_marker_{argument.marker}_{argument.relation}_{child.upos.lower()}"
+                )
+        return features
+
+    def _participant_synset_lineage(self, synset_id: str) -> dict[str, int]:
+        """Return the direct noun synset and its one-hop hypernyms with depth."""
+        cached = self._participant_lineage_cache.get(synset_id)
+        if cached is not None:
+            return cached
+        lineage = {synset_id: 0}
+        if self.graph is not None:
+            for edge in self.graph.relations_for_synset(synset_id, "hypernym"):
+                if edge.target_id in self.graph.synsets:
+                    lineage.setdefault(edge.target_id, 1)
+        if len(self._participant_lineage_cache) < 65536:
+            self._participant_lineage_cache[synset_id] = lineage
+        return lineage
 
     def _role_relation_index(self) -> dict[str, dict[str, frozenset[str]]]:
         """Index explicit OEWN verb-participant links without conflating syntax and roles."""
@@ -511,9 +571,20 @@ class EnglishLinguisticTransfer:
             noun_senses = self.graph.senses_for(participant.lemma, "n")
             if not verb_senses or not noun_senses:
                 continue
-            noun_candidates = {sense.synset_id for sense in noun_senses}
+            noun_candidates: dict[str, int] = {}
+            for noun_sense in noun_senses:
+                for synset_id, depth in self._participant_synset_lineage(
+                    noun_sense.synset_id
+                ).items():
+                    current_depth = noun_candidates.get(synset_id)
+                    if current_depth is None or depth < current_depth:
+                        noun_candidates[synset_id] = depth
             selected_verb = self._context_selected_synset(verb, tokens)
             selected_noun = self._context_selected_synset(participant, tokens)
+            selected_noun_lineage = (
+                self._participant_synset_lineage(selected_noun)
+                if selected_noun is not None else {}
+            )
 
             allowed_roles: set[str]
             if argument.relation == "nsubj":
@@ -541,17 +612,25 @@ class EnglishLinguisticTransfer:
             for verb_sense in verb_senses:
                 candidate_roles = role_index.get(verb_sense.synset_id, {})
                 for role in sorted(allowed_roles):
-                    linked = noun_candidates & candidate_roles.get(role, frozenset())
+                    linked = set(noun_candidates) & candidate_roles.get(role, frozenset())
                     if not linked:
                         continue
+                    best_depth = min(noun_candidates[synset_id] for synset_id in linked)
                     features.add(f"role_candidate_{role}")
                     features.add(f"role_pair_{role}_{verb.lemma}_{participant.lemma}")
+                    features.add(
+                        f"reason_role_{role}_{argument.relation}_{participant.upos.lower()}"
+                    )
+                    features.add(f"reason_role_predicate_{verb.lemma}_{role}")
+                    features.add(f"reason_role_depth_{role}_{best_depth}")
                     if (
                         selected_verb == verb_sense.synset_id
-                        and selected_noun is not None
-                        and selected_noun in linked
+                        and bool(set(selected_noun_lineage) & linked)
                     ):
                         features.add(f"role_context_grounded_{role}")
+                        features.add(
+                            f"reason_role_context_grounded_{role}_{argument.relation}"
+                        )
         return features
 
 
@@ -604,6 +683,7 @@ class EnglishLinguisticTransfer:
             child = tokens[argument.child_index]
             features.add(f"gram_{argument.relation}")
             features.add(f"arg_{argument.relation}_{head.lemma}_{child.lemma}")
+        features.update(self._argument_reasoning_features(tokens, arguments))
         semantic_features, grounded = self._semantic_features(tokens)
         features.update(semantic_features)
         features.update(self._argument_role_features(tokens, arguments))

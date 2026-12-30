@@ -14,6 +14,10 @@ English utterances. The experiment combines:
    and one-hop hypernym members. Unresolved ambiguity is preserved.
 5. Unfamiliar-domain evaluation: CLINC150 auto_and_commute and travel are kept
    entirely out of intent-model training.
+6. Predicate–argument reasoning: reusable relation/POS frames, predicate-role
+   abstractions, preposition cues, confidence and evidence provenance, plus
+   one-hop WordNet participant-hypernym evidence. This remains bounded reasoning
+   over argument hypotheses, not a full dependency parser or semantic parser.
 
 No neural parameters, pretrained language model, embeddings or external inference
 service is used.
@@ -41,8 +45,13 @@ encodes every linguistic feature as a deterministic SHA-256 marker, retained by
 the sparse learner as one atomic feature. It does not derive character n-grams or
 natural-word bigrams from those markers.
 
-The benchmark compares morphology/POS, argument structure, semantic roles,
-lexical semantics and all families together. A family is selected only on
+The benchmark compares morphology/POS, argument structure, the separate
+predicate–argument reasoning family, semantic roles, lexical semantics and all
+families together. Argument reasoning features include reusable relation/POS
+frames, predicate-plus-relation abstractions, prepositional marking, confidence
+bands and evidence provenance. OEWN participant matching includes only direct
+and one-hop hypernym candidates; contextual grounding remains a separate signal.
+ A family is selected only on
 seen-domain validation accuracy, after its unknown threshold is calibrated on
 the dedicated OOS validation split. Held-out-domain validation and test examples
 never choose features or thresholds. Results for all test ablations are
@@ -77,8 +86,9 @@ The linguistic route is eligible for adoption only when every gate passes:
 |---|---:|
 | POS coverage on held-out-domain test tokens | at least 70% |
 | POS accuracy on covered tokens in held-out UD test | at least 85% |
-| Argument relation micro-F1 on held-out UD test | at least 50% |
+| Argument relation micro-F1 on held-out UD test | at least 70% |
 | UD token-alignment coverage | at least 70% |
+| Argument-reasoning feature sentence coverage on held-out domains | at least 50% |
 | Seen-domain raw-accuracy regression | no worse than 1 percentage point |
 | Held-out-domain false-accept rate | at most 5% |
 | OOS test false-accept rate | at most 5% |
@@ -90,6 +100,14 @@ Only sentences whose reconstructed token sequence aligns exactly are scored;
 alignment coverage is reported. POS accuracy is reported both on covered tokens
 and across all aligned tokens. Argument precision, recall and micro-F1 are
 reported overall and by relation.
+
+The unfamiliar-domain report also publishes argument-reasoning feature counts,
+sentence coverage and semantic-role abstraction counts. The argument-reasoning
+ablation must independently reduce held-out false acceptance by at least one
+percentage point or improve seen-domain raw accuracy by at least one percentage
+point over the baseline; it cannot be adopted solely because its representation
+is richer. The argument relation F1 target is 70%, not merely the earlier
+exploratory 50% floor.
 
 The morphology report separately publishes coverage and selective accuracy for
 EWT test forms whose lemmas were absent from EWT training. These diagnostics

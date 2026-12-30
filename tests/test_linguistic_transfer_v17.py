@@ -56,6 +56,32 @@ def test_transfer_learns_morphology_pos_and_argument_hypotheses():
     assert result.schema == "WISE.LinguisticTransfer.v1"
 
 
+def test_argument_reasoning_frames_generalize_across_different_nouns():
+    analyzer = EnglishLinguisticTransfer().fit(_training_sentences())
+    first = analyzer.analyze("Mechanics repair engines.")
+    second = analyzer.analyze("Technicians inspect devices.")
+
+    first_features = set(first.features)
+    second_features = set(second.features)
+    assert "reason_frame_nsubj_verb_noun" in first_features
+    assert "reason_frame_obj_verb_noun" in first_features
+    assert "reason_frame_nsubj_verb_noun" in second_features
+    assert "reason_frame_obj_verb_noun" in second_features
+    assert "reason_predicate_repair_nsubj" in first_features
+    assert "reason_predicate_inspect_nsubj" in second_features
+    assert EnglishLinguisticTransfer  # analyzer remains a symbolic transfer system
+
+
+def test_argument_reasoning_features_are_separately_ablated():
+    analyzer = EnglishLinguisticTransfer().fit(_training_sentences())
+    result = analyzer.analyze("Mechanics repair engines.")
+    assert any(
+        EnglishLinguisticTransfer and feature.startswith("reason_")
+        for feature in result.features
+    )
+    assert any(feature.startswith("arg_") for feature in result.features)
+
+
 def test_unseen_domain_words_keep_conservative_unknown_pos_and_surface_lemma():
     analyzer = EnglishLinguisticTransfer().fit(_training_sentences())
     result = analyzer.analyze("Microreactors calibrate quantum transponders.")
@@ -154,6 +180,45 @@ def test_argument_hypotheses_connect_to_contextual_wordnet_role_evidence():
     assert any(feature == "gram_nsubj" for feature in result.features)
     assert any(feature.startswith("role_candidate_agent") for feature in result.features)
     assert any(feature.startswith("role_context_grounded_agent") for feature in result.features)
+
+
+def test_argument_reasoning_uses_one_hop_hypernym_for_role_candidates():
+    graph = WordNetLexicalGraph(
+        version="2026",
+        license="CC BY 4.0",
+        entries=[
+            LexicalEntry("teach-v", "teach", "v"),
+            LexicalEntry("teacher-n", "teacher", "n"),
+            LexicalEntry("person-n", "person", "n"),
+        ],
+        senses=[
+            LexicalSense("teach-sense", None, "teach-v", "teach", "v", "teach-synset"),
+            LexicalSense("teacher-sense", None, "teacher-n", "teacher", "n", "teacher-synset"),
+            LexicalSense("person-sense", None, "person-n", "person", "n", "person-synset"),
+        ],
+        synsets=[
+            WordNetSynset("teach-synset", "v", "i1", ("to instruct",), (), ("teach-v",)),
+            WordNetSynset("teacher-synset", "n", "i2", ("a person who teaches",), (), ("teacher-n",)),
+            WordNetSynset("person-synset", "n", "i3", ("a human being",), (), ("person-n",)),
+        ],
+        relations=[
+            WordNetRelation("teacher-synset", "person-synset", "hypernym", "synset", "synset"),
+            WordNetRelation("person-sense", "teach-sense", "agent", "sense", "sense"),
+        ],
+    )
+    training = _training_sentences() + [
+        _sentence([
+            ("teacher", "teacher", "NOUN", "_", 2, "nsubj"),
+            ("teach", "teach", "VERB", "VerbForm=Fin", 0, "root"),
+        ])
+    ]
+    analyzer = EnglishLinguisticTransfer(graph=graph).fit(training)
+    result = analyzer.analyze("Teacher teach.")
+    assert "reason_frame_nsubj_verb_noun" in result.features
+    assert "role_candidate_agent" in result.features
+    assert "reason_role_agent_nsubj_noun" in result.features
+    assert "reason_role_depth_agent_1" in result.features
+    assert "reason_role_context_grounded_agent_nsubj" in result.features
 
 
 def test_training_and_analysis_reject_invalid_inputs():

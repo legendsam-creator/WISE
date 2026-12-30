@@ -18,11 +18,12 @@ HELD_OUT_DOMAINS = ("auto_and_commute", "travel")
 FEATURE_VARIANTS = {
     "morphology_pos": frozenset({"morphology_pos"}),
     "argument_structure": frozenset({"argument_structure"}),
+    "argument_reasoning": frozenset({"argument_reasoning"}),
     "semantic_roles": frozenset({"semantic_roles"}),
     "lexical_semantics": frozenset({"lexical_semantics"}),
     "all_linguistic": frozenset({
-        "morphology_pos", "argument_structure", "semantic_roles",
-        "lexical_semantics",
+        "morphology_pos", "argument_structure", "argument_reasoning",
+        "semantic_roles", "lexical_semantics",
     }),
 }
 
@@ -198,10 +199,19 @@ def _proxy_domain_predictions(
 
 def _analysis_summary(analyzer: EnglishLinguisticTransfer, rows: list[tuple[str, str]]) -> dict:
     tokens = pos = morphology = semantic = arguments = 0
+    reasoning_feature_count = reasoning_sentences = role_candidate_count = 0
     upos_counts: Counter[str] = Counter()
     relation_counts: Counter[str] = Counter()
     for text, _ in rows:
         result = analyzer.analyze(text)
+        reasoning_features = [
+            feature for feature in result.features if feature.startswith("reason_")
+        ]
+        reasoning_feature_count += len(reasoning_features)
+        reasoning_sentences += bool(reasoning_features)
+        role_candidate_count += sum(
+            feature.startswith("reason_role_") for feature in reasoning_features
+        )
         words = [token for token in result.tokens if token.upos != "PUNCT"]
         tokens += len(words)
         pos += sum(token.upos != "X" for token in words)
@@ -219,6 +229,11 @@ def _analysis_summary(analyzer: EnglishLinguisticTransfer, rows: list[tuple[str,
         "morphology_coverage": morphology / tokens if tokens else 0.0,
         "wordnet_semantic_grounding_coverage": semantic / tokens if tokens else 0.0,
         "argument_hypotheses": arguments,
+        "argument_reasoning_feature_count": reasoning_feature_count,
+        "argument_reasoning_sentence_coverage": (
+            reasoning_sentences / len(rows) if rows else 0.0
+        ),
+        "semantic_role_reasoning_feature_count": role_candidate_count,
         "upos_counts": dict(upos_counts),
         "argument_relation_counts": dict(relation_counts),
     }
@@ -639,7 +654,7 @@ def run(
             and linguistic_quality["pos_coverage"] >= 0.70
         ),
         "argument_relation_F1": (
-            linguistic_quality["argument_relation_metrics"]["f1"] >= 0.50
+            linguistic_quality["argument_relation_metrics"]["f1"] >= 0.70
             and linguistic_quality["sentence_alignment_coverage"] >= 0.70
         ),
     }
@@ -662,7 +677,7 @@ def run(
         }
 
     return {
-        "schema": "WISE.UnfamiliarDomainLinguisticTransfer.v4",
+        "schema": "WISE.UnfamiliarDomainLinguisticTransfer.v5",
         "sources": {
             "clinc150": {
                 "commit": CLINC_COMMIT, "license": "CC BY 3.0",
@@ -735,7 +750,7 @@ def run(
             "maximum_heldout_false_accept_rate": target_far,
             "maximum_OOS_false_accept_rate": target_far,
             "minimum_UPOS_accuracy_on_covered_tokens": 0.85,
-            "minimum_argument_relation_F1": 0.50,
+            "minimum_argument_relation_F1": 0.70,
             "minimum_sentence_alignment_coverage": 0.70,
             "required_uplift": (
                 "at least 1 percentage point lower held-out false-accept rate "
