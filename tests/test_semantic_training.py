@@ -26,6 +26,7 @@ from wise_n.semantic_training import (
     compare_sample_efficiency,
     sense_model_signals,
 )
+from wise_n.semantic_training.trainer import _select_active_batch
 from wise_n.word_sense_v16 import (
     SensePrediction,
     SparseSenseDisambiguator,
@@ -179,6 +180,36 @@ def test_curriculum_diversifies_predicted_senses_without_reading_gold_targets():
     ]
     assert len({signals[item.example_id].predicted_sense for item in selected}) == 2
     assert len({item.lemma_key for item in selected}) == 1
+
+
+def test_active_ranked_batch_is_fast_label_free_and_deterministic():
+    graph = _graph()
+    training = build_word_sense_training_examples(
+        _semcor_items("train", 12), graph
+    )
+    signals = {
+        item.example_id: TrainingSignal(
+            uncertainty=0.7 if index % 3 == 0 else 0.3,
+            disagreement=0.8 if index % 2 == 0 else 0.0,
+            novelty=0.5 if index % 4 == 0 else 0.0,
+            predicted_sense="finance" if index % 2 == 0 else "river",
+        )
+        for index, item in enumerate(training)
+    }
+    first = _select_active_batch(training, signals, budget=5)
+    second = _select_active_batch(training, signals, budget=5)
+    relabelled = tuple(
+        replace(
+            item,
+            target="river" if item.target == "finance" else "finance",
+        )
+        for item in training
+    )
+    after_relabelling = _select_active_batch(relabelled, signals, budget=5)
+    assert [item.example_id for item in first] == [item.example_id for item in second]
+    assert [item.example_id for item in first] == [
+        item.example_id for item in after_relabelling
+    ]
 
 
 def test_semcor_gold_candidate_misses_are_kept_and_reported_not_filtered():
