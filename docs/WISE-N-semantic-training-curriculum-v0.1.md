@@ -53,7 +53,16 @@ training pool, then selects the next batch. The random arm shares the same
 seeded bootstrap and adds the same number of random examples. Both arms are
 evaluated against MFS, gloss-overlap and contextual NB on the same
 document-held-out development split. Test documents are evaluated only at the
-predeclared primary and full-data budgets.
+predeclared primary and full-query-pool checkpoints. In the completed SemCor
+run, the query pool was 4,000 examples sampled independently of labels from
+150,812 lemma/POS-queryable training examples; the 4,000-example checkpoint
+was not full SemCor training data. At the primary 400-example test checkpoint,
+adaptive contextual-NB top-1 accuracy was 0.134 percentage points below
+random, despite 1.453 points more prediction coverage. On the development
+split, adaptive contextual-NB accuracy was 0.455 points lower at 400 examples
+and 2.788 points lower at 1,200. The current adaptive policy therefore did not
+demonstrate an accuracy or sample-efficiency improvement. See the completed
+[real SemCor result and analysis](WISE-N-semcor-adaptive-sampling-v0.1.md#completed-real-corpus-result).
 
 fit_morphology_learner sends selected UD form/lemma/feature tuples into the
 existing suffixal learner. fit_linguistic_transfer sends selected annotated UD
