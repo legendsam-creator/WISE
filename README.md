@@ -292,3 +292,41 @@ The next research stage is specified in [the v1.6 open-English research plan](do
 ## WISE-N v1.6-B — SemCor word-sense-selection prototype
 
 The `development` branch now contains an initial non-neural contextual WSD prototype. It compares most-frequent-sense, WordNet gloss overlap and sparse contextual Naive Bayes using document-held-out SemCor annotations aligned to Open English WordNet 2026. Confidence thresholds are selected on the development split, not the held-out test split. The CI job uploads aggregate metrics only; the corpus text is not committed or distributed by WISE. See [the v1.6-B evaluation protocol](docs/WISE-N-v1.6-semcor-wsd.md). This stage does not establish universal or human-level word-sense selection.
+
+
+---
+
+# WISE-N v1.7 — unfamiliar-domain linguistic transfer
+
+The v1.7 research route combines morphology learned from UD English Web
+Treebank annotations, POS and dependency-pattern memories, conservative
+subject/object/oblique hypotheses, and contextual Open English WordNet
+candidate-sense evidence. Its CLINC150 experiment withholds the auto_and_commute
+and travel intent domains from intent-model training. This is an unfamiliar
+intent-domain rejection experiment, not a full dependency parser, semantic
+parser, or open-domain sentence-understanding benchmark.
+
+See the [v1.7 linguistic-transfer protocol](docs/WISE-N-v1.7-unfamiliar-domain-linguistic-transfer.md).
+
+# WISE-N semantic training and curriculum v0.1
+
+A separate research branch adds evidence-backed training objectives and
+curriculum selection for existing WISE learners. It adapts SemCor word-sense
+annotations, OEWN 2026 lexical inventories and typed relations, and UD English
+morphology/linguistic-structure annotations. A deterministic curriculum sampler
+prioritises uncertainty, model disagreement, errors, lexical novelty, objective
+coverage and lemma diversity.
+
+The trainer connects to the existing sparse WSD learner, suffixal morphology
+learner, and v1.7 linguistic-transfer learner. Development/test document
+boundaries are rechecked before fitting. The sample-efficiency evaluator varies
+the training budget without reloading or reparsing SemCor for every run.
+
+Contextual substitutions, graded semantic scales and compositional meaning
+require reviewed labels; they are not inferred from WordNet synonyms,
+hypernym-depth, or generated pseudo-gold labels. This branch does not add a
+game UI, pretrained language model, or external LLM. Its initial CI validates
+unit/regression behaviour and a synthetic smoke benchmark, not real-corpus
+performance.
+
+See [the semantic-training design and evaluation contract](docs/WISE-N-semantic-training-curriculum-v0.1.md).
