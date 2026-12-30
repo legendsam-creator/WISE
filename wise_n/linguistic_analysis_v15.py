@@ -185,7 +185,18 @@ class MorphemeRuleLearner:
         self._training_forms.add(surface)
         self._training_lemmas.add(base)
         family = _feature_family(features)
-        self._exact_lemmas[surface][(base, family)] += 1
+
+        # Exact unchanged forms are always safe to retain. A changed lemma is
+        # retained only when CoNLL-U explicitly labels an inflectional family;
+        # arbitrary form/lemma differences (including malformed rows or
+        # derivational changes) must not become productive suffix rules.
+        if surface == base or family not in {"other", "unspecified"}:
+            self._exact_lemmas[surface][(base, family)] += 1
+        else:
+            return
+
+        if surface == base:
+            return
         edit = self._suffix_edit(surface, base)
         if edit is None:
             return
