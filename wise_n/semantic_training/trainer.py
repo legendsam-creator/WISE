@@ -14,7 +14,7 @@ from ..word_sense_v16 import (
     candidate_synset_ids,
     document_split,
 )
-from ..wordnet_semantics_v15 import WordNetLexicalGraph
+from ..wordnet_semantics_v15 import WordNetLexicalGraph, normalize_lemma
 from .curriculum import CurriculumSampler, TrainingSignal, sense_model_signals
 from .objectives import SemanticTrainingExample
 
@@ -479,7 +479,10 @@ def _select_active_batch(
             )
         lemma_rarity = 1.0 / max(1.0, lemma_totals[item.lemma_key] ** 0.5)
         metadata = item.metadata_map
-        learner_key = (metadata.get("lemma", ""), metadata.get("pos", ""))
+        learner_key = (
+            normalize_lemma(metadata.get("lemma", "")),
+            metadata.get("pos", ""),
+        )
         known_lemma_support = 1.0 if learner_key in known_keys else 0.0
         score = (
             0.42 * signal.uncertainty
@@ -805,6 +808,7 @@ def compare_adaptive_to_random_on_semcor(
             "test_gold_in_candidate_coverage": (
                 sum(int(item.target in item.candidates) for item, _ in test_rows)
                 / len(test_rows)
+                if test_budget_values else None
             ),
             "training_documents": len(document_sets["train"]),
             "development_documents": len(document_sets["dev"]),
@@ -958,7 +962,8 @@ def compare_semcor_sampling_ablations(
     )
     final_report["protocol"]["screening_policy_count"] = len(policy_configs)
     final_report["protocol"]["policy_screening_test_evaluations"] = 0
-    final_report["protocol"]["selected_policy_test_evaluations"] = 1
+    final_report["protocol"]["selected_policy_test_evaluations"] = len(tuple(random_seeds))
+    final_report["protocol"]["selected_policy_test_checkpoints"] = 1
     final_report["protocol"]["test_used_for_selection_or_tuning"] = False
     return final_report
 

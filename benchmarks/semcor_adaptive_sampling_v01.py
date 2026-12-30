@@ -97,8 +97,6 @@ def evaluate(semcor_root: Path, wordnet_path: Path) -> dict:
     )
     if primary_budget not in budgets:
         budgets = tuple(sorted(set(budgets) | {primary_budget}))
-    test_budgets = tuple(sorted({primary_budget, query_pool_count}))
-
     experiment_started = time.perf_counter()
     comparison = compare_semcor_sampling_ablations(
         query_pool_items,

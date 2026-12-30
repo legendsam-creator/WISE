@@ -533,3 +533,18 @@ def test_active_batch_policy_weights_are_bounded():
             novelty_weight=1.1,
         )
 
+
+def test_known_lemma_revisit_matches_normalized_word_sense_key():
+    pool = (_manual_item("seen-bank", lemma="BANK"),)
+    selected = _select_active_batch(
+        pool,
+        {},
+        budget=1,
+        novelty_weight=0.0,
+        target_diversity_weight=0.0,
+        known_lemma_support_weight=0.25,
+        lemma_rarity_weight=0.0,
+        known_lemma_keys={("bank", "n")},
+    )
+    assert [item.example_id for item in selected] == ["seen-bank"]
+
