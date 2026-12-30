@@ -16,9 +16,15 @@ sentence understanding or general English competence.
 - WordNet: Open English WordNet 2026, checksum-verified before parsing.
 - Existing WISE source-document hash partition: 70% train, 15% development,
   15% test. The unit of splitting is the Brown source document, not a sentence
-  or individual sense annotation.
+  or individual sense annotation. The query-pool cap is applied only after this
+  document-level split has been fixed.
 - Only training documents are selectable. The active selector does not inspect
   labels for examples still in the unlabelled pool.
+- To bound repeated model scoring, a fixed experiment query pool of at most
+  4,000 training examples is selected once by stable SHA-256 order of
+  source-derived example IDs. This pool choice is independent of gold labels
+  and is shared by every adaptive and random arm. The complete held-out
+  development and test splits remain unchanged.
 - Examples whose lemma/POS has no OEWN candidate set remain in the dataset and
   coverage denominator, but cannot be queried by this WSD learner. Examples
   with a non-empty candidate set but a gold sense absent from that set remain
@@ -53,8 +59,9 @@ For each of three fixed seeds:
    models are evaluated on the same frozen test documents.
 
 The active arm recomputes model predictions between acquisition rounds, but
-within each round ranks the pool in one pass and sorts once. This keeps the
-query-selection work near O(N log N) per round rather than O(N times batch size).
+within each round ranks the fixed query pool in one pass and sorts once. This
+keeps selection scoring O(N) plus O(N log N) sorting per round, rather than
+rescoring all remaining examples after each item selected.
 
 The primary paired outcome is contextual-NB top-1 accuracy at the 10% training
 budget. MFS and gloss-overlap are reported alongside it. Each seed's paired
