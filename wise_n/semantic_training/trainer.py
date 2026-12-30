@@ -747,7 +747,7 @@ def _select_active_batch(
             }
         )
         expected_learning_value = 0.0
-        if model is not None and isinstance(item.payload, WordSenseExample):
+        if expected_value_weight > 0.0 and model is not None and isinstance(item.payload, WordSenseExample):
             base_gain = expected_gain_cache.get(item.example_id)
             if base_gain is None:
                 base_gain = _expected_information_gain(item, model)
