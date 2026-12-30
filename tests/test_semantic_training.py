@@ -180,18 +180,25 @@ def test_sense_model_signals_use_predictions_not_gold_labels():
     row = _semcor_items("train", 1)[0]
     item = build_word_sense_training_examples([row], graph)[0]
 
-    def predicts(label, confidence):
+    def predicts(label, top_score, second_label, second_score, raw_confidence):
         return lambda example, lexical_graph: SensePrediction(
             "fixture", example.lemma, example.part_of_speech, label,
-            ((label, confidence),), confidence, "fixture",
+            ((label, top_score), (second_label, second_score)),
+            raw_confidence, "fixture",
         )
 
     signals = sense_model_signals(
-        [item], graph, [predicts("finance", 0.8), predicts("river", 0.6)]
+        [item],
+        graph,
+        [
+            predicts("finance", 0.8, "river", 0.2, 0.99),
+            predicts("river", 0.6, "finance", 0.4, 0.01),
+        ],
     )
     signal = signals[item.example_id]
     assert signal.disagreement == pytest.approx(0.5)
-    assert signal.uncertainty == pytest.approx(0.3)
+    # Ranking ambiguity is 0.4 and 0.8; raw confidence values are ignored.
+    assert signal.uncertainty == pytest.approx(0.6)
 
 
 def test_wsd_training_fits_only_train_documents_and_rejects_split_leakage():
