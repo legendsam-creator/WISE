@@ -390,3 +390,81 @@ def test_bounded_role_contexts_keep_predicate_and_cue_evidence_with_argument_pai
     assert "cue:for" in contexts
     assert "distance:near" not in contexts
     assert len(contexts) <= 7
+
+
+def test_copular_nominal_frame_aligns_subject_and_prepositional_entity_arguments():
+    train = _type_training_records()
+    typer = DocumentAwareEntityTypeLearner().fit(train)
+    grounder = MultiSourceMentionGrounder(typer)
+    analyzer = EnglishLinguisticTransfer()
+    sentence = "The model is a method for image classification."
+    surfaces = [
+        ("The", "the", "DET"),
+        ("model", "model", "NOUN"),
+        ("is", "be", "AUX"),
+        ("a", "a", "DET"),
+        ("method", "method", "NOUN"),
+        ("for", "for", "ADP"),
+        ("image", "image", "NOUN"),
+        ("classification", "classification", "NOUN"),
+        (".", ".", "PUNCT"),
+    ]
+    tokens = []
+    cursor = 0
+    for index, (surface, lemma, upos) in enumerate(surfaces):
+        start = sentence.index(surface, cursor)
+        end = start + len(surface)
+        cursor = end
+        tokens.append(TransferToken(
+            index, surface, lemma, upos, start, end,
+            "unspecified", 1.0, 1.0,
+        ))
+    arguments = analyzer._arguments(tokens)
+    role_edges = {(item.head_index, item.child_index, item.relation) for item in arguments}
+
+    # A copular nominal predicate supplies one shared frame for its participants.
+    assert (2, 1, "nsubj") in role_edges
+    assert (2, 4, "attr") in role_edges
+    assert (2, 7, "obl") in role_edges
+    # "image" belongs to the PP object phrase and must not be emitted as a
+    # competing direct object; only its nominal head carries the oblique arc.
+    assert not any(child == 6 and relation == "obj" for _head, child, relation in role_edges)
+
+    analysis = LinguisticTransferAnalysis(
+        schema="WISE.LinguisticTransfer.v1",
+        text=sentence,
+        tokens=tuple(tokens),
+        arguments=arguments,
+        features=(),
+        morphology_coverage=0.0,
+        pos_coverage=1.0,
+        semantic_grounding_coverage=0.0,
+    )
+
+    class FixedAnalyzer:
+        def analyze(self, text):
+            assert text == sentence
+            return analysis
+
+    record = SciERRecord(
+        "copular-doc", "copular-sentence", sentence,
+        (
+            SciERMention("model", "Method", "copular:m0"),
+            SciERMention("image classification", "Task", "copular:m1"),
+        ),
+        (
+            SciERRelation(
+                "model", "Used-For", "image classification", "copular:r0"
+            ),
+        ),
+    )
+    diagnostics = GroundingDiagnostics()
+    prepared = prepare_records(
+        [record], FixedAnalyzer(), grounder,
+        exclude_current_document=False, diagnostics=diagnostics,
+    )[0]
+
+    assert "argument_role:nsubj" in prepared.mentions[0].profile.categories
+    assert "argument_role:obl" in prepared.mentions[1].profile.categories
+    assert "argpair:nsubj_obl" in prepared.pair_context[(0, 1)]
+    assert diagnostics.gold_relations_with_argument_pair_alignment == 1
