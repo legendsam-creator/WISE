@@ -156,6 +156,10 @@ class EnglishLinguisticTransfer:
         self._synonym_cache: dict[str, tuple[str, ...]] = {}
         self._role_index_cache: dict[str, dict[str, frozenset[str]]] | None = None
         self._participant_lineage_cache: dict[str, dict[str, int]] = {}
+        # Predicate-specific valency learned only from explicit UD dependencies.
+        self.verb_occurrences: Counter[str] = Counter()
+        self.verb_relation_counts: Counter[tuple[str, str]] = Counter()
+        self.verb_oblique_marker_counts: Counter[tuple[str, str]] = Counter()
 
     def fit(self, sentences: Sequence[ConlluSentence]) -> "EnglishLinguisticTransfer":
         if not sentences:
@@ -164,6 +168,26 @@ class EnglishLinguisticTransfer:
         self.training_sentences += len(sentences)
         for sentence in sentences:
             by_id = {token.token_id: token for token in sentence.tokens}
+            children_by_head: dict[int, list] = defaultdict(list)
+            for child in sentence.tokens:
+                if child.head:
+                    children_by_head[child.head].append(child)
+            for head in sentence.tokens:
+                if head.upos != "VERB":
+                    continue
+                verb_lemma = normalize_lemma(head.lemma)
+                self.verb_occurrences[verb_lemma] += 1
+                for child in children_by_head.get(head.token_id, ()):
+                    relation = child.deprel.split(":", 1)[0]
+                    if relation not in {"nsubj", "obj", "obl"}:
+                        continue
+                    self.verb_relation_counts[(verb_lemma, relation)] += 1
+                    if relation == "obl":
+                        for marker in children_by_head.get(child.token_id, ()):
+                            if marker.deprel.split(":", 1)[0] == "case":
+                                self.verb_oblique_marker_counts[
+                                    (verb_lemma, normalize_lemma(marker.lemma))
+                                ] += 1
             for token in sentence.tokens:
                 form = token.form.casefold()
                 lemma = normalize_lemma(token.lemma)
@@ -234,16 +258,31 @@ class EnglishLinguisticTransfer:
         support = min(0.18, log(1.0 + count) / 30.0)
         return min(0.92, fallback + 0.18 * reliability + support), "ud_pattern_plus_order"
 
+    def _verb_frame_adjustment(self, lemma: str, relation: str) -> float:
+        """Return bounded predicate-specific support learned from UD dependencies."""
+        normalized = normalize_lemma(lemma)
+        observations = self.verb_occurrences.get(normalized, 0)
+        count = self.verb_relation_counts.get((normalized, relation), 0)
+        if observations < 2 or count < 2:
+            return 0.0
+        prevalence = min(1.0, count / observations)
+        return min(0.12, 0.025 + 0.07 * prevalence + min(0.025, log(1.0 + count) / 100.0))
+
     def _arguments(
         self, tokens: Sequence[TransferToken]
     ) -> tuple[ArgumentHypothesis, ...]:
+        """Infer bounded predicate arguments using UD-learned frames and PP attachment.
+
+        Word order proposes candidates; observed predicate valency and
+        predicate–adposition evidence adjust confidence. A PP following an
+        object is not attached to the verb merely because it is nearby.
+        """
         arguments: dict[tuple[int, int, str], ArgumentHypothesis] = {}
         nominal = {"NOUN", "PROPN", "PRON"}
         for verb in tokens:
             if verb.upos != "VERB":
                 continue
-            # A nearby noun before the verb is only a subject hypothesis when
-            # no preposition, conjunction or clause punctuation intervenes.
+
             subject = None
             for candidate in reversed(tokens[max(0, verb.index - 8):verb.index]):
                 if candidate.upos in {"PUNCT", "CCONJ", "SCONJ", "VERB"}:
@@ -257,12 +296,15 @@ class EnglishLinguisticTransfer:
                 confidence, source = self._edge_confidence(
                     verb.upos, subject.upos, "nsubj", "left", 0.38
                 )
+                adjustment = self._verb_frame_adjustment(verb.lemma, "nsubj")
+                confidence = min(0.95, confidence + adjustment)
+                if adjustment:
+                    source = "ud_verb_frame_plus_order"
                 if confidence >= 0.42:
                     arguments[(verb.index, subject.index, "nsubj")] = ArgumentHypothesis(
                         verb.index, subject.index, "nsubj", confidence, source
                     )
 
-            # A post-verbal nominal before an adposition is an object hypothesis.
             obj = None
             for candidate in tokens[verb.index + 1:verb.index + 8]:
                 if candidate.upos in {"PUNCT", "CCONJ", "SCONJ", "VERB", "ADP"}:
@@ -274,13 +316,15 @@ class EnglishLinguisticTransfer:
                 confidence, source = self._edge_confidence(
                     verb.upos, obj.upos, "obj", "right", 0.35
                 )
+                adjustment = self._verb_frame_adjustment(verb.lemma, "obj")
+                confidence = min(0.95, confidence + adjustment)
+                if adjustment:
+                    source = "ud_verb_frame_plus_order"
                 if confidence >= 0.42:
                     arguments[(verb.index, obj.index, "obj")] = ArgumentHypothesis(
                         verb.index, obj.index, "obj", confidence, source
                     )
 
-            # Preserve prepositional complements as oblique hypotheses without
-            # claiming that every phrase is selected by the verb.
             for prep in tokens[verb.index + 1:verb.index + 10]:
                 if prep.upos in {"PUNCT", "CCONJ", "SCONJ", "VERB"}:
                     break
@@ -295,13 +339,35 @@ class EnglishLinguisticTransfer:
                         break
                 if target is None:
                     continue
+
+                verb_lemma = normalize_lemma(verb.lemma)
+                marker_support = self.verb_oblique_marker_counts.get(
+                    (verb_lemma, normalize_lemma(prep.lemma)), 0
+                )
+                nominal_between = any(
+                    candidate.upos in nominal
+                    for candidate in tokens[verb.index + 1:prep.index]
+                )
+                # When a direct object intervenes, require training evidence
+                # for this verb–preposition combination to avoid attaching an
+                # NP-internal modifier to the verb.
+                if nominal_between and marker_support < 2:
+                    continue
+
                 confidence, source = self._edge_confidence(
                     verb.upos, target.upos, "obl", "right", 0.28
                 )
+                adjustment = self._verb_frame_adjustment(verb.lemma, "obl")
+                if marker_support >= 2:
+                    adjustment += min(0.08, 0.02 + log(1.0 + marker_support) / 60.0)
+                confidence = min(0.95, confidence + adjustment)
+                if adjustment:
+                    source = "ud_verb_frame_plus_order"
                 if confidence >= 0.42:
                     arguments[(verb.index, target.index, "obl")] = ArgumentHypothesis(
                         verb.index, target.index, "obl", confidence, source, prep.lemma
                     )
+
         return tuple(sorted(
             arguments.values(),
             key=lambda item: (item.head_index, item.child_index, item.relation),
@@ -447,6 +513,61 @@ class EnglishLinguisticTransfer:
                 features.add(
                     f"reason_marker_{argument.marker}_{argument.relation}_{child.upos.lower()}"
                 )
+        return features
+
+    def _argument_semantic_features(
+        self,
+        tokens: Sequence[TransferToken],
+        arguments: Sequence[ArgumentHypothesis],
+    ) -> set[str]:
+        """Compose grounded WordNet concepts with grammatical argument relations.
+
+        Syntax remains a grammatical relation; semantic classes are added only
+        when local context selects a lexical sense with sufficient evidence.
+        """
+        if self.graph is None or not arguments:
+            return set()
+
+        def selected_sense_id(token: TransferToken) -> str | None:
+            pos = _WORDNET_POS.get(token.upos)
+            if pos is None:
+                return None
+            synset_id = self._context_selected_synset(token, tokens)
+            if synset_id is None:
+                return None
+            for sense in self.graph.senses_for(token.lemma, pos):
+                if sense.synset_id == synset_id:
+                    return sense.sense_id
+            return None
+
+        features: set[str] = set()
+        for argument in arguments:
+            predicate = tokens[argument.head_index]
+            participant = tokens[argument.child_index]
+            predicate_sense = selected_sense_id(predicate)
+            participant_sense = selected_sense_id(participant)
+            predicate_concepts = (
+                self._hypernym_members(predicate_sense)[:4]
+                if predicate_sense else ()
+            )
+            participant_concepts = (
+                self._hypernym_members(participant_sense)[:4]
+                if participant_sense else ()
+            )
+            for concept in predicate_concepts:
+                features.add(
+                    f"reason_predicate_concept_{argument.relation}_{concept}"
+                )
+            for concept in participant_concepts:
+                features.add(
+                    f"reason_argument_concept_{argument.relation}_{concept}"
+                )
+            for predicate_concept in predicate_concepts:
+                for participant_concept in participant_concepts:
+                    features.add(
+                        "reason_semantic_frame_"
+                        f"{predicate_concept}_{argument.relation}_{participant_concept}"
+                    )
         return features
 
     def _participant_synset_lineage(self, synset_id: str) -> dict[str, int]:
@@ -684,6 +805,7 @@ class EnglishLinguisticTransfer:
             features.add(f"gram_{argument.relation}")
             features.add(f"arg_{argument.relation}_{head.lemma}_{child.lemma}")
         features.update(self._argument_reasoning_features(tokens, arguments))
+        features.update(self._argument_semantic_features(tokens, arguments))
         semantic_features, grounded = self._semantic_features(tokens)
         features.update(semantic_features)
         features.update(self._argument_role_features(tokens, arguments))
@@ -714,6 +836,9 @@ class EnglishLinguisticTransfer:
             "pos_lemmas": len(self.lemma_pos),
             "ud_dependency_patterns": len(self.edge_counts),
             "ud_dependency_observations": sum(self.edge_counts.values()),
+            "learned_verb_frame_lemmas": len(self.verb_occurrences),
+            "learned_verb_relation_observations": sum(self.verb_relation_counts.values()),
+            "learned_verb_oblique_marker_observations": sum(self.verb_oblique_marker_counts.values()),
             "root_pos_counts": dict(self.root_pos),
             "semantic_graph_release": self.graph.version if self.graph else None,
             "neural_parameters": 0,

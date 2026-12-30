@@ -269,3 +269,49 @@ def test_linguistic_feature_text_is_typed_hashed_and_supports_family_ablation():
     all_text = analysis.feature_text()
     assert "wisefeat" + sha256(b"gram_nsubj").hexdigest() in all_text
     assert "gram_nsubj" not in all_text
+
+
+
+def test_argument_reasoning_learns_predicate_specific_preposition_attachment():
+    training = _training_sentences() + [
+        _sentence([
+            ("deliver", "deliver", "VERB", "VerbForm=Fin", 0, "root"),
+            ("packages", "package", "NOUN", "Number=Plur", 1, "obj"),
+            ("to", "to", "ADP", "_", 4, "case"),
+            ("clients", "client", "NOUN", "Number=Plur", 1, "obl"),
+        ]),
+        _sentence([
+            ("deliver", "deliver", "VERB", "VerbForm=Fin", 0, "root"),
+            ("parcels", "parcel", "NOUN", "Number=Plur", 1, "obj"),
+            ("to", "to", "ADP", "_", 4, "case"),
+            ("buyers", "buyer", "NOUN", "Number=Plur", 1, "obl"),
+        ]),
+        _sentence([
+            ("store", "store", "VERB", "VerbForm=Fin", 0, "root"),
+            ("supplies", "supply", "NOUN", "Number=Plur", 1, "obj"),
+            ("in", "in", "ADP", "_", 4, "case"),
+            ("cabinets", "cabinet", "NOUN", "Number=Plur", 1, "obl"),
+        ]),
+        _sentence([
+            ("store", "store", "VERB", "VerbForm=Fin", 0, "root"),
+            ("items", "item", "NOUN", "Number=Plur", 1, "obj"),
+            ("in", "in", "ADP", "_", 4, "case"),
+            ("drawers", "drawer", "NOUN", "Number=Plur", 1, "obl"),
+        ]),
+    ]
+    analyzer = EnglishLinguisticTransfer().fit(training)
+
+    positive = analyzer.analyze("Deliver packages to buyers.")
+    learned = [
+        item for item in positive.arguments
+        if item.relation == "obl" and item.marker == "to"
+    ]
+    assert learned
+    assert learned[0].source == "ud_verb_frame_plus_order"
+
+    negative = analyzer.analyze("Deliver packages in cabinets.")
+    assert not any(
+        item.relation == "obl" and item.marker == "in"
+        for item in negative.arguments
+    )
+    assert analyzer.summary()["learned_verb_oblique_marker_observations"] >= 4
