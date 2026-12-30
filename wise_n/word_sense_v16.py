@@ -1724,6 +1724,12 @@ def evaluate_methods(
             timings[f"{method}_threshold_selection"] = perf_counter() - phase_started
 
         threshold = calibration.get("threshold")
+        threshold_from_best_effort = False
+        if threshold is None:
+            best_effort = calibration.get("best_effort")
+            if isinstance(best_effort, dict):
+                threshold = best_effort.get("threshold")
+                threshold_from_best_effort = threshold is not None
         if threshold is not None:
             accepted = [
                 (example, prediction)
@@ -1744,6 +1750,8 @@ def evaluate_methods(
         )
         metrics["selective"] = {
             "threshold": threshold,
+            "threshold_from_best_effort": threshold_from_best_effort,
+            "development_target_met": bool(calibration.get("target_met", False)),
             "accepted": len(accepted),
             "coverage": selective_coverage,
             "precision": selective_precision,
@@ -1794,7 +1802,13 @@ def evaluate_methods(
         "acceptance_gate": {
             "target_precision": target_precision,
             "target_coverage": target_coverage,
-            "test_gate_met": results["contextual_log_odds"]["metrics"]["selective"]["target_met_on_test"],
+            "test_gate_met": (
+                selected_calibration["target_met"]
+                and results["contextual_log_odds"]["metrics"]["selective"]["target_met_on_test"]
+            ),
+            "best_effort_test_precision": results["contextual_log_odds"]["metrics"]["selective"]["precision"],
+            "best_effort_test_coverage": results["contextual_log_odds"]["metrics"]["selective"]["coverage"],
+            "development_best_effort_precision_at_target_coverage": selected_calibration.get("best_precision_at_required_coverage"),
             "development_gate_met": selected_calibration["target_met"],
         },
     }
