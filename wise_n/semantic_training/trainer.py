@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 from collections import Counter
+from dataclasses import replace
 import heapq
 from hashlib import sha256
-from math import sqrt
+from math import exp, log, sqrt
 from time import perf_counter
 from typing import Iterable, Mapping, Sequence
 
@@ -516,6 +517,71 @@ def _active_evidence_profile(
     }
 
 
+
+def _expected_information_gain(
+    item: SemanticTrainingExample,
+    signal: TrainingSignal,
+    model: SparseSenseDisambiguator,
+    graph: WordNetLexicalGraph,
+) -> float:
+    """Estimate label-free expected entropy reduction from one queried context.
+
+    For each currently plausible sense, simulate the count update that would
+    follow if that sense were the annotation. Weight the resulting posterior
+    entropy by the model's current probability for that outcome. This is an
+    approximate value-of-information proxy, not a calibrated learning-curve
+    prediction; it uses no gold label and is bounded to the item's lemma/POS.
+    """
+    payload = item.payload
+    if not isinstance(payload, WordSenseExample):
+        return 0.0
+    query = replace(payload, gold_synset_id="")
+    prediction = model.predict(query, graph, method="contextual_nb")
+    ranking = tuple(
+        (sense, float(probability))
+        for sense, probability in prediction.ranked_synsets
+        if sense in item.candidates and probability > 0.0
+    )
+    if len(ranking) < 2:
+        return 0.0
+    total_probability = sum(probability for _, probability in ranking)
+    if total_probability <= 0.0:
+        return 0.0
+    outcomes = tuple((sense, probability / total_probability) for sense, probability in ranking)
+    current_entropy = -sum(p * log(p) for _, p in outcomes)
+    key = (normalize_lemma(payload.lemma), payload.part_of_speech)
+    class_counts = model.sense_counts.get(key, Counter())
+    global_features = model.vocabularies.get(key, set())
+    features = tuple(feature for feature in set(payload.context_features) if feature in global_features)
+    alpha = float(model.alpha)
+    vocabulary_size = max(1, len(global_features))
+    known = tuple(sense for sense, _ in outcomes)
+    expected_entropy = 0.0
+    for observed_sense, outcome_probability in outcomes:
+        scores: list[tuple[str, float]] = []
+        updated_total = sum(class_counts.get(sense, 0) for sense in known) + 1
+        for sense in known:
+            count = class_counts.get(sense, 0) + int(sense == observed_sense)
+            score = log((count + alpha) / (updated_total + alpha * len(known)))
+            feature_key = (payload.lemma, payload.part_of_speech, sense)
+            feature_counts = model.feature_counts.get(feature_key, Counter())
+            feature_total = model.feature_totals.get(feature_key, 0)
+            if sense == observed_sense:
+                feature_total += len(features)
+            denominator = feature_total + alpha * vocabulary_size
+            for feature in features:
+                increment = int(sense == observed_sense)
+                score += log((feature_counts.get(feature, 0) + increment + alpha) / denominator)
+            scores.append((sense, score))
+        peak = max(score for _, score in scores)
+        exp_scores = [(sense, exp(score - peak)) for sense, score in scores]
+        normalizer = sum(value for _, value in exp_scores)
+        posterior = [value / normalizer for _, value in exp_scores]
+        entropy = -sum(p * log(p) for p in posterior if p > 0.0)
+        expected_entropy += outcome_probability * entropy
+    return max(0.0, min(1.0, (current_entropy - expected_entropy) / max(1e-12, log(len(known)))))
+
+
 def _select_active_batch(
     candidates: Sequence[SemanticTrainingExample],
     signals: Mapping[str, TrainingSignal],
@@ -532,6 +598,8 @@ def _select_active_batch(
     pair_evidence_weight: float = 0.0,
     sense_evidence_weight: float = 0.0,
     context_evidence_weight: float = 0.0,
+    expected_value_weight: float = 0.0,
+    graph: WordNetLexicalGraph | None = None,
     model: SparseSenseDisambiguator | None = None,
     selection_trace: list[dict] | None = None,
 ) -> tuple[SemanticTrainingExample, ...]:
@@ -553,6 +621,7 @@ def _select_active_batch(
         pair_evidence_weight,
         sense_evidence_weight,
         context_evidence_weight,
+        expected_value_weight,
     )
     if any(not 0.0 <= float(weight) <= 1.0 for weight in weights):
         raise ValueError("active-selection weights must be between 0 and 1")
@@ -643,6 +712,10 @@ def _select_active_batch(
             "pair_evidence": pair_evidence_weight * evidence["pair_evidence_deficit"],
             "sense_evidence": sense_evidence_weight * evidence["sense_evidence_deficit"],
             "context_evidence": context_evidence_weight * evidence["context_evidence_deficit"],
+            "expected_learning_value": expected_value_weight * (
+                _expected_information_gain(item, signal, model, graph)
+                if model is not None and graph is not None else 0.0
+            ),
         }
         score = sum(components.values())
         return score, {
@@ -707,6 +780,7 @@ def _summarise_acquisition_trace(trace: Sequence[dict]) -> dict:
         "uncertainty", "disagreement", "error", "novelty",
         "predicted_sense_diversity", "known_lemma_support", "lemma_rarity",
         "pair_evidence", "sense_evidence", "context_evidence",
+        "expected_learning_value",
     )
     result = {
         "selected_examples": len(trace),
@@ -762,6 +836,7 @@ def compare_adaptive_to_random_on_semcor(
     pair_evidence_weight: float = 0.0,
     sense_evidence_weight: float = 0.0,
     context_evidence_weight: float = 0.0,
+    expected_value_weight: float = 0.0,
     policy_name: str = "adaptive_baseline",
     capture_selection_trace: bool = False,
 ) -> dict:
@@ -909,6 +984,8 @@ def compare_adaptive_to_random_on_semcor(
                     pair_evidence_weight=pair_evidence_weight,
                     sense_evidence_weight=sense_evidence_weight,
                     context_evidence_weight=context_evidence_weight,
+                    expected_value_weight=expected_value_weight,
+                    graph=graph,
                     known_lemma_keys=adaptive_model.training_keys,
                     model=adaptive_model,
                     selection_trace=selection_trace,
@@ -1046,6 +1123,12 @@ def compare_adaptive_to_random_on_semcor(
                 "pair_evidence_deficit": pair_evidence_weight,
                 "candidate_sense_evidence_deficit": sense_evidence_weight,
                 "context_feature_evidence_deficit": context_evidence_weight,
+                "expected_information_gain": expected_value_weight,
+            },
+            "expected_learning_value": {
+                "method": "posterior expected entropy reduction after simulating each possible annotation label",
+                "uses_gold_labels": False,
+                "calibrated_learning_curve_estimate": False,
             },
             "evidence_tracking": {
                 "pair_support": "usable labelled annotations already fitted for the lemma/POS pair",
