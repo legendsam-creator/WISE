@@ -73,7 +73,7 @@ def test_semcor_teanga_annotations_are_read_as_sparse_zero_based_indices():
         },
     }
     examples, stats = examples_from_semcor_document(
-        document, document_id="br-a01", genre="press_reportage"
+        document, document_id="br-a01", genre="press_reportage", window=6
     )
     assert len(examples) == 4
     bank = examples[0]
@@ -113,13 +113,16 @@ def test_sparse_context_model_uses_context_and_returns_only_wordnet_candidates()
     ]
     model = SparseSenseDisambiguator()
     model.fit(train, graph)
+    assert model.sense_counts[("bank", "n")] == {"finance": 5, "river": 3}
+    assert model.feature_counts[("bank", "n", "river")]["w:water"] == 3
+    assert model.feature_totals[("bank", "n", "river")] == 6
 
     finance = _example("new-finance", "learned", "finance", ["w:deposit", "w:loan"], ["deposit", "loan"])
     river = _example("new-river", "learned", "river", ["w:water", "w:shore"], ["water", "shore"])
     finance_prediction = model.predict(finance, graph, method="contextual_nb")
     river_prediction = model.predict(river, graph, method="contextual_nb")
     assert finance_prediction.top_synset_id == "finance"
-    assert river_prediction.top_synset_id == "river"
+    assert river_prediction.top_synset_id == "river", repr(river_prediction.ranked_synsets)
     assert {item[0] for item in finance_prediction.ranked_synsets} <= {"finance", "river"}
 
 
