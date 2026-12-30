@@ -344,6 +344,7 @@ class SparseSenseDisambiguator:
         word_weight: float = 0.65,
         position_weight: float = 1.25,
         pos_weight: float = 0.75,
+        pos_parameters: dict[str, dict[str, float]] | None = None,
     ) -> SensePrediction:
         candidates = candidate_synset_ids(graph, example.lemma, example.part_of_speech)
         if not candidates:
@@ -389,6 +390,24 @@ class SparseSenseDisambiguator:
             )
 
         if method == "contextual_log_odds":
+            if pos_parameters is not None:
+                overrides = pos_parameters.get(example.part_of_speech, {})
+                allowed = {
+                    "feature_alpha", "prior_weight", "context_scale",
+                    "word_weight", "position_weight", "pos_weight",
+                }
+                unknown = set(overrides) - allowed
+                if unknown:
+                    raise ValueError(
+                        "unsupported POS-specific log-odds parameters: "
+                        + ", ".join(sorted(unknown))
+                    )
+                feature_alpha = float(overrides.get("feature_alpha", feature_alpha))
+                prior_weight = float(overrides.get("prior_weight", prior_weight))
+                context_scale = float(overrides.get("context_scale", context_scale))
+                word_weight = float(overrides.get("word_weight", word_weight))
+                position_weight = float(overrides.get("position_weight", position_weight))
+                pos_weight = float(overrides.get("pos_weight", pos_weight))
             if not 0.0 < feature_alpha <= 10.0:
                 raise ValueError("feature_alpha must be in (0, 10]")
             if (
@@ -1446,13 +1465,102 @@ def evaluate_methods(
         flush=True,
     )
 
+    # A single global parameter set can hide substantial POS-specific differences.
+    # Tune each POS on the same document-disjoint selection partition; no calibration
+    # or test rows contribute to these choices.
+    selected_by_pos: dict[str, dict[str, Any]] = {}
+    pos_selection_summary: dict[str, Any] = {}
+    for part_of_speech in ("n", "v", "a", "r"):
+        pos_examples = [
+            example for example in selection_dev
+            if example.part_of_speech == part_of_speech
+        ]
+        if not pos_examples:
+            continue
+        pos_mfs_predictions = [
+            model.predict(example, graph, method="mfs")
+            for example in pos_examples
+        ]
+        pos_mfs_metrics = _top_level_metrics(
+            pos_examples, pos_mfs_predictions, graph, model.training_keys
+        )
+        pos_mfs_accuracy = pos_mfs_metrics["top1_accuracy"] or 0.0
+        pos_trials: list[dict[str, Any]] = []
+        pos_selected: dict[str, Any] | None = None
+        pos_selected_rank: tuple[float, float] | None = None
+        for parameters in configurations:
+            predictions = [
+                model.predict(
+                    example,
+                    graph,
+                    method="contextual_log_odds",
+                    **parameters,
+                )
+                for example in pos_examples
+            ]
+            metrics = _top_level_metrics(
+                pos_examples, predictions, graph, model.training_keys
+            )
+            accuracy = metrics["top1_accuracy"] or 0.0
+            beats_mfs = accuracy > pos_mfs_accuracy + 1e-12
+            rank = (float(beats_mfs), accuracy)
+            pos_trials.append({
+                "parameters": dict(parameters),
+                "development_top1_accuracy": accuracy,
+                "development_beats_mfs": beats_mfs,
+            })
+            if pos_selected_rank is None or rank > pos_selected_rank:
+                pos_selected_rank = rank
+                pos_selected = dict(parameters)
+        if pos_selected is None:
+            raise RuntimeError(
+                f"no contextual log-odds configuration selected for POS {part_of_speech!r}"
+            )
+        selected_by_pos[part_of_speech] = pos_selected
+        pos_selection_summary[part_of_speech] = {
+            "examples": len(pos_examples),
+            "mfs_top1_accuracy": pos_mfs_accuracy,
+            "selected_top1_accuracy": max(
+                trial["development_top1_accuracy"] for trial in pos_trials
+            ),
+            "beats_mfs": max(
+                trial["development_beats_mfs"] for trial in pos_trials
+            ),
+            "parameters": pos_selected,
+            "trials": pos_trials,
+        }
+
+    def predict_contextual(example: WordSenseExample) -> SensePrediction:
+        return model.predict(
+            example,
+            graph,
+            method="contextual_log_odds",
+            **selected,
+            pos_parameters=selected_by_pos,
+        )
+
+    tuned_selection_predictions = [
+        predict_contextual(example) for example in selection_dev
+    ]
+    tuned_selection_metrics = _top_level_metrics(
+        selection_dev, tuned_selection_predictions, graph, model.training_keys
+    )
+    print(
+        "[semcor-wsd] POS-specific context tuning: "
+        + ", ".join(
+            f"{pos}={summary['selected_top1_accuracy']:.4f}/"
+            f"MFS={summary['mfs_top1_accuracy']:.4f}"
+            for pos, summary in sorted(pos_selection_summary.items())
+        ),
+        flush=True,
+    )
+
     # Build correctness features on development documents outside the model-selection fold.
     # Each threshold-validation score will be produced by a calibrator trained on
     # other calibration documents (document-level out-of-fold calibration).
     phase_started = perf_counter()
     calibrator_base_predictions = [
-        model.predict(example, graph, method="contextual_log_odds", **selected)
-        for example in calibrator_dev
+        predict_contextual(example) for example in calibrator_dev
     ]
     calibrator_mfs_predictions = [
         model.predict(example, graph, method="mfs")
@@ -1656,8 +1764,7 @@ def evaluate_methods(
         model.predict(example, graph, method="contextual_nb") for example in dev
     ]
     log_odds_dev_predictions = [
-        model.predict(example, graph, method="contextual_log_odds", **selected)
-        for example in dev
+        predict_contextual(example) for example in dev
     ]
     log_odds_dev_features = [
         _prediction_quality_features(example, prediction, mfs, nb, model, graph)
@@ -1704,17 +1811,20 @@ def evaluate_methods(
     selection_summary = {
         "method": "contextual_log_odds",
         "parameters": selected,
+        "parameters_by_pos": selected_by_pos,
+        "pos_selection": pos_selection_summary,
         "development_top1_accuracy": selected_dev_accuracy,
         "mfs_development_top1_accuracy": mfs_dev_accuracy,
         "beats_mfs_on_development": selected_dev_accuracy > mfs_dev_accuracy + 1e-12,
-        "selection_partition_top1_accuracy": max(
+        "selection_partition_top1_accuracy": tuned_selection_metrics["top1_accuracy"],
+        "shared_parameter_baseline_selection_top1_accuracy": max(
             trial["development_top1_accuracy"] for trial in selection_trials
         ),
         "mfs_selection_partition_top1_accuracy": mfs_selection_accuracy,
         "selection_policy": (
-            "choose by source-document-held-out selection-partition top-1 accuracy; "
-            "fit correctness calibration and select coverage threshold on separate "
-            "document-disjoint development partitions"
+            "choose shared fallback and POS-specific settings by source-document-held-out "
+            "selection-partition top-1 accuracy; fit correctness calibration and select "
+            "coverage threshold on separate document-disjoint development partitions"
         ),
         "trials": selection_trials,
         "selected_using": "development_selection_partition_only",
@@ -1737,8 +1847,7 @@ def evaluate_methods(
         model.predict(example, graph, method="contextual_nb") for example in test
     ]
     log_odds_test_predictions = [
-        model.predict(example, graph, method="contextual_log_odds", **selected)
-        for example in test
+        predict_contextual(example) for example in test
     ]
     log_odds_test_features = [
         _prediction_quality_features(example, prediction, mfs, nb, model, graph)

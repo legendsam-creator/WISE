@@ -165,6 +165,69 @@ def test_sparse_context_model_uses_context_and_returns_only_wordnet_candidates()
     assert {item[0] for item in finance_prediction.ranked_synsets} <= {"finance", "river"}
 
 
+def test_log_odds_prediction_routes_to_part_of_speech_specific_parameters():
+    graph = _graph()
+    train = [
+        _example(f"finance-{index}", "press_reportage", "finance",
+                 ["w:common", "L1:loan", "p:n:loan"], ["common", "loan"])
+        for index in range(6)
+    ] + [
+        _example(f"river-{index}", "fiction_general", "river",
+                 ["w:common", "L1:water", "p:n:water"], ["common", "water"])
+        for index in range(4)
+    ]
+    model = SparseSenseDisambiguator()
+    model.fit(train, graph)
+    sample = _example(
+        "pos-routed", "learned", "river",
+        ["w:common", "L1:water", "p:n:water"], ["common", "water"]
+    )
+    overrides = {
+        "n": {
+            "feature_alpha": 0.5,
+            "prior_weight": 0.35,
+            "context_scale": 1.0,
+            "word_weight": 0.65,
+            "position_weight": 1.25,
+            "pos_weight": 0.75,
+        }
+    }
+    routed = model.predict(
+        sample,
+        graph,
+        method="contextual_log_odds",
+        pos_parameters=overrides,
+    )
+    explicit = model.predict(
+        sample,
+        graph,
+        method="contextual_log_odds",
+        **overrides["n"],
+    )
+    assert routed == explicit
+
+
+def test_log_odds_prediction_rejects_unknown_pos_parameter_names():
+    graph = _graph()
+    model = SparseSenseDisambiguator()
+    model.fit([
+        _example("finance-a", "press_reportage", "finance", ["w:loan"], ["loan"]),
+        _example("river-a", "fiction_general", "river", ["w:water"], ["water"]),
+    ], graph)
+    sample = _example("new", "learned", "finance", ["w:loan"], ["loan"])
+    try:
+        model.predict(
+            sample,
+            graph,
+            method="contextual_log_odds",
+            pos_parameters={"n": {"unknown_weight": 2.0}},
+        )
+    except ValueError as exc:
+        assert "unknown_weight" in str(exc)
+    else:
+        raise AssertionError("unknown POS-specific parameter was accepted")
+
+
 def test_document_log_odds_can_override_a_stronger_mfs_prior_with_context():
     graph = _graph()
     train = [
