@@ -467,6 +467,10 @@ def compare_adaptive_to_random_on_semcor(
         int(payload.gold_synset_id in item.candidates)
         for item, payload in train_rows
     )
+    train_all_target_covered = sum(
+        int(payload.gold_synset_id in item.candidates)
+        for item, payload in all_train_rows
+    )
     if len({item.example_id for item in train_items}) != len(train_items):
         raise ValueError("training example IDs must be unique")
     payload_by_id = {item.example_id: payload for item, payload in train_rows}
@@ -691,6 +695,9 @@ def compare_adaptive_to_random_on_semcor(
             ),
             "training_gold_in_candidate_coverage_for_queryable_examples": (
                 train_target_covered / len(train_items)
+            ),
+            "training_gold_in_candidate_coverage_all_annotations": (
+                train_all_target_covered / len(all_train_rows)
             ),
             "development_examples": len(dev_rows),
             "development_gold_in_candidate_coverage": (
