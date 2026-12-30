@@ -105,7 +105,7 @@ def _split_metrics(split, learned_signatures, *, name):
         has_view = bool(views)
         has_multiple = any(len(case.views) > 1 for case in pair_cases_for_gold)
         supported = any(
-            view.signature_key in learned_signatures.get(relation, set())
+            view.signature_key in learned_signatures
             for view in views
         )
         gold_with_view += int(has_view)
@@ -187,48 +187,33 @@ def run(
         ),
     }
 
-    # A structural signature is attached to a relation label only when it occurs
-    # on an annotated participant pair in training. Its support is counted by
-    # distinct documents, never by repeated sentences within one paper.
-    signature_documents = defaultdict(lambda: defaultdict(set))
+    # Learn reusable syntactic frame signatures without attaching SciER
+    # relation labels to a predicate frame: those labels identify participants,
+    # not the correct predicate attachment. Support is document-balanced.
+    signature_documents: dict[str, set[str]] = defaultdict(set)
     training_gold_pairs_with_views = 0
-    for document_id, sentence_id, left_id, right_id, relation, _evidence_id, _sentence in prepared_splits["train"]["gold_pairs"]:
+    for document_id, sentence_id, left_id, right_id, _relation, _evidence_id, _sentence in prepared_splits["train"]["gold_pairs"]:
         pair_cases = prepared_splits["train"]["lookup"].get(
             (document_id, sentence_id, left_id, right_id), ()
         )
-        views = tuple(
-            view for case in pair_cases for view in case.views
-        )
-        if not views:
-            continue
-        training_gold_pairs_with_views += 1
-        for view in views:
-            signature_documents[relation][view.signature_key].add(document_id)
+        if any(case.views for case in pair_cases):
+            training_gold_pairs_with_views += 1
+    for case in prepared_splits["train"]["cases"]:
+        for view in case.views:
+            signature_documents[view.signature_key].add(case.document_id)
 
     learned_signatures = {
-        relation: {
-            signature
-            for signature, documents in patterns.items()
-            if len(documents) >= min_signature_support_documents
-        }
-        for relation, patterns in signature_documents.items()
+        signature
+        for signature, documents in signature_documents.items()
+        if len(documents) >= min_signature_support_documents
     }
-    all_labels = sorted({
-        relation
-        for split in prepared_splits.values()
-        for *_prefix, relation, _evidence, _sentence in split["gold_pairs"]
-    })
-    signature_summary = {}
-    for relation in all_labels:
-        patterns = signature_documents.get(relation, {})
-        learned = learned_signatures.get(relation, set())
-        signature_summary[relation] = {
-            "candidate_signatures": len(patterns),
-            "signatures_meeting_document_support": len(learned),
-            "max_document_support": max(
-                (len(value) for value in patterns.values()), default=0
-            ),
-        }
+    signature_summary = {
+        "candidate_signatures": len(signature_documents),
+        "signatures_meeting_document_support": len(learned_signatures),
+        "max_document_support": max(
+            (len(value) for value in signature_documents.values()), default=0
+        ),
+    }
 
     split_metrics = {
         name: _split_metrics(
@@ -251,7 +236,7 @@ def run(
             "entity_type_grounder_fit_on": "training split only",
             "training_entity_type_predictions": "leave-current-document-out",
             "view_generation": "dependency arguments and aligned mention spans only; no relation labels used to create views",
-            "signature_learning": "annotated training participant pairs only; support counted by distinct source documents",
+            "signature_learning": "all training predicate-frame views, without relation-label assignment; support counted by distinct source documents",
             "minimum_signature_support_documents": min_signature_support_documents,
             "validation_test_and_ood_labels_used_for_learning": False,
         },
@@ -259,7 +244,7 @@ def run(
             "participant_pairs": len(prepared_splits["train"]["lookup"]),
             "gold_relation_pairs": len(prepared_splits["train"]["gold_pairs"]),
             "gold_relation_pairs_with_at_least_one_view": training_gold_pairs_with_views,
-            "relations": signature_summary,
+            "structural_signatures": signature_summary,
         },
         "heldout": split_metrics,
         "promotion": {
