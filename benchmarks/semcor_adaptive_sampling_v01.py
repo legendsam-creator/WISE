@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import time
+from hashlib import sha256
 from pathlib import Path
 
 from benchmarks.semcor_wsd_v16 import load_semcor
@@ -20,7 +21,8 @@ from wise_n.word_sense_v16 import SEM_COR_COMMIT, SEM_COR_SOURCE
 from wise_n.wordnet_semantics_v15 import WORDNET_RELEASE, WordNetLexicalGraph
 
 
-DEFAULT_BUDGET_RATIOS = (0.02, 0.05, 0.10, 0.20, 0.40, 0.70, 1.0)
+DEFAULT_BUDGET_RATIOS = (0.05, 0.10, 0.30, 1.0)
+MAX_QUERY_POOL_EXAMPLES = 4000
 DEFAULT_RANDOM_SEEDS = (11, 29, 47)
 
 
@@ -68,18 +70,38 @@ def evaluate(semcor_root: Path, wordnet_path: Path) -> dict:
     )
     if queryable_train_count <= 0:
         raise ValueError("SemCor train split has no examples with a WordNet lemma/POS candidate set")
-    budgets = _budget_counts(queryable_train_count)
+    # The corpus is parsed once in full, but the active-query universe is
+    # deterministically capped to bound repeated model scoring. The order is a
+    # hash of source-derived IDs only; neither labels nor model predictions
+    # influence which real examples enter this shared pool.
+    queryable_items = tuple(
+        item for item in train_items if item.candidate_count > 0
+    )
+    query_pool_items = tuple(sorted(
+        queryable_items,
+        key=lambda item: (
+            sha256(
+                f"WISE-SemCor-query-pool-v1:{item.example_id}".encode("utf-8")
+            ).digest(),
+            item.example_id,
+        ),
+    )[:MAX_QUERY_POOL_EXAMPLES])
+    query_pool_count = len(query_pool_items)
+    if query_pool_count <= 0:
+        raise ValueError("SemCor train split has no queryable examples in the experiment pool")
+
+    budgets = _budget_counts(query_pool_count)
     primary_budget = max(
         1,
-        min(queryable_train_count, round(queryable_train_count * 0.10)),
+        min(query_pool_count, round(query_pool_count * 0.10)),
     )
     if primary_budget not in budgets:
         budgets = tuple(sorted(set(budgets) | {primary_budget}))
-    test_budgets = tuple(sorted({primary_budget, queryable_train_count}))
+    test_budgets = tuple(sorted({primary_budget, query_pool_count}))
 
     experiment_started = time.perf_counter()
     comparison = compare_adaptive_to_random_on_semcor(
-        train_items,
+        query_pool_items,
         dev_items,
         test_items,
         graph,
@@ -118,10 +140,19 @@ def evaluate(semcor_root: Path, wordnet_path: Path) -> dict:
             "sentences": corpus_stats["sentences"],
             "sense_annotations": corpus_stats["annotations"],
             "usable_examples": {
-                "train": len(train_items),
+                "train_all_annotations": len(train_items),
                 "train_queryable_from_lemma_pos_inventory": queryable_train_count,
+                "train_experiment_query_pool": query_pool_count,
                 "development": len(dev_items),
                 "test": len(test_items),
+            },
+            "experiment_query_pool": {
+                "limit": MAX_QUERY_POOL_EXAMPLES,
+                "selected_examples": query_pool_count,
+                "sampling": "stable SHA-256 order of source-derived example IDs",
+                "uses_gold_labels": False,
+                "same_pool_for_adaptive_and_random_arms": True,
+                "all_queryable_training_examples_available": queryable_train_count,
             },
             "unsupported_pos_or_lemma": corpus_stats.get("unsupported_pos_or_lemma", 0),
             "yaml_loader": yaml_loader,
@@ -152,9 +183,10 @@ def evaluate(semcor_root: Path, wordnet_path: Path) -> dict:
             "corpus_files_uploaded": False,
             "scope": (
                 "Measures sample efficiency for lexical word-sense selection on "
-                "the annotated content words and source documents in SemCor. It "
-                "does not measure complete sentence understanding or open-domain "
-                "English generalisation."
+                "a fixed, label-independently sampled pool of real SemCor training "
+                "examples, with the complete document-held-out development and "
+                "test splits. It does not measure complete sentence understanding "
+                "or open-domain English generalisation."
             ),
         },
         "limitations": [
@@ -162,6 +194,7 @@ def evaluate(semcor_root: Path, wordnet_path: Path) -> dict:
             "The benchmark compares selection policies for the existing sparse WSD learner; it does not show that all WISE linguistic capabilities improve.",
             "The adaptive arm uses current-model contextual NB and WordNet gloss-overlap predictions, plus predicted-sense diversity and unseen-lemma novelty.",
             "Gold labels are used only after a training query is selected and during held-out scoring; unselected gold labels are not read by the selection scorer.",
+            "The experiment query pool is capped at 4,000 real training examples selected by a stable hash of source-derived IDs, so the adaptive and random arms share the exact same candidate universe; the complete SemCor development and test splits remain intact.",
             "Only aggregate metrics and opaque hashed example identifiers are reported; no corpus sentence text is emitted.",
         ],
     }
@@ -183,8 +216,9 @@ def main() -> None:
     summary = report["experiment"]["paired_test_summary"]
     print(json.dumps({
         "schema": report["schema"],
-        "train_examples": report["corpus"]["usable_examples"]["train"],
+        "train_examples_all_annotations": report["corpus"]["usable_examples"]["train_all_annotations"],
         "queryable_train_examples": report["corpus"]["usable_examples"]["train_queryable_from_lemma_pos_inventory"],
+        "query_pool_examples": report["corpus"]["usable_examples"]["train_experiment_query_pool"],
         "dev_examples": report["corpus"]["usable_examples"]["development"],
         "test_examples": report["corpus"]["usable_examples"]["test"],
         "primary_budget": report["experiment"]["protocol"]["primary_budget"],
