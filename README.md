@@ -277,4 +277,4 @@ The release gate adds a 400-case, two-domain synthetic compositional benchmark a
 
 **Important:** CLINC150 measures intent-level classification, not full semantic parsing or task execution. The concept and operator tests are graph-based program-induction experiments using labeled examples, not unsupervised concept discovery. Final performance claims remain pending the full v1.4 Actions report.
 
-See [v1.4 design and evaluation](docs/WISE-N-v1.4-generalisation.md). The v1.4 research branch is [research/v1.4-generalisation-and-logic](https://github.com/legendsam-creator/WISE/tree/research/v1.4-generalisation-and-logic).
+See the [v1.4 design](docs/WISE-N-v1.4-generalisation.md) and [inspected results](docs/WISE-N-v1.4-results.md). The v1.4 research branch is [research/v1.4-generalisation-and-logic](https://github.com/legendsam-creator/WISE/tree/research/v1.4-generalisation-and-logic).
