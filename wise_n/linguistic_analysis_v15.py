@@ -74,8 +74,12 @@ def parse_conllu(text: str) -> tuple[ConlluSentence, ...]:
             raise ValueError("malformed CoNLL-U row: expected 10 tab-separated fields")
         if not fields[0].isdigit():
             continue
+        # Some learner corpora intentionally redact FORM and LEMMA as "_"
+        # while retaining UPOS, FEATS and dependency annotations. Preserve those
+        # rows for syntax learning; the morphology learner independently filters
+        # placeholders with _WORD_RE.
         form, lemma = fields[1], fields[2]
-        if not form or not lemma or lemma == "_":
+        if not form or not lemma:
             continue
         try:
             head = int(fields[6]) if fields[6] != "_" else 0

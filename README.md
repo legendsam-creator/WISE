@@ -278,3 +278,9 @@ The release gate adds a 400-case, two-domain synthetic compositional benchmark a
 **Important:** CLINC150 measures intent-level classification, not full semantic parsing or task execution. The concept and operator tests are graph-based program-induction experiments using labeled examples, not unsupervised concept discovery. Final performance claims remain pending the full v1.4 Actions report.
 
 See the [v1.4 design](docs/WISE-N-v1.4-generalisation.md) and [inspected results](docs/WISE-N-v1.4-results.md). The v1.4 research branch is [research/v1.4-generalisation-and-logic](https://github.com/legendsam-creator/WISE/tree/research/v1.4-generalisation-and-logic).
+
+## WISE-N v1.5 — linguistic structure and unfamiliar-domain transfer
+
+The v1.5 research branch adds morphology-aware lexical grounding, evidence-labelled lexical relations, and a grammar-construction inventory. Its external audit uses the word-visible English Web Treebank for suffixal morphology and the word-redacted English-ESL treebank for learner-grammar pattern coverage. These are distinct evaluations; neither is a full natural-language understanding benchmark.
+
+See [the v1.5 linguistic design and evaluation protocol](docs/WISE-N-v1.5-linguistic-analysis.md).

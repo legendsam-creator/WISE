@@ -13,13 +13,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: wise-n-v15-\${{ github.ref }}
+  group: wise-n-v15-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   regression:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     env:
       OPENBLAS_NUM_THREADS: "1"
       OMP_NUM_THREADS: "1"
@@ -35,37 +35,53 @@ jobs:
       - name: Install runtime dependencies
         run: python -m pip install -r requirements.txt
       - name: Run full regression suite under 2 GiB virtual-memory cap
-        run: ulimit -v 2097152; python -m pytest -q
+        run: |
+          ulimit -v 2097152
+          python -m pytest -q
 
   external-ud-linguistic-audit:
     needs: regression
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     env:
       OPENBLAS_NUM_THREADS: "1"
       OMP_NUM_THREADS: "1"
       MKL_NUM_THREADS: "1"
+      PYTHONHASHSEED: "0"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install runtime dependencies
-        run: python -m pip install -r requirements.txt
-      - name: Download pinned English-ESL training and held-out splits
+      - name: Download pinned word-visible English morphology and learner-English syntax corpora
         run: |
-          mkdir -p data/external results
-          BASE="https://raw.githubusercontent.com/UniversalDependencies/UD_English-ESL/c5a0fbc001a5582f2c5e4c26e9f22a060e277aca"
-          curl --fail --location --silent --show-error "$BASE/en_esl-ud-train.conllu" -o data/external/en_esl-ud-train.conllu
-          curl --fail --location --silent --show-error "$BASE/en_esl-ud-test.conllu" -o data/external/en_esl-ud-test.conllu
-      - name: Learn morphology on train split and audit unseen lemmas on test split
+          set -euo pipefail
+          mkdir -p data/external/ewt data/external/esl results
+          EWT="https://raw.githubusercontent.com/UniversalDependencies/UD_English-EWT/491be069d36e378f67c29f183699eea88308ea42"
+          ESL="https://raw.githubusercontent.com/UniversalDependencies/UD_English-ESL/c5a0fbc001a5582f2c5e4c26e9f22a060e277aca"
+          curl --fail --location --silent --show-error "$EWT/en_ewt-ud-train.conllu" -o data/external/ewt/train.conllu
+          curl --fail --location --silent --show-error "$EWT/en_ewt-ud-test.conllu" -o data/external/ewt/test.conllu
+          curl --fail --location --silent --show-error "$EWT/LICENSE.txt" -o data/external/ewt/LICENSE.txt
+          curl --fail --location --silent --show-error "$ESL/en_esl-ud-train.conllu" -o data/external/esl/train.conllu
+          curl --fail --location --silent --show-error "$ESL/en_esl-ud-test.conllu" -o data/external/esl/test.conllu
+          curl --fail --location --silent --show-error "$ESL/LICENSE.txt" -o data/external/esl/LICENSE.txt
+          grep -q "Attribution-ShareAlike 4.0 International" data/external/ewt/LICENSE.txt
+          grep -q "Attribution-ShareAlike 4.0 International" data/external/esl/LICENSE.txt
+          test "$(wc -c < data/external/ewt/train.conllu)" -gt 1000000
+          test "$(wc -c < data/external/esl/train.conllu)" -gt 1000000
+      - name: Train morphology on visible forms and test unseen lemmas; audit learner grammar separately
         run: |
           ulimit -v 2097152
-          python -m benchmarks.ud_english_esl_v15 --train data/external/en_esl-ud-train.conllu --test data/external/en_esl-ud-test.conllu --output results/ud_english_esl_v15_report.json
+          python -m benchmarks.ud_english_esl_v15 \
+            --morph-train data/external/ewt/train.conllu \
+            --morph-test data/external/ewt/test.conllu \
+            --syntax-train data/external/esl/train.conllu \
+            --syntax-test data/external/esl/test.conllu \
+            --output results/wise_v15_linguistic_report.json
       - name: Upload aggregate metrics only
         uses: actions/upload-artifact@v4
         with:
-          name: wise-v15-ud-english-esl-linguistic-report
-          path: results/ud_english_esl_v15_report.json
+          name: wise-v15-ud-linguistic-report
+          path: results/wise_v15_linguistic_report.json
           if-no-files-found: error
           retention-days: 90
