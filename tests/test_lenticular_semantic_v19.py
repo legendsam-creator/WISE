@@ -90,8 +90,8 @@ def test_model_selects_one_view_when_document_disjoint_evidence_separates_it():
 
 def test_engine_preserves_competing_views_and_reports_ambiguity_without_evidence():
     alternatives = (
-        _view("heldout-document", "view-a", "nsubj>obl", "with>-", predicate_id="p-a"),
-        _view("heldout-document", "view-b", "nsubj>obl", "with>-", predicate_id="p-b"),
+        _view("heldout-document", "view-a", "nsubj>obl", "with>-", predicate_id="shared-predicate"),
+        _view("heldout-document", "view-b", "nsubj>obl", "with>-", predicate_id="shared-predicate"),
     )
     decision = LenticularSemanticEngine().evaluate(_case(alternatives))
 
