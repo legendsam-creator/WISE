@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Sequence
 
 from .robust_induction_v06 import (
@@ -29,6 +29,29 @@ def _canonical(value) -> str:
 
 def _digest(value) -> str:
     return hashlib.sha256(_canonical(value).encode("utf-8")).hexdigest()
+
+
+_CONCEPT_PROMOTION_SEAL = object()
+_OPERATOR_PROMOTION_SEAL = object()
+
+
+def _validation_digest(fingerprint: str, metrics: "ClassificationMetrics",
+                       accepted: bool, reason: str) -> str:
+    return _digest({
+        "fingerprint": fingerprint,
+        "metrics": {
+            "true_positive": metrics.true_positive,
+            "false_positive": metrics.false_positive,
+            "true_negative": metrics.true_negative,
+            "false_negative": metrics.false_negative,
+            "precision": metrics.precision,
+            "recall": metrics.recall,
+            "accuracy": metrics.accuracy,
+            "examples": metrics.examples,
+        },
+        "accepted": accepted,
+        "reason": reason,
+    })
 
 
 @dataclass(frozen=True)
@@ -92,8 +115,15 @@ class PromotedConcept:
     name: str
     rule: RelationalConcept
     validation: ConceptValidation
+    _promotion_seal: object = field(default=None, repr=False, compare=False)
+
+    @property
+    def executable(self) -> bool:
+        return self._promotion_seal is _CONCEPT_PROMOTION_SEAL
 
     def matches(self, world: World, node_id: str) -> bool:
+        if not self.executable:
+            raise PermissionError("concept has not passed the learner's validation promotion gate")
         return self.rule.matches(world, node_id)
 
 
@@ -118,6 +148,7 @@ class ExampleConceptLearner:
             max_patterns=max_patterns,
         )
         self.require_perfect_validation = require_perfect_validation
+        self._validated_certificates: set[str] = set()
 
     @staticmethod
     def _fingerprint(rule: RelationalConcept) -> str:
@@ -164,7 +195,12 @@ class ExampleConceptLearner:
             if accepted else
             "rejected: validation failed to cover positives or reject counterexamples"
         )
-        return ConceptValidation(proposal.fingerprint, metrics, accepted, reason)
+        report = ConceptValidation(proposal.fingerprint, metrics, accepted, reason)
+        if accepted:
+            self._validated_certificates.add(
+                _validation_digest(proposal.fingerprint, metrics, accepted, reason)
+            )
+        return report
 
     def promote(
         self,
@@ -175,7 +211,15 @@ class ExampleConceptLearner:
             raise ValueError("validation certificate belongs to a different concept proposal")
         if not validation.accepted:
             raise ValueError("concept proposal cannot be promoted without passing validation")
-        return PromotedConcept(proposal.name, proposal.rule, validation)
+        certificate = _validation_digest(
+            validation.proposal_fingerprint, validation.metrics,
+            validation.accepted, validation.reason,
+        )
+        if certificate not in self._validated_certificates:
+            raise ValueError("concept validation certificate was not issued by this learner")
+        return PromotedConcept(
+            proposal.name, proposal.rule, validation, _CONCEPT_PROMOTION_SEAL
+        )
 
     def evaluate_heldout(
         self,
@@ -324,9 +368,15 @@ class PromotedOperator:
     name: str
     path: PathPattern
     validation: OperatorValidation
-    executable: bool = True
+    _promotion_seal: object = field(default=None, repr=False, compare=False)
+
+    @property
+    def executable(self) -> bool:
+        return self._promotion_seal is _OPERATOR_PROMOTION_SEAL
 
     def apply(self, world: World, source_id: str, target_id: str) -> bool:
+        if not self.executable:
+            raise PermissionError("operator has not passed the discovery validation promotion gate")
         return _path_connects(world, source_id, target_id, self.path)
 
 
@@ -344,6 +394,7 @@ class ReasoningOperatorDiscovery:
             raise ValueError("max_depth must be positive")
         self.max_depth = max_depth
         self.require_perfect_validation = require_perfect_validation
+        self._validated_certificates: set[str] = set()
 
     def propose(
         self,
@@ -402,7 +453,12 @@ class ReasoningOperatorDiscovery:
             if accepted else
             "rejected: validation failed to generalise or accepted a counterexample"
         )
-        return OperatorValidation(hypothesis.fingerprint, metrics, accepted, reason)
+        report = OperatorValidation(hypothesis.fingerprint, metrics, accepted, reason)
+        if accepted:
+            self._validated_certificates.add(
+                _validation_digest(hypothesis.fingerprint, metrics, accepted, reason)
+            )
+        return report
 
     def promote(
         self,
@@ -413,7 +469,15 @@ class ReasoningOperatorDiscovery:
             raise ValueError("validation certificate belongs to a different operator")
         if not validation.accepted:
             raise ValueError("operator cannot execute before passing validation")
-        return PromotedOperator(hypothesis.name, hypothesis.path, validation)
+        certificate = _validation_digest(
+            validation.hypothesis_fingerprint, validation.metrics,
+            validation.accepted, validation.reason,
+        )
+        if certificate not in self._validated_certificates:
+            raise ValueError("operator validation certificate was not issued by this discovery instance")
+        return PromotedOperator(
+            hypothesis.name, hypothesis.path, validation, _OPERATOR_PROMOTION_SEAL
+        )
 
     def evaluate_heldout(
         self,
