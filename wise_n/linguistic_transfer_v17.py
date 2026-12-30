@@ -17,7 +17,7 @@ from .linguistic_analysis_v15 import ConlluSentence, MorphemeRuleLearner
 from .wordnet_semantics_v15 import WordNetLexicalGraph, normalize_lemma
 
 LINGUISTIC_TRANSFER_SCHEMA = "WISE.LinguisticTransfer.v1"
-_TOKEN_RE = re.compile(r"[A-Za-z]+(?:['’][A-Za-z]+)?|[0-9]+|[^\w\s]", re.UNICODE)
+_TOKEN_RE = re.compile(r"[A-Za-z]+(?:['’][A-Za-z]+)?|[0-9]+(?:[.,][0-9]+)*|[^\w\s]", re.UNICODE)
 _WORD_RE = re.compile(r"^[a-z]+$")
 _WORDNET_POS = {
     "NOUN": "n", "PROPN": "n", "VERB": "v", "ADJ": "a", "ADV": "r",
@@ -161,6 +161,8 @@ class EnglishLinguisticTransfer:
         self._hypernym_cache: dict[str, tuple[str, ...]] = {}
         self._synonym_cache: dict[str, tuple[str, ...]] = {}
         self._role_index_cache: dict[str, dict[str, frozenset[str]]] | None = None
+        self._role_index_diagnostics: dict | None = None
+        self._role_match_counts: Counter[str] = Counter()
         self._participant_lineage_cache: dict[str, dict[str, int]] = {}
         # Predicate-specific valency learned only from explicit UD dependencies.
         self.verb_occurrences: Counter[str] = Counter()
@@ -289,92 +291,287 @@ class EnglishLinguisticTransfer:
     def _arguments(
         self, tokens: Sequence[TransferToken]
     ) -> tuple[ArgumentHypothesis, ...]:
-        """Infer bounded predicate arguments using UD-learned frames and PP attachment.
+        """Infer arguments within bounded clause spans, not a flat token window.
 
-        Word order proposes candidates; observed predicate valency and
-        predicate–adposition evidence adjust confidence. A PP following an
-        object is not attached to the verb merely because it is nearby.
+        Clause segmentation prevents arguments crossing punctuation, subordinate
+        markers and coordinated predicates. Shared arguments in coordination are
+        explicit inferred hypotheses, distinct from direct basic-UD attachments.
         """
-        arguments: dict[tuple[int, int, str], ArgumentHypothesis] = {}
+        if not tokens:
+            return ()
+
         nominal = {"NOUN", "PROPN", "PRON"}
-        for verb in tokens:
-            if verb.upos != "VERB":
+        hard_punctuation = {".", "!", "?", ";", ":"}
+
+        def nearest_verb(start: int, end: int, reverse: bool = False) -> int | None:
+            indices = range(end - 1, start - 1, -1) if reverse else range(start, end)
+            for index in indices:
+                if tokens[index].upos == "VERB":
+                    return index
+            return None
+
+        # Each separator stores the last token in the left clause and the first
+        # token in the right clause. Connector tokens themselves are not candidates.
+        separators: list[tuple[int, int, str, int | None, int | None]] = []
+        sentence_start = 0
+        for index, token in enumerate(tokens):
+            surface = token.surface.casefold()
+            if token.upos == "PUNCT" and surface in hard_punctuation:
+                separators.append((index, index + 1, "sentence", None, None))
+                sentence_start = index + 1
                 continue
 
-            subject = None
-            for candidate in reversed(tokens[max(0, verb.index - 8):verb.index]):
-                if candidate.upos in {"PUNCT", "CCONJ", "SCONJ", "VERB"}:
-                    break
-                if candidate.upos == "ADP":
-                    break
-                if candidate.upos in nominal:
-                    subject = candidate
-                    break
-            if subject is not None:
-                confidence, source = self._edge_confidence(
-                    verb.upos, subject.upos, "nsubj", "left", 0.38
+            if token.upos == "PUNCT" and surface == ",":
+                left = nearest_verb(sentence_start, index, reverse=True)
+                next_hard = next(
+                    (
+                        j for j in range(index + 1, len(tokens))
+                        if tokens[j].upos == "PUNCT"
+                        and tokens[j].surface.casefold() in hard_punctuation
+                    ),
+                    len(tokens),
                 )
-                adjustment = self._verb_frame_adjustment(verb.lemma, "nsubj")
-                confidence = min(0.95, confidence + adjustment)
-                if adjustment:
-                    source = "ud_verb_frame_plus_order"
-                if confidence >= 0.42:
-                    arguments[(verb.index, subject.index, "nsubj")] = ArgumentHypothesis(
-                        verb.index, subject.index, "nsubj", confidence, source
-                    )
+                right = nearest_verb(index + 1, next_hard)
+                if left is not None and right is not None:
+                    separators.append((index, index + 1, "comma_clause", left, right))
+                continue
 
-            obj = None
-            for candidate in tokens[verb.index + 1:verb.index + 8]:
-                if candidate.upos in {"PUNCT", "CCONJ", "SCONJ", "VERB", "ADP"}:
-                    break
-                if candidate.upos in nominal:
-                    obj = candidate
-                    break
-            if obj is not None:
-                confidence, source = self._edge_confidence(
-                    verb.upos, obj.upos, "obj", "right", 0.35
-                )
-                adjustment = self._verb_frame_adjustment(verb.lemma, "obj")
-                confidence = min(0.95, confidence + adjustment)
-                if adjustment:
-                    source = "ud_verb_frame_plus_order"
-                if confidence >= 0.42:
-                    arguments[(verb.index, obj.index, "obj")] = ArgumentHypothesis(
-                        verb.index, obj.index, "obj", confidence, source
-                    )
+            is_connector = token.upos in {"CCONJ", "SCONJ"}
+            is_relative = surface in {"who", "whom", "whose", "which", "that"}
+            is_infinitive = (
+                token.upos == "ADP"
+                and surface == "to"
+                and index + 1 < len(tokens)
+                and tokens[index + 1].upos == "VERB"
+            )
+            if not (is_connector or is_relative or is_infinitive):
+                continue
 
-            for prep in tokens[verb.index + 1:verb.index + 10]:
-                if prep.upos in {"PUNCT", "CCONJ", "SCONJ", "VERB"}:
-                    break
+            right_bound = next(
+                (
+                    j for j in range(index + 1, len(tokens))
+                    if tokens[j].upos == "PUNCT"
+                    and tokens[j].surface.casefold() in hard_punctuation
+                ),
+                len(tokens),
+            )
+            left = nearest_verb(sentence_start, index, reverse=True)
+            right = nearest_verb(index + 1, right_bound)
+
+            # A relative clause can follow a nominal antecedent before any
+            # matrix verb (The device that failed...). Keep its pronoun inside
+            # the subordinate clause and do not require a left-side predicate.
+            prior_is_nominal = (
+                index > sentence_start
+                and tokens[index - 1].upos in {"NOUN", "PROPN", "PRON"}
+            )
+            is_relative_clause = is_relative and right is not None and prior_is_nominal
+            if is_relative_clause:
+                separators.append((index, index, "relative_clause", left, right))
+                continue
+
+            if left is None or right is None:
+                continue
+
+            right_start = index if is_infinitive else index + 1
+            kind = (
+                "coordination" if token.upos == "CCONJ"
+                else "subordination" if is_connector or is_relative
+                else "infinitive"
+            )
+            separators.append((index, right_start, kind, left, right))
+
+        separators.sort(key=lambda item: (item[0], item[1]))
+        spans: list[tuple[int, int]] = []
+        coordination_pairs: list[tuple[int, int]] = []
+        cursor = 0
+        for left_end, right_start, kind, left_verb, right_verb in separators:
+            left_end = max(cursor, left_end)
+            right_start = max(left_end, right_start)
+            if left_end > cursor:
+                spans.append((cursor, left_end))
+            if kind == "coordination" and left_verb is not None and right_verb is not None:
+                coordination_pairs.append((left_verb, right_verb))
+            cursor = max(cursor, right_start)
+        if cursor < len(tokens):
+            spans.append((cursor, len(tokens)))
+        if not spans:
+            spans = [(0, len(tokens))]
+
+        arguments: dict[tuple[int, int, str], ArgumentHypothesis] = {}
+        for span_start, span_end in spans:
+            predicates = [
+                index for index in range(span_start, span_end)
+                if tokens[index].upos == "VERB"
+            ]
+            if not predicates:
+                continue
+
+            # Mark PP heads before extracting direct arguments.
+            pp_targets: set[int] = set()
+            pp_by_marker: dict[int, int] = {}
+            for prep_index in range(span_start, span_end):
+                prep = tokens[prep_index]
                 if prep.upos != "ADP":
                     continue
-                target = None
-                for candidate in tokens[prep.index + 1:prep.index + 5]:
-                    if candidate.upos in {"PUNCT", "CCONJ", "SCONJ", "ADP", "VERB"}:
+                if (
+                    prep.surface.casefold() == "to"
+                    and prep_index + 1 < span_end
+                    and tokens[prep_index + 1].upos == "VERB"
+                ):
+                    continue
+                nominal_positions = []
+                for candidate_index in range(prep_index + 1, span_end):
+                    candidate = tokens[candidate_index]
+                    if candidate.upos in {
+                        "PUNCT", "CCONJ", "SCONJ", "ADP", "VERB"
+                    }:
                         break
                     if candidate.upos in nominal:
-                        target = candidate
-                        break
-                if target is None:
-                    continue
+                        nominal_positions.append(candidate_index)
+                if nominal_positions:
+                    target_index = nominal_positions[-1]
+                    pp_targets.add(target_index)
+                    pp_by_marker[prep_index] = target_index
 
-                verb_lemma = normalize_lemma(verb.lemma)
-                marker_support = self.verb_oblique_marker_counts.get(
-                    (verb_lemma, normalize_lemma(prep.lemma)), 0
+            for predicate_offset, verb_index in enumerate(predicates):
+                verb = tokens[verb_index]
+                left_start = (
+                    predicates[predicate_offset - 1] + 1
+                    if predicate_offset > 0 else span_start
                 )
-                confidence, source = self._edge_confidence(
-                    verb.upos, target.upos, "obl", "right", 0.28
+                right_end = (
+                    predicates[predicate_offset + 1]
+                    if predicate_offset + 1 < len(predicates) else span_end
                 )
-                adjustment = self._verb_frame_adjustment(verb.lemma, "obl")
-                if marker_support >= 2:
-                    adjustment += min(0.08, 0.02 + log(1.0 + marker_support) / 60.0)
-                confidence = min(0.95, confidence + adjustment)
-                if adjustment:
-                    source = "ud_verb_frame_plus_order"
-                if confidence >= 0.42:
-                    arguments[(verb.index, target.index, "obl")] = ArgumentHypothesis(
-                        verb.index, target.index, "obl", confidence, source, prep.lemma
+
+                subject = None
+                for candidate_index in range(verb_index - 1, left_start - 1, -1):
+                    candidate = tokens[candidate_index]
+                    if candidate.upos in {"PUNCT", "CCONJ", "SCONJ", "VERB"}:
+                        break
+                    relative_that = (
+                        candidate.surface.casefold() == "that"
+                        and candidate_index + 1 < verb_index
+                        and tokens[candidate_index + 1].upos == "VERB"
                     )
+                    if (
+                        candidate.upos in nominal or relative_that
+                    ) and candidate_index not in pp_targets:
+                        subject = candidate
+                        break
+
+                if subject is not None:
+                    confidence, source = self._edge_confidence(
+                        verb.upos, subject.upos, "nsubj", "left", 0.38
+                    )
+                    adjustment = self._verb_frame_adjustment(verb.lemma, "nsubj")
+                    confidence = min(0.95, confidence + adjustment)
+                    if adjustment:
+                        source = "ud_verb_frame_plus_clause"
+                    if confidence >= 0.42:
+                        arguments[(verb_index, subject.index, "nsubj")] = ArgumentHypothesis(
+                            verb_index, subject.index, "nsubj", confidence, source
+                        )
+
+                obj = None
+                for candidate_index in range(verb_index + 1, right_end):
+                    candidate = tokens[candidate_index]
+                    if candidate.upos in {"PUNCT", "CCONJ", "SCONJ", "VERB"}:
+                        break
+                    if candidate.upos in nominal and candidate_index not in pp_targets:
+                        obj = candidate
+                        break
+                if obj is not None:
+                    confidence, source = self._edge_confidence(
+                        verb.upos, obj.upos, "obj", "right", 0.35
+                    )
+                    adjustment = self._verb_frame_adjustment(verb.lemma, "obj")
+                    confidence = min(0.95, confidence + adjustment)
+                    if adjustment:
+                        source = "ud_verb_frame_plus_clause"
+                    if confidence >= 0.42:
+                        arguments[(verb_index, obj.index, "obj")] = ArgumentHypothesis(
+                            verb_index, obj.index, "obj", confidence, source
+                        )
+
+                for prep_index, target_index in pp_by_marker.items():
+                    if prep_index <= verb_index or target_index >= right_end:
+                        continue
+                    prep = tokens[prep_index]
+                    target = tokens[target_index]
+                    verb_lemma = normalize_lemma(verb.lemma)
+                    marker = normalize_lemma(prep.lemma)
+                    marker_support = self.verb_oblique_marker_counts.get(
+                        (verb_lemma, marker), 0
+                    )
+                    confidence, source = self._edge_confidence(
+                        verb.upos, target.upos, "obl", "right", 0.28
+                    )
+                    adjustment = self._verb_frame_adjustment(verb.lemma, "obl")
+                    if marker_support >= 2:
+                        adjustment += min(
+                            0.08, 0.02 + log(1.0 + marker_support) / 60.0
+                        )
+                    elif obj is not None:
+                        confidence -= 0.05
+                    confidence = min(0.95, confidence + adjustment)
+                    if adjustment:
+                        source = "ud_verb_frame_plus_clause"
+                    if confidence >= 0.42:
+                        arguments[(verb_index, target.index, "obl")] = ArgumentHypothesis(
+                            verb_index, target.index, "obl", confidence, source, prep.lemma
+                        )
+
+        # Coordinated predicates can share an unexpressed subject or object.
+        # Inferred arcs remain available as semantic evidence and are tagged so
+        # strict basic-UD dependency evaluation can exclude them.
+        for left_verb, right_verb in coordination_pairs:
+            left_subjects = [
+                item for item in arguments.values()
+                if item.head_index == left_verb and item.relation == "nsubj"
+            ]
+            right_subjects = [
+                item for item in arguments.values()
+                if item.head_index == right_verb and item.relation == "nsubj"
+            ]
+            if left_subjects and not right_subjects:
+                source = max(left_subjects, key=lambda item: item.confidence)
+                arguments[(right_verb, source.child_index, "nsubj")] = ArgumentHypothesis(
+                    right_verb, source.child_index, "nsubj",
+                    max(0.42, source.confidence * 0.90),
+                    "clause_coordination_inheritance",
+                )
+            elif right_subjects and not left_subjects:
+                source = max(right_subjects, key=lambda item: item.confidence)
+                arguments[(left_verb, source.child_index, "nsubj")] = ArgumentHypothesis(
+                    left_verb, source.child_index, "nsubj",
+                    max(0.42, source.confidence * 0.90),
+                    "clause_coordination_inheritance",
+                )
+
+            left_objects = [
+                item for item in arguments.values()
+                if item.head_index == left_verb and item.relation == "obj"
+            ]
+            right_objects = [
+                item for item in arguments.values()
+                if item.head_index == right_verb and item.relation == "obj"
+            ]
+            if left_objects and not right_objects:
+                source = max(left_objects, key=lambda item: item.confidence)
+                arguments[(right_verb, source.child_index, "obj")] = ArgumentHypothesis(
+                    right_verb, source.child_index, "obj",
+                    max(0.42, source.confidence * 0.85),
+                    "clause_coordination_inheritance",
+                )
+            elif right_objects and not left_objects:
+                source = max(right_objects, key=lambda item: item.confidence)
+                arguments[(left_verb, source.child_index, "obj")] = ArgumentHypothesis(
+                    left_verb, source.child_index, "obj",
+                    max(0.42, source.confidence * 0.85),
+                    "clause_coordination_inheritance",
+                )
 
         return tuple(sorted(
             arguments.values(),
@@ -593,12 +790,27 @@ class EnglishLinguisticTransfer:
         return lineage
 
     def _role_relation_index(self) -> dict[str, dict[str, frozenset[str]]]:
-        """Index explicit OEWN verb-participant links without conflating syntax and roles."""
+        """Index OEWN sense- and synset-level participant-role relations with diagnostics."""
         if self._role_index_cache is not None:
             return self._role_index_cache
+
         if self.graph is None:
+            self._role_index_diagnostics = {
+                "graph_available": False,
+                "relation_count": 0,
+                "relation_type_counts": {},
+                "recognized_role_relation_counts": {},
+                "recognized_role_edges": 0,
+                "usable_verb_participant_links": 0,
+                "indexed_verb_synsets": 0,
+                "indexed_participant_synsets": 0,
+                "missing_endpoints": 0,
+                "non_verb_noun_endpoints": 0,
+                "source_target_level_counts": {},
+            }
             self._role_index_cache = {}
             return self._role_index_cache
+
         aliases = {
             "agent": "agent",
             "patient": "patient",
@@ -612,15 +824,24 @@ class EnglishLinguisticTransfer:
             "target_direction": "destination",
             "source_direction": "source",
         }
+        relation_types: Counter[str] = Counter()
+        recognized_types: Counter[str] = Counter()
+        level_pairs: Counter[str] = Counter()
         grouped: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
+        recognized_edges = missing_endpoints = wrong_pos = 0
+
         for edge in self.graph.relations:
             raw = str(edge.relation).casefold()
+            relation_types[raw] += 1
             relation = raw[len("involved_"):] if raw.startswith("involved_") else raw
             role = aliases.get(relation)
             if role is None:
                 continue
+            recognized_types[raw] += 1
+            recognized_edges += 1
             source_level = edge.level
             target_level = edge.target_level or edge.level
+            level_pairs[f"{source_level}->{target_level}"] += 1
             source = (
                 self.graph.senses.get(edge.source_id)
                 if source_level == "sense"
@@ -632,7 +853,9 @@ class EnglishLinguisticTransfer:
                 else self.graph.synsets.get(edge.target_id)
             )
             if source is None or target is None:
+                missing_endpoints += 1
                 continue
+
             source_pos = source.part_of_speech
             target_pos = target.part_of_speech
             if source_pos == "v" and target_pos == "n":
@@ -640,14 +863,40 @@ class EnglishLinguisticTransfer:
             elif source_pos == "n" and target_pos == "v":
                 verb, participant = target, source
             else:
+                wrong_pos += 1
                 continue
+
             verb_synset = getattr(verb, "synset_id", None)
             participant_synset = getattr(participant, "synset_id", None)
             if verb_synset and participant_synset:
                 grouped[str(verb_synset)][role].add(str(participant_synset))
+
         self._role_index_cache = {
             verb: {role: frozenset(participants) for role, participants in roles.items()}
             for verb, roles in grouped.items()
+        }
+        participant_synsets = {
+            participant
+            for roles in self._role_index_cache.values()
+            for participants in roles.values()
+            for participant in participants
+        }
+        self._role_index_diagnostics = {
+            "graph_available": True,
+            "relation_count": len(self.graph.relations),
+            "relation_type_counts": dict(sorted(relation_types.items())),
+            "recognized_role_relation_counts": dict(sorted(recognized_types.items())),
+            "recognized_role_edges": recognized_edges,
+            "usable_verb_participant_links": sum(
+                len(participants)
+                for roles in self._role_index_cache.values()
+                for participants in roles.values()
+            ),
+            "indexed_verb_synsets": len(self._role_index_cache),
+            "indexed_participant_synsets": len(participant_synsets),
+            "missing_endpoints": missing_endpoints,
+            "non_verb_noun_endpoints": wrong_pos,
+            "source_target_level_counts": dict(sorted(level_pairs.items())),
         }
         return self._role_index_cache
 
@@ -688,18 +937,26 @@ class EnglishLinguisticTransfer:
         tokens: Sequence[TransferToken],
         arguments: Sequence[ArgumentHypothesis],
     ) -> set[str]:
-        """Emit relation-backed role candidates, never assert a semantic role from syntax alone."""
+        """Emit relation-backed role candidates and count each matching stage."""
         if self.graph is None or not arguments:
+            self._role_match_counts["arguments_without_graph_or_arguments"] += len(arguments)
             return set()
         role_index = self._role_relation_index()
         features: set[str] = set()
         for argument in arguments:
+            self._role_match_counts["arguments_considered"] += 1
             verb = tokens[argument.head_index]
             participant = tokens[argument.child_index]
             verb_senses = self.graph.senses_for(verb.lemma, "v")
             noun_senses = self.graph.senses_for(participant.lemma, "n")
+            if verb_senses:
+                self._role_match_counts["arguments_with_verb_sense"] += 1
+            if noun_senses:
+                self._role_match_counts["arguments_with_participant_sense"] += 1
             if not verb_senses or not noun_senses:
                 continue
+            self._role_match_counts["arguments_with_both_sense_types"] += 1
+
             noun_candidates: dict[str, int] = {}
             for noun_sense in noun_senses:
                 for synset_id, depth in self._participant_synset_lineage(
@@ -708,16 +965,20 @@ class EnglishLinguisticTransfer:
                     current_depth = noun_candidates.get(synset_id)
                     if current_depth is None or depth < current_depth:
                         noun_candidates[synset_id] = depth
+            self._role_match_counts["participant_candidate_synsets"] += len(noun_candidates)
+
             selected_verb = self._context_selected_synset(verb, tokens)
             selected_noun = self._context_selected_synset(participant, tokens)
+            if selected_verb is not None:
+                self._role_match_counts["context_selected_verb_sense"] += 1
+            if selected_noun is not None:
+                self._role_match_counts["context_selected_participant_sense"] += 1
             selected_noun_lineage = (
                 self._participant_synset_lineage(selected_noun)
                 if selected_noun is not None else {}
             )
 
-            allowed_roles: set[str]
             if argument.relation == "nsubj":
-                # A grammatical subject can be an agent or an affected participant.
                 allowed_roles = {"agent", "patient"}
             elif argument.relation == "obj":
                 allowed_roles = {"patient", "result"}
@@ -734,16 +995,23 @@ class EnglishLinguisticTransfer:
                     "on": {"location"},
                     "under": {"location"},
                     "near": {"location"},
-                }.get(argument.marker or "", set())
+                }.get(normalize_lemma(argument.marker or ""), set())
             if not allowed_roles:
+                self._role_match_counts["arguments_without_syntax_compatible_role"] += 1
                 continue
+            self._role_match_counts["arguments_with_syntax_compatible_role"] += 1
 
+            matched = False
             for verb_sense in verb_senses:
                 candidate_roles = role_index.get(verb_sense.synset_id, {})
+                if candidate_roles:
+                    self._role_match_counts["verb_senses_with_role_links"] += 1
                 for role in sorted(allowed_roles):
                     linked = set(noun_candidates) & candidate_roles.get(role, frozenset())
                     if not linked:
                         continue
+                    matched = True
+                    self._role_match_counts["role_synset_intersections"] += len(linked)
                     best_depth = min(noun_candidates[synset_id] for synset_id in linked)
                     features.add(f"role_candidate_{role}")
                     features.add(f"role_pair_{role}_{verb.lemma}_{participant.lemma}")
@@ -756,10 +1024,14 @@ class EnglishLinguisticTransfer:
                         selected_verb == verb_sense.synset_id
                         and bool(set(selected_noun_lineage) & linked)
                     ):
+                        self._role_match_counts["context_grounded_role_matches"] += 1
                         features.add(f"role_context_grounded_{role}")
                         features.add(
                             f"reason_role_context_grounded_{role}_{argument.relation}"
                         )
+            if matched:
+                self._role_match_counts["arguments_with_role_match"] += 1
+        self._role_match_counts["role_features_emitted"] += len(features)
         return features
 
 
@@ -835,6 +1107,8 @@ class EnglishLinguisticTransfer:
         )
 
     def summary(self) -> dict:
+        if self.graph is not None:
+            self._role_relation_index()
         return {
             "schema": LINGUISTIC_TRANSFER_SCHEMA,
             "training_sentences": self.training_sentences,
@@ -849,6 +1123,19 @@ class EnglishLinguisticTransfer:
             "learned_verb_oblique_marker_observations": sum(self.verb_oblique_marker_counts.values()),
             "root_pos_counts": dict(self.root_pos),
             "semantic_graph_release": self.graph.version if self.graph else None,
+            "argument_parser": {
+                "version": "clause-aware-v2",
+                "clause_scoped_candidates": True,
+                "coordination_argument_inheritance": True,
+                "preposition_attachment_uses_verb_frame_evidence": True,
+                "full_dependency_parser": False,
+            },
+            "semantic_role_index_diagnostics": self._role_index_diagnostics or {
+                "graph_available": self.graph is not None,
+                "index_built": False,
+            },
+            "semantic_role_matching_diagnostics": dict(self._role_match_counts),
             "neural_parameters": 0,
             "full_dependency_parser": False,
         }
+

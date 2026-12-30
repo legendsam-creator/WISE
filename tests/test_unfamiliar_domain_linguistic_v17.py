@@ -103,3 +103,20 @@ def test_margin_gate_never_increases_false_acceptance():
     with_margin = _score_metrics(scores, margins, 0.5, 0.3)
     assert with_margin["accepted"] <= without_margin["accepted"]
     assert with_margin["false_accept_rate"] <= without_margin["false_accept_rate"]
+
+
+def test_linguistic_quality_metrics_separate_inferred_coordination_from_basic_ud_arcs():
+    sentence = ConlluSentence((
+        ConlluToken(1, "Engineers", "engineer", "NOUN", "Number=Plur", 2, "nsubj"),
+        ConlluToken(2, "repair", "repair", "VERB", "VerbForm=Fin", 0, "root"),
+        ConlluToken(3, "and", "and", "CCONJ", "_", 2, "cc"),
+        ConlluToken(4, "inspect", "inspect", "VERB", "VerbForm=Fin", 2, "conj"),
+        ConlluToken(5, "devices", "device", "NOUN", "Number=Plur", 4, "obj"),
+        ConlluToken(6, ".", ".", "PUNCT", "_", 2, "punct"),
+    ))
+    analyzer = EnglishLinguisticTransfer().fit((sentence,))
+    metrics = _linguistic_quality_metrics(analyzer, (sentence,))
+    assert metrics["argument_relation_metrics"]["f1"] == 1.0
+    assert metrics["argument_error_diagnostics"][
+        "inferred_coordination_arguments_excluded_from_basic_ud_f1"
+    ] >= 1

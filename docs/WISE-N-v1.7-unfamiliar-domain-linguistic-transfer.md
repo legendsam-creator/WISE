@@ -162,3 +162,24 @@ threshold-selection rules and adoption thresholds are unchanged.
 ### CI workflow ownership
 
 The v1.7 experiment is executed by .github/workflows/wise-n-v17-unfamiliar-domain-transfer.yml. It owns the CLINC150 held-out-domain benchmark and its v1.7 aggregate report. The separate .github/workflows/wise-n-v15-linguistic-generalisation.yml workflow retains the regression gate and its UD English-ESL morphology/learner-syntax and Open English WordNet 2026 integrity audits. The two workflows are deliberately separate so the displayed workflow identity matches the benchmark family being executed. Their concurrency keys normalize push and pull-request events to the same source branch, preventing duplicate simultaneous benchmark runs for one development update.
+
+
+### Clause-aware argument analyzer and role-link diagnostics (report schema v7)
+
+The argument analyzer now segments punctuation-delimited, coordinated, subordinate
+and infinitival clauses before proposing subject, object and oblique candidates.
+Prepositional targets are excluded from direct-object selection. Coordinated
+predicates may inherit an unexpressed subject or shared object; these hypotheses
+are tagged as inferred and excluded from strict basic-UD dependency F1 while
+remaining available as semantic features.
+
+The v7 analyzer summary reports OEWN role relation counts by relation type and
+source/target level, recognized and usable role links, endpoint/POS exclusions,
+and matching-stage counters from argument hypotheses through sense lookup,
+role-index overlap and context grounding. A zero semantic-role result must now
+be explained by a measured stage instead of an uninstrumented zero.
+
+Decimal numeric strings remain atomic during tokenization so token-alignment
+coverage is not lost solely because a decimal point was split. v7 argument F1
+continues to measure direct basic-UD arcs only; coordination-inherited semantic
+hypotheses are reported separately.

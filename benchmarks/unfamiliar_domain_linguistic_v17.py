@@ -206,6 +206,7 @@ def _analysis_summary(analyzer: EnglishLinguisticTransfer, rows: list[tuple[str,
     reasoning_feature_count = reasoning_sentences = role_candidate_count = 0
     upos_counts: Counter[str] = Counter()
     relation_counts: Counter[str] = Counter()
+    argument_source_counts: Counter[str] = Counter()
     for text, _ in rows:
         result = analyzer.analyze(text)
         reasoning_features = [
@@ -226,6 +227,7 @@ def _analysis_summary(analyzer: EnglishLinguisticTransfer, rows: list[tuple[str,
         arguments += len(result.arguments)
         upos_counts.update(token.upos for token in words)
         relation_counts.update(item.relation for item in result.arguments)
+        argument_source_counts.update(item.source for item in result.arguments)
     return {
         "sentences": len(rows),
         "tokens": tokens,
@@ -240,6 +242,7 @@ def _analysis_summary(analyzer: EnglishLinguisticTransfer, rows: list[tuple[str,
         "semantic_role_reasoning_feature_count": role_candidate_count,
         "upos_counts": dict(upos_counts),
         "argument_relation_counts": dict(relation_counts),
+        "argument_source_counts": dict(argument_source_counts),
     }
 
 
@@ -278,6 +281,7 @@ def _linguistic_quality_metrics(analyzer: EnglishLinguisticTransfer, sentences) 
     gold_edges_by_distance: Counter[str] = Counter()
     gold_edges_with_unknown_predicate_pos = 0
     gold_edges_with_non_nominal_participant_pos = 0
+    inferred_coordination_arguments = 0
 
     def distance_bucket(distance: int) -> str:
         if distance <= 2:
@@ -321,6 +325,9 @@ def _linguistic_quality_metrics(analyzer: EnglishLinguisticTransfer, sentences) 
                 analysis.tokens[child_index].upos not in {"NOUN", "PROPN", "PRON"}
             )
         for item in analysis.arguments:
+            if item.source == "clause_coordination_inheritance":
+                inferred_coordination_arguments += 1
+                continue
             predicted_arguments.add((
                 sentence_index, item.head_index, item.child_index,
                 item.relation.split(":", 1)[0],
@@ -369,6 +376,7 @@ def _linguistic_quality_metrics(analyzer: EnglishLinguisticTransfer, sentences) 
             "false_negative_edges_by_distance": dict(sorted(false_negative_by_distance.items())),
             "gold_edges_with_unrecognized_predicate_POS": gold_edges_with_unknown_predicate_pos,
             "gold_edges_with_non_nominal_participant_POS": gold_edges_with_non_nominal_participant_pos,
+            "inferred_coordination_arguments_excluded_from_basic_ud_f1": inferred_coordination_arguments,
         },
     }
 
@@ -729,7 +737,7 @@ def run(
         }
 
     return {
-        "schema": "WISE.UnfamiliarDomainLinguisticTransfer.v6",
+        "schema": "WISE.UnfamiliarDomainLinguisticTransfer.v7",
         "sources": {
             "clinc150": {
                 "commit": CLINC_COMMIT, "license": "CC BY 3.0",
