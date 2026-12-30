@@ -6,8 +6,10 @@ from wise_n.word_sense_v16 import (
     SelectiveCorrectnessCalibrator,
     SparseSenseDisambiguator,
     WordSenseExample,
+    _QUALITY_FEATURE_NAMES,
     _context_for_token,
     _development_calibration_folds,
+    _prediction_quality_features,
     choose_precision_threshold,
     document_split,
     examples_from_semcor_document,
@@ -193,6 +195,25 @@ def test_document_log_odds_can_override_a_stronger_mfs_prior_with_context():
     assert contextual.top_synset_id == "river"
     assert contextual.confidence is not None
     assert model.document_feature_totals[("bank", "n", "river")] == 3
+    assert model.genre_sense_counts[("bank", "n", "fiction_general")]["river"] == 3
+
+    # A context that strongly overlaps a gloss should be visible to the
+    # correctness estimator even when the prior-heavy contextual prediction
+    # disagrees with the gloss baseline.
+    gloss_sample = _example(
+        "gloss-river", "learned", "river",
+        ["w:land", "R1:river"], ["land", "river"]
+    )
+    gloss_mfs = model.predict(gloss_sample, graph, method="mfs")
+    gloss_nb = model.predict(gloss_sample, graph, method="contextual_nb")
+    gloss_contextual = model.predict(
+        gloss_sample, graph, method="contextual_log_odds"
+    )
+    quality_features = _prediction_quality_features(
+        gloss_sample, gloss_contextual, gloss_mfs, gloss_nb, model, graph
+    )
+    assert len(quality_features) == len(_QUALITY_FEATURE_NAMES)
+    assert quality_features[_QUALITY_FEATURE_NAMES.index("best_candidate_gloss_overlap")] == 1.0
 
     unseen_context = _example(
         "unseen-context", "learned", "finance",
