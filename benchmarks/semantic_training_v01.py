@@ -13,7 +13,7 @@ from wise_n.semantic_training import (
     build_word_sense_training_examples,
     build_wordnet_lexical_examples,
     build_wordnet_relation_examples,
-    run_sample_efficiency_curve,
+    compare_sample_efficiency,
 )
 from wise_n.word_sense_v16 import WordSenseExample, document_split
 from wise_n.wordnet_semantics_v15 import (
@@ -84,8 +84,9 @@ def run() -> dict:
     graph = _graph()
     training = build_word_sense_training_examples(_examples("train", 20), graph)
     development = build_word_sense_training_examples(_examples("dev", 8), graph)
-    curve = run_sample_efficiency_curve(
-        training, development, graph, budgets=(2, 4, 8, 16)
+    curve = compare_sample_efficiency(
+        training, development, graph, budgets=(2, 4, 8, 16),
+        random_seeds=(11, 29, 47),
     )
     lexical = build_wordnet_lexical_examples(graph)
     relations = build_wordnet_relation_examples(graph)
