@@ -305,3 +305,22 @@ requires grounded category profiles and labeled examples; it does not yet
 parse arbitrary English or claim open-domain understanding.
 
 See [the v1.8 design and limitations](docs/WISE-N-v1.8-connection-learning.md).
+
+
+## v1.8 linguistic-to-connection integration (experimental)
+
+The separate linguistic adapter aligns annotated entity mentions with WISE's
+English sentence analysis, grounds concepts using train-fitted entity-type
+evidence plus WISE POS/morphology evidence, and optionally adds unambiguous
+Open English WordNet taxonomy evidence. It generates relation examples and
+bounded two-edge composition examples with document IDs, evidence provenance,
+and contrastive negatives.
+
+The first natural-text benchmark uses the document-separated SciER scientific
+entity/relation corpus. It uses gold mention spans to isolate connection
+learning; it does **not** measure end-to-end named-entity recognition. The
+SciER out-of-distribution split evaluates new paper documents and unseen
+entity combinations, but uses the same nine relation labels as training.
+The benchmark does not establish broad open-domain English understanding.
+
+See [the v1.8 linguistic connection integration design](docs/WISE-N-v1.8-linguistic-connection-integration.md).

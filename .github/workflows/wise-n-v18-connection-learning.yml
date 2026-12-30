@@ -1,4 +1,4 @@
-name: WISE-N v1.8 example-driven connection learning
+name: WISE-N v1.8 example-driven semantic connection learning
 
 on:
   push:
@@ -7,6 +7,7 @@ on:
   pull_request:
     branches:
       - main
+      - development
   workflow_dispatch:
 
 permissions:
@@ -41,7 +42,7 @@ jobs:
       - name: Run v1.8 connection-learning tests
         run: |
           ulimit -v 2097152
-          python -m pytest -q tests/test_connection_learning_v18.py
+          python -m pytest -q tests/test_connection_learning_v18.py tests/test_linguistic_connection_v18.py
 
   connection-learning-benchmark:
     needs: regression
@@ -54,7 +55,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Run v1.8 connection-learning benchmark
+      - name: Run v1.8 synthetic connection-learning benchmark
         run: |
           ulimit -v 2097152
           python -m benchmarks.connection_learning_v18_benchmark \
@@ -64,5 +65,66 @@ jobs:
         with:
           name: wise-v18-connection-learning-report
           path: results/wise_v18_connection_learning_report.json
+          if-no-files-found: error
+          retention-days: 90
+
+  natural-language-scier:
+    needs: regression
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      PYTHONHASHSEED: "0"
+      SCIER_COMMIT: "db347813de379eb200e0813bbfee350d67e7c701"
+      EWT_COMMIT: "491be069d36e378f67c29f183699eea88308ea42"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: requirements.txt
+      - name: Install runtime dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Download pinned SciER sentence-level annotations and UD EWT training syntax
+        run: |
+          set -euo pipefail
+          mkdir -p data/external/scier data/external/ewt results
+          SCIER_BASE="https://raw.githubusercontent.com/edzq/SciER/$SCIER_COMMIT/SciER/LLM"
+          EWT_BASE="https://raw.githubusercontent.com/UniversalDependencies/UD_English-EWT/$EWT_COMMIT"
+          curl --fail --location --retry 3 --silent --show-error "$SCIER_BASE/train.jsonl" -o data/external/scier/train.jsonl
+          curl --fail --location --retry 3 --silent --show-error "$SCIER_BASE/dev.jsonl" -o data/external/scier/dev.jsonl
+          curl --fail --location --retry 3 --silent --show-error "$SCIER_BASE/test.jsonl" -o data/external/scier/test.jsonl
+          curl --fail --location --retry 3 --silent --show-error "$SCIER_BASE/test_ood.jsonl" -o data/external/scier/test_ood.jsonl
+          curl --fail --location --retry 3 --silent --show-error "$EWT_BASE/en_ewt-ud-train.conllu" -o data/external/ewt/train.conllu
+          test "$(wc -c < data/external/scier/train.jsonl)" -gt 1000000
+          test "$(wc -c < data/external/scier/test_ood.jsonl)" -gt 100000
+          test "$(wc -c < data/external/ewt/train.conllu)" -gt 1000000
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          for name in ("train", "dev", "test", "test_ood"):
+              path = Path(f"data/external/scier/{name}.jsonl")
+              first = json.loads(path.open(encoding="utf-8").readline())
+              assert first.get("doc_id") and first.get("sentence")
+              print(name, "bytes=", path.stat().st_size)
+          PY
+      - name: Run natural-language relation and composition transfer benchmark
+        run: |
+          ulimit -v 2097152
+          python -m benchmarks.scier_connection_learning_v18 \
+            --train data/external/scier/train.jsonl \
+            --validation data/external/scier/dev.jsonl \
+            --test data/external/scier/test.jsonl \
+            --test-ood data/external/scier/test_ood.jsonl \
+            --ud-train data/external/ewt/train.conllu \
+            --output results/wise_v18_scier_connection_report.json
+      - name: Upload aggregate natural-language report only
+        uses: actions/upload-artifact@v4
+        with:
+          name: wise-v18-scier-connection-learning-report
+          path: results/wise_v18_scier_connection_report.json
           if-no-files-found: error
           retention-days: 90

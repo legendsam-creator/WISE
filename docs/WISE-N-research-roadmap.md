@@ -86,3 +86,32 @@ concept categories. It does not yet parse arbitrary English or autonomously
 discover concept categories. The dedicated benchmark is synthetic and is a
 mechanism test, not evidence of open-domain understanding. See
 [the v1.8 connection-learning design](WISE-N-v1.8-connection-learning.md).
+
+
+## v1.8 — linguistic-to-connection integration
+
+The next experiment connects WISE's existing English linguistic analyzer to
+the independent v1.8 connection learner. It aligns entity spans, extracts
+candidate participants and predicate/context evidence, grounds entity concepts
+through a train-fitted lexical entity-type learner plus UD/POS and morphology
+signals, and optionally contributes unambiguous Open English WordNet taxonomy
+evidence.
+
+Contrastive examples are generated from annotated relation pairs and
+unannotated ordered pairs within the same sentence. Two-edge compositions
+are generated from document-local relation paths. The learner validates
+patterns on a document-disjoint development set and evaluates on a separate
+in-domain test set and the corpus OOD paper split. False-acceptance rates are
+compared with entity-type-only, surface-pair memorization and path-sequence
+baselines. New relation label invention is not evaluated because the SciER
+OOD split uses the same nine labels as training; the key test is transfer to
+new entities and combinations.
+
+The corpus supplies gold entity mentions and relation labels. This isolates
+connection induction and composition from entity recognition, and gold path
+edges make composition an oracle-premise experiment rather than an
+end-to-end extraction result. Unlinked pairs are weak negatives because
+missing annotation is not proof of a false relation. Results must be
+reported with these limits. Dataset files are fetched at CI runtime from a
+pinned upstream commit and are not committed to WISE. See
+[the v1.8 linguistic connection integration design](WISE-N-v1.8-linguistic-connection-integration.md).

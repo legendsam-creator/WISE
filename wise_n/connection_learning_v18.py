@@ -70,11 +70,15 @@ class ConnectionExample:
     positive: bool
     document_id: str
     evidence_id: str
+    context_categories: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "relation", _category(self.relation))
         object.__setattr__(self, "document_id", _text(self.document_id, "document_id"))
         object.__setattr__(self, "evidence_id", _text(self.evidence_id, "evidence_id"))
+        object.__setattr__(self, "context_categories", frozenset(
+            _category(item) for item in self.context_categories
+        ))
         if not isinstance(self.positive, bool):
             raise ValueError("positive must be boolean")
 
@@ -88,11 +92,16 @@ class RolePattern:
     support_documents: int = field(compare=False)
     support_examples: int = field(compare=False)
     evidence_ids: tuple[str, ...] = field(default=(), compare=False)
+    context_category: str = ""
 
-    def matches(self, subject: ConceptProfile, object: ConceptProfile) -> bool:
+    def matches(
+        self, subject: ConceptProfile, object: ConceptProfile,
+        context_categories: Sequence[str] = (),
+    ) -> bool:
         return (
             self.subject_category in subject.categories
             and self.object_category in object.categories
+            and (not self.context_category or self.context_category in context_categories)
         )
 
     def to_dict(self) -> dict:
@@ -102,6 +111,7 @@ class RolePattern:
             "support_documents": self.support_documents,
             "support_examples": self.support_examples,
             "evidence_ids": list(self.evidence_ids),
+            "context_category": self.context_category or None,
         }
 
 
@@ -180,7 +190,7 @@ def _assert_disjoint(first: Sequence[str], second: Sequence[str], names: str) ->
 def _pattern_sort_key(pattern):
     return tuple(str(getattr(pattern, name, "")) for name in (
         "first_relation", "second_relation", "subject_category",
-        "object_category", "source_category", "middle_category", "target_category",
+        "object_category", "context_category", "source_category", "middle_category", "target_category",
     ))
 
 
@@ -271,16 +281,22 @@ class PromotedConnectionRule:
         return self._seal is _CONNECTION_SEAL and self.validation.accepted
 
     def _matching_patterns(
-        self, subject: ConceptProfile, object: ConceptProfile
+        self, subject: ConceptProfile, object: ConceptProfile,
+        context_categories: Sequence[str] = (),
     ) -> tuple[RolePattern, ...]:
         if not self.validated:
             raise PermissionError("connection rule has not passed validation promotion")
-        return tuple(item for item in self.patterns if item.matches(subject, object))
+        normalized_context = tuple(_category(item) for item in context_categories)
+        return tuple(
+            item for item in self.patterns
+            if item.matches(subject, object, normalized_context)
+        )
 
     def predict(
-        self, subject: ConceptProfile, object: ConceptProfile
+        self, subject: ConceptProfile, object: ConceptProfile,
+        context_categories: Sequence[str] = (),
     ) -> ConnectionPrediction:
-        matched = self._matching_patterns(subject, object)
+        matched = self._matching_patterns(subject, object, context_categories)
         supported = bool(matched)
         return ConnectionPrediction(
             relation=self.relation,
@@ -289,7 +305,9 @@ class PromotedConnectionRule:
             supported=supported,
             disposition="hypothesis" if supported else "abstain_no_matching_role_pattern",
             matched_patterns=tuple(
-                f"{item.subject_category}->{item.object_category}" for item in matched
+                f"{item.subject_category}->{item.object_category}"
+                + (f"@{item.context_category}" if item.context_category else "")
+                for item in matched
             ),
             support_evidence_ids=tuple(sorted({
                 evidence_id for item in matched for evidence_id in item.evidence_ids
@@ -339,8 +357,8 @@ class ConnectionPatternLearner:
         })
 
     @staticmethod
-    def _matches(patterns, subject, object) -> bool:
-        return any(item.matches(subject, object) for item in patterns)
+    def _matches(patterns, subject, object, context_categories=()) -> bool:
+        return any(item.matches(subject, object, context_categories) for item in patterns)
 
     def propose(
         self, relation: str, training: Sequence[ConnectionExample]
@@ -352,36 +370,47 @@ class ConnectionPatternLearner:
         positives = [index for index, item in enumerate(training) if item.positive]
         negatives = [item for item in training if not item.positive]
         candidates: dict[RolePattern, set[int]] = {}
-        for subject_category in sorted({
+        subject_categories = sorted({
             category for index in positives for category in training[index].subject.categories
-        }):
-            for object_category in sorted({
-                category for index in positives for category in training[index].object.categories
-            }):
-                covered = {
-                    index for index in positives
-                    if subject_category in training[index].subject.categories
-                    and object_category in training[index].object.categories
-                }
-                documents = {training[index].document_id for index in covered}
-                counterexamples = [
-                    item for item in negatives
-                    if subject_category in item.subject.categories
-                    and object_category in item.object.categories
-                ]
-                if len(documents) < self.min_pattern_support_documents or counterexamples:
-                    continue
-                support_ids = tuple(sorted({
-                    training[index].evidence_id for index in covered
-                }))
-                pattern = RolePattern(
-                    subject_category, object_category, len(documents), len(covered), support_ids
-                )
-                candidates[pattern] = covered
+        })
+        object_categories = sorted({
+            category for index in positives for category in training[index].object.categories
+        })
+        context_options = [""] + sorted({
+            category for index in positives for category in training[index].context_categories
+        })
+        for subject_category in subject_categories:
+            for object_category in object_categories:
+                for context_category in context_options:
+                    covered = {
+                        index for index in positives
+                        if subject_category in training[index].subject.categories
+                        and object_category in training[index].object.categories
+                        and (not context_category or context_category in training[index].context_categories)
+                    }
+                    documents = {training[index].document_id for index in covered}
+                    counterexamples = [
+                        item for item in negatives
+                        if subject_category in item.subject.categories
+                        and object_category in item.object.categories
+                        and (not context_category or context_category in item.context_categories)
+                    ]
+                    if len(documents) < self.min_pattern_support_documents or counterexamples:
+                        continue
+                    support_ids = tuple(sorted({
+                        training[index].evidence_id for index in covered
+                    }))
+                    pattern = RolePattern(
+                        subject_category, object_category, len(documents), len(covered),
+                        support_ids, context_category,
+                    )
+                    candidates[pattern] = covered
 
         patterns = _greedy_cover(candidates, set(positives), self.max_patterns)
         train_metrics = _metrics([
-            (item.positive, self._matches(patterns, item.subject, item.object))
+            (item.positive, self._matches(
+                patterns, item.subject, item.object, item.context_categories
+            ))
             for item in training
         ])
         if train_metrics.false_positive or train_metrics.false_negative:
@@ -405,7 +434,9 @@ class ConnectionPatternLearner:
         if any(item.relation != proposal.relation for item in validation):
             raise ValueError("validation examples contain a different relation")
         metrics = _metrics([
-            (item.positive, self._matches(proposal.patterns, item.subject, item.object))
+            (item.positive, self._matches(
+                proposal.patterns, item.subject, item.object, item.context_categories
+            ))
             for item in validation
         ])
         accepted = (
@@ -468,7 +499,9 @@ class ConnectionPatternLearner:
         if any(item.relation != rule.relation for item in heldout):
             raise ValueError("held-out examples contain a different relation")
         return _metrics([
-            (item.positive, self._matches(rule.patterns, item.subject, item.object))
+            (item.positive, self._matches(
+                rule.patterns, item.subject, item.object, item.context_categories
+            ))
             for item in heldout
         ])
 

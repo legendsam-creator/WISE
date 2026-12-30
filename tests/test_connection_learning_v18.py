@@ -230,3 +230,58 @@ def test_profiles_need_grounded_categories_but_surface_labels_are_not_features()
     a = profile("a", "same words", "Person")
     b = profile("b", "different words", "person")
     assert a.categories == b.categories
+
+
+
+def test_relation_learner_can_require_linguistic_context_when_entity_types_are_identical():
+    learner = ConnectionPatternLearner()
+    training = []
+    for index in range(4):
+        subj = profile(f"train-s-{index}", f"method {index}", "entity_type:method")
+        obj = profile(f"train-o-{index}", f"task {index}", "entity_type:task")
+        training.append(ConnectionExample(
+            "used-for", subj, obj, True, f"train-positive-doc-{index}",
+            f"train-positive-edge-{index}", frozenset({"syntax:svo", "cue:apply"}),
+        ))
+    for index in range(4):
+        subj = profile(f"train-ns-{index}", f"method negative {index}", "entity_type:method")
+        obj = profile(f"train-no-{index}", f"task negative {index}", "entity_type:task")
+        training.append(ConnectionExample(
+            "used-for", subj, obj, False, f"train-negative-doc-{index}",
+            f"train-negative-edge-{index}", frozenset({"syntax:other", "cue:contain"}),
+        ))
+
+    proposal = learner.propose("used-for", training)
+    assert any(pattern.context_category == "cue:apply" for pattern in proposal.patterns)
+    assert all(pattern.context_category for pattern in proposal.patterns)
+    validation = []
+    for index in range(3):
+        validation.append(ConnectionExample(
+            "used-for",
+            profile(f"val-s-{index}", f"new method {index}", "entity_type:method"),
+            profile(f"val-o-{index}", f"new task {index}", "entity_type:task"),
+            True, f"validation-positive-doc-{index}", f"validation-positive-{index}",
+            frozenset({"syntax:svo", "cue:apply"}),
+        ))
+        validation.append(ConnectionExample(
+            "used-for",
+            profile(f"val-ns-{index}", f"negative method {index}", "entity_type:method"),
+            profile(f"val-no-{index}", f"negative task {index}", "entity_type:task"),
+            False, f"validation-negative-doc-{index}", f"validation-negative-{index}",
+            frozenset({"syntax:other", "cue:contain"}),
+        ))
+    validation_report = learner.validate(proposal, validation)
+    assert validation_report.accepted
+    promoted = learner.promote(proposal, validation_report)
+    positive = promoted.predict(
+        profile("new-s", "previously unseen method", "entity_type:method"),
+        profile("new-o", "previously unseen task", "entity_type:task"),
+        {"syntax:svo", "cue:apply"},
+    )
+    negative = promoted.predict(
+        profile("new-ns", "another method", "entity_type:method"),
+        profile("new-no", "another task", "entity_type:task"),
+        {"syntax:other", "cue:contain"},
+    )
+    assert positive.supported
+    assert not negative.supported

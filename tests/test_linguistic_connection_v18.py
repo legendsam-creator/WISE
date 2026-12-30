@@ -1,0 +1,164 @@
+from __future__ import annotations
+
+import json
+
+from wise_n.linguistic_analysis_v15 import ConlluSentence, ConlluToken
+from wise_n.linguistic_connection_v18 import (
+    DocumentAwareEntityTypeLearner,
+    MultiSourceMentionGrounder,
+    SciERMention,
+    SciERRecord,
+    SciERRelation,
+    build_composition_examples,
+    build_relation_examples,
+    load_scier_jsonl,
+    prepare_records,
+)
+from wise_n.linguistic_transfer_v17 import EnglishLinguisticTransfer
+
+
+def _training_sentence() -> ConlluSentence:
+    return ConlluSentence((
+        ConlluToken(1, "Researchers", "researcher", "NOUN", "Number=Plur", 2, "nsubj"),
+        ConlluToken(2, "use", "use", "VERB", "VerbForm=Fin", 0, "root"),
+        ConlluToken(3, "models", "model", "NOUN", "Number=Plur", 2, "obj"),
+        ConlluToken(4, "for", "for", "ADP", "_", 5, "case"),
+        ConlluToken(5, "translation", "translation", "NOUN", "Number=Sing", 2, "obl"),
+        ConlluToken(6, ".", ".", "PUNCT", "_", 2, "punct"),
+    ))
+
+
+def _type_training_records():
+    records = []
+    for index in range(3):
+        records.append(SciERRecord(
+            document_id=f"type-doc-{index}",
+            sentence_id=f"type-sentence-{index}",
+            sentence="Researchers use models for translation.",
+            mentions=(
+                SciERMention("models", "Method", f"type-doc-{index}:m0"),
+                SciERMention("translation", "Task", f"type-doc-{index}:m1"),
+            ),
+            relations=(
+                SciERRelation("models", "Used-For", "translation", f"type-doc-{index}:r0"),
+            ),
+        ))
+    return tuple(records)
+
+
+def test_entity_type_learner_excludes_current_document_from_training_features():
+    records = _type_training_records()
+    learner = DocumentAwareEntityTypeLearner().fit(records)
+    prediction = learner.predict("models", exclude_document_id="type-doc-0")
+    assert prediction is not None
+    assert prediction.label == "method"
+    assert prediction.support_documents >= 2
+
+
+def test_sentence_adapter_aligns_mentions_and_uses_multiple_grounding_sources():
+    train = _type_training_records()
+    typer = DocumentAwareEntityTypeLearner().fit(train)
+    grounder = MultiSourceMentionGrounder(typer)
+    analyzer = EnglishLinguisticTransfer().fit([_training_sentence()])
+    record = SciERRecord(
+        document_id="heldout-doc",
+        sentence_id="heldout:1",
+        sentence="Researchers use models for translation.",
+        mentions=(
+            SciERMention("models", "Method", "heldout:m0"),
+            SciERMention("translation", "Task", "heldout:m1"),
+        ),
+        relations=(
+            SciERRelation("models", "Used-For", "translation", "heldout:r0"),
+        ),
+    )
+    prepared = prepare_records([record], analyzer, grounder, exclude_current_document=False)
+    assert len(prepared) == 1
+    assert len(prepared[0].mentions) == 2
+    assert all(item.profile.provenance for item in prepared[0].mentions)
+    assert all(len(item.profile.provenance) >= 2 for item in prepared[0].mentions)
+    assert any(
+        item.startswith("cue:") for item in prepared[0].pair_context[(0, 1)]
+    )
+    assert any(
+        item.relation == "Used-For" for item in record.relations
+    )  # Source annotation remains unchanged.
+
+
+def test_relation_examples_use_gold_links_and_same_sentence_unlinked_pairs_as_negatives():
+    train = _type_training_records()
+    typer = DocumentAwareEntityTypeLearner().fit(train)
+    grounder = MultiSourceMentionGrounder(typer)
+    analyzer = EnglishLinguisticTransfer().fit([_training_sentence()])
+    record = SciERRecord(
+        document_id="heldout-doc",
+        sentence_id="heldout:1",
+        sentence="Researchers use models for translation.",
+        mentions=(
+            SciERMention("models", "Method", "heldout:m0"),
+            SciERMention("translation", "Task", "heldout:m1"),
+        ),
+        relations=(
+            SciERRelation("models", "Used-For", "translation", "heldout:r0"),
+        ),
+    )
+    prepared = prepare_records([record], analyzer, grounder, exclude_current_document=False)
+    examples = build_relation_examples(prepared, ["used-for"], training=False)["used-for"]
+    assert len(examples) == 2
+    assert sum(item.positive for item in examples) == 1
+    assert sum(not item.positive for item in examples) == 1
+    assert {item.document_id for item in examples} == {"heldout-doc"}
+
+
+def test_composition_adapter_builds_document_local_two_edge_examples():
+    train = _type_training_records()
+    typer = DocumentAwareEntityTypeLearner().fit(train)
+    grounder = MultiSourceMentionGrounder(typer)
+    analyzer = EnglishLinguisticTransfer().fit([_training_sentence()])
+    doc_id = "composition-doc"
+    records = (
+        SciERRecord(
+            doc_id, "s1", "ModelX is part of MethodY.",
+            (SciERMention("ModelX", "Method", "s1:m0"),
+             SciERMention("MethodY", "Method", "s1:m1")),
+            (SciERRelation("ModelX", "Part-Of", "MethodY", "s1:r0"),),
+        ),
+        SciERRecord(
+            doc_id, "s2", "MethodY is used for TaskZ.",
+            (SciERMention("MethodY", "Method", "s2:m0"),
+             SciERMention("TaskZ", "Task", "s2:m1")),
+            (SciERRelation("MethodY", "Used-For", "TaskZ", "s2:r0"),),
+        ),
+        SciERRecord(
+            doc_id, "s3", "ModelX is evaluated with TaskZ.",
+            (SciERMention("ModelX", "Method", "s3:m0"),
+             SciERMention("TaskZ", "Task", "s3:m1")),
+            (SciERRelation("ModelX", "Evaluated-With", "TaskZ", "s3:r0"),),
+        ),
+    )
+    prepared = prepare_records(records, analyzer, grounder, exclude_current_document=False)
+    compositions = build_composition_examples(
+        prepared, ["part-of", "used-for", "evaluated-with"], training=False
+    )
+    positives = compositions["evaluated-with"]
+    assert any(item.positive for item in positives)
+    positive = next(item for item in positives if item.positive)
+    assert positive.path.first_relation == "part-of"
+    assert positive.path.second_relation == "used-for"
+    assert len(positive.path.evidence_ids) == 2
+
+
+def test_scier_jsonl_loader_retains_doc_ids_mentions_and_relation_evidence(tmp_path):
+    source = tmp_path / "tiny.jsonl"
+    row = {
+        "doc_id": "paper-1",
+        "sentence": "A method supports a task.",
+        "ner": [["method", "Method"], ["task", "Task"]],
+        "rel": [["method", "Used-For", "task"]],
+    }
+    source.write_text(json.dumps(row) + "\n", encoding="utf-8")
+    loaded = load_scier_jsonl(source, split_name="train")
+    assert len(loaded) == 1
+    assert loaded[0].document_id == "paper-1"
+    assert loaded[0].mentions[0].entity_type == "Method"
+    assert loaded[0].relations[0].relation == "used-for"
