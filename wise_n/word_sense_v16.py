@@ -2501,7 +2501,6 @@ def evaluate_methods(
             dev, log_odds_dev_predictions, mfs_dev_predictions, nb_dev_predictions
         )
     ]
-    del nb_dev_predictions
     if selected_calibration_mode == "part_of_speech":
         final_dev_confidence = _batched_pos_correctness_probabilities(
             correctness_calibrator, log_odds_dev_features, dev,
@@ -2630,7 +2629,7 @@ def evaluate_methods(
     }
     # The method map now owns these lists; avoid keeping duplicate local refs.
     del mfs_test_predictions, gloss_test_predictions, nb_test_predictions
-    del calibrated_log_odds_test_predictions
+    del calibrated_log_odds_test_predictions, nb_dev_predictions
 
     results: dict[str, Any] = {}
     for method in ("mfs", "gloss_overlap", "contextual_nb", "contextual_log_odds"):
