@@ -248,9 +248,16 @@ class SemanticFrame:
         )
 
     @classmethod
-    def from_intent_prediction(cls, prediction: Any, source: str) -> "SemanticFrame":
+    def from_classification(
+        cls,
+        prediction: Any,
+        source: str,
+        task_schema: str = INTENT_CLASSIFICATION_SCHEMA,
+    ) -> "SemanticFrame":
+        if task_schema not in {INTENT_CLASSIFICATION_SCHEMA, SLOT_CLASSIFICATION_SCHEMA}:
+            raise ValueError("classification task_schema must be intent or slot classification")
         task = {
-            "schema": INTENT_CLASSIFICATION_SCHEMA,
+            "schema": task_schema,
             "candidate": prediction.candidate,
             "label": prediction.label,
             "score": float(prediction.score),
@@ -262,3 +269,7 @@ class SemanticFrame:
             source=source,
             confidence=float(prediction.score) if prediction.label is not None else 0.0,
         )
+
+    @classmethod
+    def from_intent_prediction(cls, prediction: Any, source: str) -> "SemanticFrame":
+        return cls.from_classification(prediction, source, INTENT_CLASSIFICATION_SCHEMA)

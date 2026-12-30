@@ -36,9 +36,9 @@ The adapters normalize existing outputs without forcing every learner into the s
 | TinyLexicalGrounder v0.3 | TinyLexicalGrounderAdapter | Shared evidence records |
 | SymbolicGrounder v0.9 | SymbolicGrounderAdapter | Shared evidence records |
 | ContextualLexicon v1.0 | ContextualLexiconAdapter | Evidence plus explicit unresolved spans |
-| SparseLabelMemory v1.1 | SparseLabelMemoryAdapter | Intent-classification semantic frame |
+| SparseLabelMemory v1.1 | SparseLabelMemoryAdapter | Intent or slot-classification semantic frame, selected explicitly |
 
-The v1.1 adapter intentionally exposes classification, not command interpretation. A future intent-to-task mapping must be separately learned or validated before it becomes executable.
+The v1.1 adapter intentionally exposes intent or slot classification, not command interpretation. The classification schema is selected explicitly. A future intent-to-task mapping must be separately learned or validated before it becomes executable.
 
 ## Unified execution contract
 

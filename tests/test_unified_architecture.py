@@ -171,3 +171,17 @@ def test_tiny_grounder_adapter_normalizes_existing_grounder_output():
     assert len(batch.evidence) == 1
     assert batch.evidence[0].label == "attr:blue"
     assert batch.evidence[0].source == "tiny_lexical_grounder_v03"
+
+
+def test_sparse_memory_can_emit_slot_classification_without_calling_it_an_intent():
+    from wise_n.semantic_ir import SLOT_CLASSIFICATION_SCHEMA
+
+    memory = SparseLabelMemory(min_score=0.0, min_margin=0.0)
+    memory.observe("saa tano asubuhi", "time")
+    memory.observe("jumatatu ijayo", "date")
+    frame = SparseLabelMemoryAdapter(
+        memory, task_schema=SLOT_CLASSIFICATION_SCHEMA
+    ).classify("saa tano asubuhi")
+    assert frame.task_schema == SLOT_CLASSIFICATION_SCHEMA
+    assert frame.task["label"] == "time"
+    assert not frame.executable

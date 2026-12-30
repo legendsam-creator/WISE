@@ -9,7 +9,13 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from .semantic_ir import SemanticEvidence, SemanticFrame, UnresolvedEvidence
+from .semantic_ir import (
+    INTENT_CLASSIFICATION_SCHEMA,
+    SLOT_CLASSIFICATION_SCHEMA,
+    SemanticEvidence,
+    SemanticFrame,
+    UnresolvedEvidence,
+)
 
 _WORD_RE = re.compile(r"[^\W_]+(?:['’][^\W_]+)?", re.UNICODE)
 
@@ -139,15 +145,23 @@ class ContextualLexiconAdapter:
 class SparseLabelMemoryAdapter:
     """Adapter for v1.1 utterance/slot classification, not command execution."""
 
-    def __init__(self, memory: Any, source: str = "sparse_label_memory_v11") -> None:
+    def __init__(
+        self,
+        memory: Any,
+        source: str = "sparse_label_memory_v11",
+        task_schema: str = INTENT_CLASSIFICATION_SCHEMA,
+    ) -> None:
         if not callable(getattr(memory, "predict", None)):
             raise TypeError("memory must expose predict(text)")
+        if task_schema not in {INTENT_CLASSIFICATION_SCHEMA, SLOT_CLASSIFICATION_SCHEMA}:
+            raise ValueError("task_schema must be intent or slot classification")
         self.memory = memory
         self.source = source
+        self.task_schema = task_schema
 
     def classify(self, text: str) -> SemanticFrame:
         prediction = self.memory.predict(text)
-        return SemanticFrame.from_intent_prediction(prediction, self.source)
+        return SemanticFrame.from_classification(prediction, self.source, self.task_schema)
 
     def learn(self, text: str, label: str) -> None:
         observe = getattr(self.memory, "observe", None)
