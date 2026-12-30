@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from wise_n.word_sense_v16 import (
+    DecisionTreeCorrectnessCalibrator,
+    HybridCorrectnessCalibrator,
     SelectiveCorrectnessCalibrator,
     SparseSenseDisambiguator,
     WordSenseExample,
@@ -240,6 +242,59 @@ def test_selective_correctness_calibrator_learns_a_reliability_ranking():
     assert stats["training_examples"] == 80
     assert 0.0 <= probabilities[0] < probabilities[1] <= 1.0
     assert calibrator.report()["trained_on"] == "development_calibrator_partition_only"
+
+
+def test_tree_correctness_calibrator_learns_nonlinear_feature_interactions():
+    features = []
+    labels = []
+    for first in (0.0, 1.0):
+        for second in (0.0, 1.0):
+            for _ in range(30):
+                features.append((first, second))
+                labels.append(int(first != second))
+
+    tree = DecisionTreeCorrectnessCalibrator(
+        max_depth=2,
+        min_samples_leaf=5,
+        quantile_bins=3,
+        prior_strength=2.0,
+        min_gain=0.00001,
+    )
+    stats = tree.fit(features, labels)
+    probabilities = tree.predict_proba([
+        (0.0, 0.0),
+        (0.0, 1.0),
+        (1.0, 0.0),
+        (1.0, 1.0),
+    ])
+
+    assert stats["node_count"] >= 3
+    assert probabilities[0] < probabilities[1]
+    assert probabilities[0] < probabilities[2]
+    assert probabilities[3] < probabilities[2]
+    assert probabilities[1] > 0.7
+    assert probabilities[2] > 0.7
+
+
+def test_hybrid_correctness_calibrator_combines_logistic_and_tree_scores():
+    features = [(float(index), float(index % 3)) for index in range(120)]
+    labels = [int(index >= 60) for index in range(120)]
+    calibrator = HybridCorrectnessCalibrator(
+        tree=DecisionTreeCorrectnessCalibrator(
+            max_depth=2,
+            min_samples_leaf=10,
+            quantile_bins=5,
+        ),
+        tree_weight=0.4,
+    )
+    stats = calibrator.fit(features, labels)
+    probabilities = calibrator.predict_proba([(2.0, 2.0), (110.0, 2.0)])
+
+    assert stats["training_examples"] == 120
+    assert 0.0 <= probabilities[0] < probabilities[1] <= 1.0
+    report = calibrator.report()
+    assert report["tree_weight"] == 0.4
+    assert report["tree"]["method"] == "depth-limited CART correctness estimator"
 
 
 def test_model_abstains_when_no_training_candidates_exist():
