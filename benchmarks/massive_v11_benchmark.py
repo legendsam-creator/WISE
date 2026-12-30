@@ -9,7 +9,7 @@ import resource
 import sys
 import time
 import urllib.request
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -187,6 +187,23 @@ def _metrics(labels: list[str], candidates: list[str | None], accepted: list[str
     }
 
 
+
+def evaluate_majority_baseline(training_labels: list[str], evaluation_labels: list[str]) -> dict:
+    """Evaluate a train-only majority-label baseline on a held-out split."""
+    if not training_labels:
+        raise ValueError("majority baseline needs training labels")
+    majority_label, majority_count = Counter(training_labels).most_common(1)[0]
+    predictions = [majority_label] * len(evaluation_labels)
+    metrics = _metrics(evaluation_labels, predictions, predictions)
+    metrics["majority_label"] = majority_label
+    metrics["majority_training_examples"] = majority_count
+    metrics["training_classes"] = len(set(training_labels))
+    return metrics
+
+
+def _slot_labels(rows: list[Utterance]) -> list[str]:
+    return [label for _, label, _ in _slot_examples(rows)]
+
 def evaluate_intents(model: SparseLabelMemory, rows: list[Utterance]):
     gold: list[str] = []
     candidates: list[str | None] = []
@@ -292,6 +309,24 @@ def _evaluate_locale(locale: str, splits: dict[str, list[Utterance]]) -> dict:
             "slots": evaluate_slots(slot_model, testing, _surface_inventory(training)),
         },
     }
+    baselines = {
+        "validation": {
+            "intent_majority": evaluate_majority_baseline(
+                [row.intent for row in training], [row.intent for row in validation]
+            ),
+            "slot_majority": evaluate_majority_baseline(
+                _slot_labels(training), _slot_labels(validation)
+            ),
+        },
+        "test": {
+            "intent_majority": evaluate_majority_baseline(
+                [row.intent for row in training], [row.intent for row in testing]
+            ),
+            "slot_majority": evaluate_majority_baseline(
+                _slot_labels(training), _slot_labels(testing)
+            ),
+        },
+    }
     return {
         "locale": locale,
         "training_examples": len(training),
@@ -311,6 +346,7 @@ def _evaluate_locale(locale: str, splits: dict[str, list[Utterance]]) -> dict:
             },
         },
         "final_evaluation": final,
+        "majority_baselines": baselines,
         "intent_memory": {
             "labels": len(intent_model.labels),
             "vocabulary_features": intent_model.vocabulary_size,
