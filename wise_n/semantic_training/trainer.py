@@ -1469,8 +1469,22 @@ def compare_semcor_sampling_ablations(
                 random_test = next(row for row in seed_report["random"] if row["budget"] == primary_budget)["frozen_test"]["contextual_nb"]
                 test_seed_results.append({
                     "seed": int(seed),
-                    "adaptive": {key: adaptive_test[key] for key in ("top1_accuracy", "coverage", "selective_accuracy")},
-                    "random": {key: random_test[key] for key in ("top1_accuracy", "coverage", "selective_accuracy")},
+                    "adaptive": {
+                        **{key: adaptive_test[key] for key in ("top1_accuracy", "coverage", "selective_accuracy")},
+                        "by_training_support": adaptive_test.get("by_training_support", {}),
+                    },
+                    "random": {
+                        **{key: random_test[key] for key in ("top1_accuracy", "coverage", "selective_accuracy")},
+                        "by_training_support": random_test.get("by_training_support", {}),
+                    },
+                    "acquisition_batches": [
+                        {
+                            "budget": row["budget"],
+                            "diagnostics": row.get("acquisition_diagnostics"),
+                        }
+                        for row in seed_report["adaptive"]
+                        if row.get("acquisition_diagnostics") is not None
+                    ],
                 })
         screened.append({
             "policy": name,
