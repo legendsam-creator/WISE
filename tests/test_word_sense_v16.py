@@ -4,7 +4,7 @@ from wise_n.word_sense_v16 import (
     SelectiveCorrectnessCalibrator,
     SparseSenseDisambiguator,
     WordSenseExample,
-    _development_calibration_partition,
+    _development_calibration_folds,
     choose_precision_threshold,
     document_split,
     examples_from_semcor_document,
@@ -188,14 +188,30 @@ def test_document_log_odds_can_override_a_stronger_mfs_prior_with_context():
     assert unseen_log_odds.top_synset_id == unseen_mfs.top_synset_id
 
 
-def test_document_level_calibration_partitions_keep_source_documents_intact():
-    first = _example("br-doc-a", "press_reportage", "finance", ["w:loan"], ["loan"])
-    second = _example("br-doc-a", "press_reportage", "river", ["w:water"], ["water"])
-    third = _example("br-doc-b", "fiction_general", "river", ["w:water"], ["water"])
+def test_document_level_calibration_folds_are_stable_and_genre_stratified():
+    examples = [
+        _example(f"press-doc-{index}", "press_reportage", "finance", ["w:loan"], ["loan"])
+        for index in range(4)
+    ] + [
+        _example(f"fiction-doc-{index}", "fiction_general", "river", ["w:water"], ["water"])
+        for index in range(4)
+    ]
+    examples.append(
+        _example("press-doc-0", "press_reportage", "finance", ["w:deposit"], ["deposit"])
+    )
 
-    assert _development_calibration_partition(first) == _development_calibration_partition(second)
-    assert 0 <= _development_calibration_partition(first) < 5
-    assert 0 <= _development_calibration_partition(third) < 5
+    folds = _development_calibration_folds(examples)
+    repeated = _development_calibration_folds(examples)
+    assert folds == repeated
+    assert folds[("press_reportage", "press-doc-0")] == folds[("press_reportage", "press-doc-0")]
+    assert {
+        folds[("press_reportage", f"press-doc-{index}")]
+        for index in range(4)
+    } == {0, 1, 2, 3}
+    assert {
+        folds[("fiction_general", f"fiction-doc-{index}")]
+        for index in range(4)
+    } == {0, 1, 2, 3}
 
 
 def test_selective_correctness_calibrator_learns_a_reliability_ranking():
@@ -242,6 +258,8 @@ def test_dev_threshold_requires_requested_coverage_as_well_as_precision():
     assert not calibration["target_met"]
     assert calibration["threshold"] is None
     assert calibration["required_predictions"] == 100
+    assert calibration["best_precision_at_required_coverage"] == 0.38
+    assert calibration["best_effort"]["accepted"] == 200
 
 
 def test_dev_threshold_uses_only_validation_predictions_and_enforces_minimum_support():
