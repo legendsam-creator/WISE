@@ -360,3 +360,320 @@ def compare_sample_efficiency(
         "same_requested_budgets": True,
         "heldout_test_split_used": False,
     }
+
+
+def _stable_random_order(
+    items: Sequence[SemanticTrainingExample],
+    *,
+    seed: int,
+) -> tuple[SemanticTrainingExample, ...]:
+    return tuple(sorted(
+        items,
+        key=lambda item: (
+            sha256(
+                f"WISE-SemCor-active-random-v1:{seed}:{item.example_id}".encode("utf-8")
+            ).digest(),
+            item.example_id,
+        ),
+    ))
+
+
+def _fit_sparse_wsd(
+    selected: Sequence[SemanticTrainingExample],
+    payload_by_id: Mapping[str, WordSenseExample],
+    graph: WordNetLexicalGraph,
+    *,
+    alpha: float,
+) -> tuple[SparseSenseDisambiguator, dict]:
+    model = SparseSenseDisambiguator(alpha=alpha)
+    payloads = [payload_by_id[item.example_id] for item in selected]
+    fit_stats = model.fit(payloads, graph)
+    if fit_stats.get("training_annotations_used", 0) != len(payloads):
+        raise ValueError(
+            "selected training examples include targets outside the OEWN candidate inventory"
+        )
+    return model, fit_stats
+
+
+def _with_label_free_novelty(
+    items: Sequence[SemanticTrainingExample],
+    signals: Mapping[str, TrainingSignal],
+    model: SparseSenseDisambiguator,
+) -> dict[str, TrainingSignal]:
+    """Add lemma novelty based on the current fitted model, not gold labels."""
+    result: dict[str, TrainingSignal] = {}
+    for item in items:
+        signal = signals.get(item.example_id, TrainingSignal())
+        result[item.example_id] = TrainingSignal(
+            uncertainty=signal.uncertainty,
+            disagreement=signal.disagreement,
+            error=signal.error,
+            novelty=1.0 if item.lemma_key not in model.training_keys else signal.novelty,
+            predicted_sense=signal.predicted_sense,
+        )
+    return result
+
+
+def compare_adaptive_to_random_on_semcor(
+    train_examples: Iterable[SemanticTrainingExample],
+    development_examples: Iterable[SemanticTrainingExample],
+    test_examples: Iterable[SemanticTrainingExample],
+    graph: WordNetLexicalGraph,
+    *,
+    budgets: Sequence[int],
+    random_seeds: Sequence[int] = (11, 29, 47),
+    primary_budget: int,
+    test_budgets: Sequence[int] | None = None,
+    alpha: float = 0.25,
+) -> dict:
+    """Run iterative label-free active selection against matched random subsets.
+
+    Each seed defines one random bootstrap shared by the adaptive and random
+    arms. At each budget the adaptive arm fits on its currently selected labels,
+    predicts the still-unlabelled pool (gold fields are blanked before every
+    predictor call), and requests the next batch. The random arm adds the same
+    number of items from that seed's precomputed random order.
+
+    The train documents alone supply selectable labels. Development metrics are
+    reported at every budget. The frozen test split is evaluated only at the
+    predeclared primary and full-data checkpoints; it is never used to select
+    examples, tune thresholds or choose the budget.
+    """
+    train_rows = _sense_payloads(tuple(train_examples), required_split="train")
+    dev_items = tuple(development_examples)
+    test_items = tuple(test_examples)
+    dev_rows = _sense_payloads(dev_items, required_split="dev")
+    test_rows = _sense_payloads(test_items, required_split="test")
+    if not train_rows or not dev_rows or not test_rows:
+        raise ValueError("train, development and test splits must all be non-empty")
+
+    train_items = tuple(item for item, _ in train_rows)
+    if len({item.example_id for item in train_items}) != len(train_items):
+        raise ValueError("training example IDs must be unique")
+    payload_by_id = {item.example_id: payload for item, payload in train_rows}
+    document_sets = {
+        name: {f"{payload.genre}/{payload.document_id}" for _, payload in rows}
+        for name, rows in (
+            ("train", train_rows),
+            ("dev", dev_rows),
+            ("test", test_rows),
+        )
+    }
+    if document_sets["train"] & document_sets["dev"]:
+        raise ValueError("training and development documents overlap")
+    if document_sets["train"] & document_sets["test"]:
+        raise ValueError("training and test documents overlap")
+    if document_sets["dev"] & document_sets["test"]:
+        raise ValueError("development and test documents overlap")
+
+    budget_values = tuple(sorted(set(budgets)))
+    if not budget_values or any(not isinstance(value, int) or value < 1 for value in budget_values):
+        raise ValueError("budgets must contain positive integers")
+    if len(budget_values) != len(tuple(budgets)):
+        raise ValueError("budgets must be unique")
+    if budget_values[-1] > len(train_items):
+        raise ValueError("budget exceeds the available SemCor training examples")
+    if primary_budget not in budget_values:
+        raise ValueError("primary_budget must be one of the requested budgets")
+    test_budget_values = tuple(sorted(set(
+        test_budgets if test_budgets is not None else (primary_budget, budget_values[-1])
+    )))
+    if any(value not in budget_values for value in test_budget_values):
+        raise ValueError("test_budgets must be requested learning-curve budgets")
+    if budget_values[0] > primary_budget:
+        raise ValueError("primary_budget must not be smaller than the bootstrap budget")
+
+    seeds = tuple(random_seeds)
+    if not seeds or any(not isinstance(seed, int) or seed < 0 for seed in seeds):
+        raise ValueError("random_seeds must contain non-negative integers")
+    if len(set(seeds)) != len(seeds):
+        raise ValueError("random_seeds must be unique")
+
+    sampler = CurriculumSampler()
+    per_seed: dict[str, dict] = {}
+    paired_deltas: list[dict] = []
+    test_methods = ("mfs", "gloss_overlap", "contextual_nb")
+
+    for seed in seeds:
+        random_order = _stable_random_order(train_items, seed=seed)
+        bootstrap = list(random_order[:budget_values[0]])
+        selected_ids = {item.example_id for item in bootstrap}
+        adaptive_selected = list(bootstrap)
+        random_selected = list(bootstrap)
+        adaptive_remaining = [
+            item for item in train_items if item.example_id not in selected_ids
+        ]
+        random_remaining = [
+            item for item in random_order if item.example_id not in selected_ids
+        ]
+
+        adaptive_model, adaptive_fit = _fit_sparse_wsd(
+            adaptive_selected, payload_by_id, graph, alpha=alpha
+        )
+        random_model, random_fit = _fit_sparse_wsd(
+            random_selected, payload_by_id, graph, alpha=alpha
+        )
+        adaptive_curve: list[dict] = []
+        random_curve: list[dict] = []
+
+        for budget in budget_values:
+            additional = budget - len(adaptive_selected)
+            if additional < 0:
+                raise ValueError("learning-curve budgets must be increasing")
+
+            if additional:
+                predictors = (
+                    lambda query, lexical_graph, model=adaptive_model: model.predict(
+                        query, lexical_graph, method="contextual_nb"
+                    ),
+                    lambda query, lexical_graph, model=adaptive_model: model.predict(
+                        query, lexical_graph, method="gloss_overlap"
+                    ),
+                )
+                raw_signals = sense_model_signals(
+                    adaptive_remaining, graph, predictors
+                )
+                selection_signals = _with_label_free_novelty(
+                    adaptive_remaining, raw_signals, adaptive_model
+                )
+                chosen = sampler.select(
+                    adaptive_remaining,
+                    budget=additional,
+                    signals=selection_signals,
+                )
+                if len(chosen) != additional:
+                    raise ValueError("adaptive sampler returned an incomplete batch")
+                chosen_ids = {item.example_id for item in chosen}
+                adaptive_selected.extend(chosen)
+                adaptive_remaining = [
+                    item for item in adaptive_remaining
+                    if item.example_id not in chosen_ids
+                ]
+                adaptive_model, adaptive_fit = _fit_sparse_wsd(
+                    adaptive_selected, payload_by_id, graph, alpha=alpha
+                )
+
+                random_batch = random_remaining[:additional]
+                if len(random_batch) != additional:
+                    raise ValueError("random sampler returned an incomplete batch")
+                random_selected.extend(random_batch)
+                random_remaining = random_remaining[additional:]
+                random_model, random_fit = _fit_sparse_wsd(
+                    random_selected, payload_by_id, graph, alpha=alpha
+                )
+
+            adaptive_dev = evaluate_word_sense_model(
+                adaptive_model, dev_items, graph, expected_split="dev",
+                methods=test_methods,
+            )
+            random_dev = evaluate_word_sense_model(
+                random_model, dev_items, graph, expected_split="dev",
+                methods=test_methods,
+            )
+            adaptive_row = {
+                "budget": budget,
+                "budget_fraction": budget / len(train_items),
+                "selected_examples": len(adaptive_selected),
+                "selected_lemmas": len({item.lemma_key for item in adaptive_selected}),
+                "training_annotations_used": adaptive_fit.get("training_annotations_used", 0),
+                "development": adaptive_dev["methods"],
+            }
+            random_row = {
+                "budget": budget,
+                "budget_fraction": budget / len(train_items),
+                "selected_examples": len(random_selected),
+                "selected_lemmas": len({item.lemma_key for item in random_selected}),
+                "training_annotations_used": random_fit.get("training_annotations_used", 0),
+                "development": random_dev["methods"],
+            }
+            if budget in test_budget_values:
+                adaptive_test = evaluate_word_sense_model(
+                    adaptive_model, test_items, graph, expected_split="test",
+                    methods=test_methods,
+                )
+                random_test = evaluate_word_sense_model(
+                    random_model, test_items, graph, expected_split="test",
+                    methods=test_methods,
+                )
+                adaptive_row["frozen_test"] = adaptive_test["methods"]
+                random_row["frozen_test"] = random_test["methods"]
+                for method in test_methods:
+                    adaptive_accuracy = adaptive_test["methods"][method]["top1_accuracy"]
+                    random_accuracy = random_test["methods"][method]["top1_accuracy"]
+                    paired_deltas.append({
+                        "seed": seed,
+                        "budget": budget,
+                        "budget_fraction": budget / len(train_items),
+                        "method": method,
+                        "adaptive_accuracy": adaptive_accuracy,
+                        "random_accuracy": random_accuracy,
+                        "paired_delta": adaptive_accuracy - random_accuracy,
+                    })
+            adaptive_curve.append(adaptive_row)
+            random_curve.append(random_row)
+
+        per_seed[str(seed)] = {
+            "bootstrap_examples": len(bootstrap),
+            "bootstrap_example_ids": [item.example_id for item in bootstrap],
+            "adaptive": adaptive_curve,
+            "random": random_curve,
+        }
+
+    summaries: list[dict] = []
+    for budget in test_budget_values:
+        for method in test_methods:
+            rows = [
+                row for row in paired_deltas
+                if row["budget"] == budget and row["method"] == method
+            ]
+            deltas = [row["paired_delta"] for row in rows]
+            mean_delta = sum(deltas) / len(deltas)
+            variance = (
+                sum((value - mean_delta) ** 2 for value in deltas) / (len(deltas) - 1)
+                if len(deltas) > 1 else 0.0
+            )
+            summaries.append({
+                "budget": budget,
+                "budget_fraction": budget / len(train_items),
+                "method": method,
+                "seeds": len(deltas),
+                "mean_paired_delta": mean_delta,
+                "sample_standard_deviation": variance ** 0.5,
+                "positive_seed_count": sum(value > 0 for value in deltas),
+                "negative_seed_count": sum(value < 0 for value in deltas),
+                "tie_seed_count": sum(value == 0 for value in deltas),
+            })
+
+    return {
+        "schema": "WISE.SemCorAdaptiveSamplingReport.v1",
+        "selection_policy": {
+            "adaptive": "iterative_model_uncertainty_disagreement_novelty_predicted_sense_diversity",
+            "random": "seeded_random_order",
+            "shared_bootstrap_per_seed": True,
+            "query_predictions_have_gold_labels_removed": True,
+            "gold_labels_used_in_selection": False,
+            "selection_uses_development_or_test_documents": False,
+        },
+        "dataset": {
+            "training_examples": len(train_items),
+            "development_examples": len(dev_rows),
+            "test_examples": len(test_rows),
+            "training_documents": len(document_sets["train"]),
+            "development_documents": len(document_sets["dev"]),
+            "test_documents": len(document_sets["test"]),
+            "no_document_overlap": True,
+        },
+        "protocol": {
+            "budgets": list(budget_values),
+            "primary_budget": primary_budget,
+            "test_evaluated_budgets": list(test_budget_values),
+            "random_seeds": list(seeds),
+            "alpha": alpha,
+            "test_used_for_selection_or_tuning": False,
+            "threshold_calibration_performed": False,
+            "semcor_or_wordnet_reloaded_per_budget": False,
+        },
+        "per_seed": per_seed,
+        "paired_test_deltas": paired_deltas,
+        "paired_test_summary": summaries,
+    }
