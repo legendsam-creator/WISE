@@ -674,8 +674,14 @@ def test_expected_information_gain_is_label_free_and_bounded():
     items = build_word_sense_training_examples(training_rows, graph)
     model = SparseSenseDisambiguator()
     model.fit([item.payload for item in items[:8]], graph)
-    query = items[8]
-    signal = TrainingSignal(predicted_sense="finance")
+    query = replace(
+        items[8],
+        payload=replace(
+            items[8].payload,
+            context_terms=("money", "river"),
+            context_features=("w:money", "w:river"),
+        ),
+    )
     value = _expected_information_gain(query, model)
     relabelled = replace(
         query,
@@ -684,7 +690,7 @@ def test_expected_information_gain_is_label_free_and_bounded():
     relabelled_value = _expected_information_gain(
         relabelled, model
     )
-    assert 0.0 <= value <= 1.0
+    assert 0.0 < value <= 1.0
     assert relabelled_value == pytest.approx(value)
 
 
