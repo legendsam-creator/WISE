@@ -746,6 +746,19 @@ def _select_active_batch(
                 "context_evidence_deficit": 0.0,
             }
         )
+        expected_learning_value = 0.0
+        if model is not None and isinstance(item.payload, WordSenseExample):
+            base_gain = expected_gain_cache.get(item.example_id)
+            if base_gain is None:
+                base_gain = _expected_information_gain(item, model)
+                expected_gain_cache[item.example_id] = base_gain
+            pair_key = (
+                normalize_lemma(item.payload.lemma),
+                item.payload.part_of_speech,
+            )
+            expected_learning_value = base_gain / sqrt(
+                1.0 + planned_pair_counts.get(pair_key, 0)
+            )
         predicted = signal.predicted_sense
         target_rarity = 0.0
         if predicted is not None:
@@ -771,19 +784,7 @@ def _select_active_batch(
             "pair_evidence": pair_evidence_weight * evidence["pair_evidence_deficit"],
             "sense_evidence": sense_evidence_weight * evidence["sense_evidence_deficit"],
             "context_evidence": context_evidence_weight * evidence["context_evidence_deficit"],
-            "expected_learning_value": expected_value_weight * (
-                expected_gain_cache.setdefault(
-                    item.example_id,
-                    _expected_information_gain(item, model)
-                    if model is not None and isinstance(item.payload, WordSenseExample)
-                    else 0.0,
-                ) / sqrt(
-                    1.0 + planned_pair_counts.get(
-                        (normalize_lemma(item.payload.lemma), item.payload.part_of_speech), 0
-                    )
-                )
-                if model is not None and isinstance(item.payload, WordSenseExample) else 0.0
-            ),
+            "expected_learning_value": expected_value_weight * expected_learning_value,
         }
         score = sum(components.values())
         return score, {
