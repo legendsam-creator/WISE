@@ -63,9 +63,12 @@ class SemanticTrainingExample:
             raise ValueError("confidence must be between 0 and 1")
         if len(set(self.candidates)) != len(self.candidates):
             raise ValueError("candidate labels must be unique")
-        if self.objective in {"sense_discrimination", "contextual_substitution"}:
+        if self.objective == "contextual_substitution":
             if self.candidates and self.target not in self.candidates:
                 raise ValueError("the gold target must be present in its candidate set")
+        # Sense-discrimination examples may have a gold sense missing from the
+        # current OEWN candidate inventory. Preserve them for coverage reporting;
+        # they are not silently relabelled or filtered using that target.
         if tuple(sorted(self.metadata)) != self.metadata:
             raise ValueError("metadata must be a sorted tuple of key/value pairs")
 
@@ -102,8 +105,9 @@ def build_word_sense_training_examples(
         candidates = candidate_synset_ids(
             graph, example.lemma, example.part_of_speech
         )
-        if not candidates or example.gold_synset_id not in candidates:
-            continue
+        # Keep candidate misses: coverage is a benchmark outcome, not a
+        # pre-filtering condition. Queryability is determined by candidate_count
+        # alone, which is available before a label is revealed.
         split = document_split(example.document_id, example.genre)
         source_ref = (
             f"{example.genre}/{example.document_id}/"
