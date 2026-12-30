@@ -24,9 +24,8 @@ def test_linguistic_quality_metrics_score_pos_and_argument_relations():
 
 def test_linguistic_quality_metrics_report_unaligned_sentences():
     sentence = ConlluSentence((
-        ConlluToken(1, "ca", "can", "AUX", "_", 0, "root"),
-        ConlluToken(2, "n't", "not", "PART", "_", 1, "advmod"),
-        ConlluToken(3, "leave", "leave", "VERB", "VerbForm=Inf", 1, "xcomp"),
+        # The analyzer splits decimal punctuation, so this UD token cannot align 1:1.
+        ConlluToken(1, "3.5", "3.5", "NUM", "NumType=Card", 0, "root"),
     ))
     analyzer = EnglishLinguisticTransfer().fit((sentence,))
     metrics = _linguistic_quality_metrics(analyzer, (sentence,))
