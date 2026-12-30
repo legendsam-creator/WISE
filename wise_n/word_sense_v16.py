@@ -303,6 +303,7 @@ class SparseSenseDisambiguator:
         method: str = "contextual_nb",
         feature_alpha: float = 0.5,
         prior_weight: float = 0.35,
+        context_scale: float = 1.0,
         word_weight: float = 0.65,
         position_weight: float = 1.25,
         pos_weight: float = 0.75,
@@ -353,7 +354,11 @@ class SparseSenseDisambiguator:
         if method == "contextual_log_odds":
             if not 0.0 < feature_alpha <= 10.0:
                 raise ValueError("feature_alpha must be in (0, 10]")
-            if prior_weight < 0.0 or min(word_weight, position_weight, pos_weight) < 0.0:
+            if (
+                prior_weight < 0.0
+                or context_scale < 0.0
+                or min(word_weight, position_weight, pos_weight) < 0.0
+            ):
                 raise ValueError("log-odds weights must be non-negative")
             global_counts = self.global_document_feature_counts.get(key, Counter())
             global_total = self.global_document_totals.get(key, total_senses)
@@ -388,6 +393,11 @@ class SparseSenseDisambiguator:
                         continue
                     in_count = sense_counts.get(feature, 0)
                     all_count = global_counts.get(feature, 0)
+                    # A feature unseen in every training context contains no
+                    # evidence. Smoothing it against class sizes would
+                    # systematically favour rare senses.
+                    if all_count == 0:
+                        continue
                     out_count = max(0, all_count - in_count)
                     p_in = (in_count + feature_alpha) / (
                         sense_total + 2.0 * feature_alpha
@@ -402,7 +412,7 @@ class SparseSenseDisambiguator:
                 )
                 scored.append((
                     synset_id,
-                    prior_weight * prior + normalized_context,
+                    prior_weight * prior + context_scale * normalized_context,
                 ))
             ranked = self._softmax(scored)
             if not ranked:
@@ -683,12 +693,14 @@ def evaluate_methods(
         {
             "feature_alpha": feature_alpha,
             "prior_weight": prior_weight,
+            "context_scale": context_scale,
             "word_weight": 0.65,
             "position_weight": 1.25,
             "pos_weight": 0.75,
         }
-        for feature_alpha in (0.25, 0.5, 1.0)
-        for prior_weight in (0.0, 0.35, 0.75)
+        for feature_alpha in (0.25, 1.0)
+        for prior_weight in (0.75, 1.25)
+        for context_scale in (0.01, 0.03, 0.1, 0.3, 1.0)
     ]
     selection_trials: list[dict[str, Any]] = []
     selected: dict[str, Any] | None = None
