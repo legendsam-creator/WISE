@@ -264,7 +264,13 @@ class SparseSenseDisambiguator:
             for synset, score in scored
         ]
         total = sum(value for _, value in values)
-        return tuple((synset, value / total) for synset, value in values)
+        normalized = ((synset, value / total) for synset, value in values)
+        # The first item is the chosen sense, so rank by posterior probability
+        # rather than preserving the lexical candidate order.
+        return tuple(sorted(
+            normalized,
+            key=lambda item: (-item[1], item[0]),
+        ))
 
     def predict(
         self,
