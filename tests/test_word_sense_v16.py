@@ -175,6 +175,16 @@ def test_document_log_odds_can_override_a_stronger_mfs_prior_with_context():
     assert contextual.confidence is not None
     assert model.document_feature_totals[("bank", "n", "river")] == 3
 
+    unseen_context = _example(
+        "unseen-context", "learned", "finance",
+        ["w:never-observed-in-training"], ["never-observed-in-training"]
+    )
+    unseen_mfs = model.predict(unseen_context, graph, method="mfs")
+    unseen_log_odds = model.predict(
+        unseen_context, graph, method="contextual_log_odds"
+    )
+    assert unseen_log_odds.top_synset_id == unseen_mfs.top_synset_id
+
 
 def test_model_abstains_when_no_training_candidates_exist():
     graph = _graph()
