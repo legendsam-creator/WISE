@@ -292,3 +292,16 @@ The next research stage is specified in [the v1.6 open-English research plan](do
 ## WISE-N v1.6-B — SemCor word-sense-selection prototype
 
 The `development` branch now contains an initial non-neural contextual WSD prototype. It compares most-frequent-sense, WordNet gloss overlap and sparse contextual Naive Bayes using document-held-out SemCor annotations aligned to Open English WordNet 2026. Confidence thresholds are selected on the development split, not the held-out test split. The CI job uploads aggregate metrics only; the corpus text is not committed or distributed by WISE. See [the v1.6-B evaluation protocol](docs/WISE-N-v1.6-semcor-wsd.md). This stage does not establish universal or human-level word-sense selection.
+
+
+---
+
+# WISE-N v1.8 — example-driven semantic connection learning
+
+The experimental v1.8 branch adds a separate learner for reusable
+subject–relation–object patterns and validated two-edge composition. WordNet
+is optional upstream evidence rather than the learning engine. The subsystem
+requires grounded category profiles and labeled examples; it does not yet
+parse arbitrary English or claim open-domain understanding.
+
+See [the v1.8 design and limitations](docs/WISE-N-v1.8-connection-learning.md).

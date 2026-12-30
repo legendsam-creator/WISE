@@ -70,3 +70,19 @@ See [the v1.6 open-English research plan](WISE-N-v1.6-open-english-research-plan
 ### v1.6-B — initial contextual word-sense-selection prototype
 
 The development branch now includes a non-neural SemCor-based WSD prototype. It compares MFS, WordNet gloss overlap and sparse contextual Naive Bayes on source-document-held-out splits. Confidence selection uses development documents only; the test split is frozen. The CI report records candidate coverage, accuracy, ranking, calibration and selective risk/coverage. This is a research baseline, not yet a reliable all-English disambiguator.
+
+
+## v1.8 — example-driven semantic connection learning
+
+A separate experimental subsystem now targets reusable relationship learning
+rather than direct WordNet role lookup. It induces participant-role patterns
+from positive and negative subject–relation–object examples, validates them on
+document-disjoint evidence, and learns bounded two-edge relation composition.
+Derived connections retain premise evidence and remain hypotheses rather than
+being inserted as facts.
+
+This first implementation consumes structured examples and caller-supplied
+concept categories. It does not yet parse arbitrary English or autonomously
+discover concept categories. The dedicated benchmark is synthetic and is a
+mechanism test, not evidence of open-domain understanding. See
+[the v1.8 connection-learning design](WISE-N-v1.8-connection-learning.md).
