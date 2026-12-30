@@ -1,6 +1,6 @@
 # WISE-N v1.4 — unfamiliar concepts and validated reasoning operators
 
-**Status:** research implementation; full regression and independent-corpus results must pass before this milestone is called validated.
+**Status:** validated within the exact scope and limitations recorded in [v1.4 results](WISE-N-v1.4-results.md).
 
 ## Research question
 
@@ -36,9 +36,9 @@ A 400-task project-authored benchmark covers held-out Boolean compositions in ca
 
 ## Independent human-authored language evaluation
 
-The workflow downloads a pinned CLINC150 dataset revision and evaluates the existing sparse intent learner. Two entire domains, `auto_and_commute` and `travel`, are excluded from training. Their validation examples and the dataset's out-of-scope validation examples calibrate abstention. The held-out domain test examples and independent out-of-scope test examples then measure unknown-domain false acceptance.
+The workflow downloads a pinned CLINC150 dataset revision and evaluates the existing sparse intent learner. Two entire domains, `auto_and_commute` and `travel`, are excluded from classifier training. The abstention threshold is calibrated only on the dedicated out-of-scope validation split; held-out-domain validation rows are not used to select it. The held-out domain test examples and independent out-of-scope test examples then measure false acceptance.
 
-The source repository and pinned dataset revision are:
+The source repository and pinned dataset revision are (the repository LICENSE specifies CC BY 3.0):
 
 https://github.com/clinc/oos-eval/tree/828f8093932c8fe6ca7936c3d2e52903b1c523de/data
 
