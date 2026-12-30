@@ -49,6 +49,8 @@ def _context_for_token(
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     terms: list[str] = []
     features: list[str] = []
+    left_context: list[tuple[int, str, str | None]] = []
+    right_context: list[tuple[int, str, str | None]] = []
     for index in range(max(0, target_index - window), min(len(lemmas), target_index + window + 1)):
         if index == target_index:
             continue
@@ -63,6 +65,28 @@ def _context_for_token(
         features.append(f"{side}{distance}:{lemma}")
         if tag is not None:
             features.append(f"p:{tag}:{lemma}")
+        record = (distance, lemma, tag)
+        (left_context if side == "L" else right_context).append(record)
+
+    # Local skip-bigrams preserve the order of the nearest usable words on
+    # each side; cross-window pairs capture constructions around the target.
+    left_context.sort(key=lambda item: item[0])
+    right_context.sort(key=lambda item: item[0])
+    if len(left_context) >= 2:
+        first, second = left_context[:2]
+        features.append(f"LPAIR:{first[1]}|{second[1]}")
+        if first[2] is not None and second[2] is not None:
+            features.append(f"LPOSPAIR:{first[2]}|{second[2]}")
+    if len(right_context) >= 2:
+        first, second = right_context[:2]
+        features.append(f"RPAIR:{first[1]}|{second[1]}")
+        if first[2] is not None and second[2] is not None:
+            features.append(f"RPOSPAIR:{first[2]}|{second[2]}")
+    if left_context and right_context:
+        left_near, right_near = left_context[0], right_context[0]
+        features.append(f"XLR:{left_near[1]}|{right_near[1]}")
+        if left_near[2] is not None and right_near[2] is not None:
+            features.append(f"XPOS:{left_near[2]}|{right_near[2]}")
     return tuple(terms), tuple(features)
 
 
@@ -379,12 +403,14 @@ class SparseSenseDisambiguator:
                 for feature in set(example.context_features):
                     if feature.startswith("w:"):
                         weight = word_weight
-                    elif feature.startswith("p:"):
+                    elif feature.startswith(("p:", "LPOSPAIR:", "RPOSPAIR:", "XPOS:")):
                         weight = pos_weight
                     elif feature.startswith(("L1:", "R1:")):
                         weight = position_weight
                     elif feature.startswith(("L2:", "R2:")):
                         weight = position_weight * 0.8
+                    elif feature.startswith(("LPAIR:", "RPAIR:", "XLR:")):
+                        weight = position_weight * 0.9
                     elif feature.startswith(("L", "R")):
                         weight = position_weight * 0.6
                     else:
