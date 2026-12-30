@@ -112,6 +112,35 @@ class SparseLabelMemory:
         self.feature_counts: dict[str, Counter[str]] = defaultdict(Counter)
         self.feature_document_counts: Counter[str] = Counter()
         self.example_count = 0
+        self._prediction_index_dirty = True
+        self._feature_class_weights: dict[str, tuple[tuple[str, float], ...]] = {}
+        self._class_norms: dict[str, float] = {}
+
+    def _invalidate_prediction_index(self) -> None:
+        self._prediction_index_dirty = True
+        self._feature_class_weights.clear()
+        self._class_norms.clear()
+
+    def _build_prediction_index(self) -> None:
+        """Precompute class TF-IDF weights and norms as an inverted feature index."""
+        if not self._prediction_index_dirty:
+            return
+        pending: dict[str, list[tuple[str, float]]] = defaultdict(list)
+        squared_norms: dict[str, float] = {}
+        for label, counts in self.feature_counts.items():
+            squared_norm = 0.0
+            for feature, amount in counts.items():
+                weight = self._tf(amount) * self._idf(feature)
+                squared_norm += weight * weight
+                pending[feature].append((label, weight))
+            squared_norms[label] = squared_norm
+        self._feature_class_weights = {
+            feature: tuple(entries) for feature, entries in pending.items()
+        }
+        self._class_norms = {
+            label: math.sqrt(value) for label, value in squared_norms.items()
+        }
+        self._prediction_index_dirty = False
 
     def observe(self, text: str, label: str) -> None:
         name = str(label).strip()
@@ -125,6 +154,7 @@ class SparseLabelMemory:
         # Count each distinct feature once for every training example.
         self.feature_document_counts.update(features.keys())
         self.feature_counts[name].update(features)
+        self._invalidate_prediction_index()
 
     def fit(self, examples: Iterable[tuple[str, str]]) -> "SparseLabelMemory":
         for text, label in examples:
@@ -163,6 +193,7 @@ class SparseLabelMemory:
         if not self.class_counts:
             return SparsePrediction(None, None, 0.0, 0.0, "untrained")
 
+        self._build_prediction_index()
         query = {
             feature: self._tf(amount) * self._idf(feature)
             for feature, amount in features.items()
@@ -172,19 +203,18 @@ class SparseLabelMemory:
         if query_norm == 0.0:
             return SparsePrediction(None, None, 0.0, 0.0, "no_known_features")
 
+        dot_products: dict[str, float] = defaultdict(float)
+        for feature, query_weight in query.items():
+            for label, class_weight in self._feature_class_weights.get(feature, ()):
+                dot_products[label] += query_weight * class_weight
+
         scores: list[tuple[str, float]] = []
-        for label, counts in self.feature_counts.items():
-            weights = {
-                feature: self._tf(amount) * self._idf(feature)
-                for feature, amount in counts.items()
-            }
-            class_norm = math.sqrt(sum(value * value for value in weights.values()))
-            dot = sum(
-                query.get(feature, 0.0) * weight
-                for feature, weight in weights.items()
-                if feature in query
+        for label in self.class_counts:
+            class_norm = self._class_norms[label]
+            score = (
+                dot_products.get(label, 0.0) / (query_norm * class_norm)
+                if class_norm else 0.0
             )
-            score = dot / (query_norm * class_norm) if class_norm else 0.0
             scores.append((label, score))
         scores.sort(key=lambda item: (-item[1], item[0]))
         candidate, top_score = scores[0]
