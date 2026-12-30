@@ -319,7 +319,7 @@ class EnglishLinguisticTransfer:
             if marker_count >= 2 and marker_total:
                 marker_reliability = marker_count / marker_total
                 adjustment += min(0.10, 0.10 * marker_reliability)
-                source = "ud_predicate_oblique_marker_frame"
+                source = "ud_verb_frame_plus_order"
         return min(0.20, adjustment), source if adjustment else "bounded_order_heuristic"
 
     def _arguments(

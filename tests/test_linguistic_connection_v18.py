@@ -324,7 +324,7 @@ def test_predicate_specific_ud_frames_adjust_subject_object_and_oblique_candidat
     )
     assert subject_adjustment > 0 and subject_source == "ud_predicate_frame"
     assert object_adjustment > 0 and object_source == "ud_predicate_frame"
-    assert oblique_adjustment > 0 and oblique_source == "ud_predicate_oblique_marker_frame"
+    assert oblique_adjustment > 0 and oblique_source == "ud_verb_frame_plus_order"
 
 
 def test_multiword_mention_uses_nominal_head_for_predicate_role_grounding():
