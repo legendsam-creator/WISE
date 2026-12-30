@@ -144,6 +144,38 @@ def test_sparse_context_model_uses_context_and_returns_only_wordnet_candidates()
     assert {item[0] for item in finance_prediction.ranked_synsets} <= {"finance", "river"}
 
 
+def test_document_log_odds_can_override_a_stronger_mfs_prior_with_context():
+    graph = _graph()
+    train = [
+        _example(f"finance-{index}", "press_reportage", "finance",
+                 ["w:common", "L1:loan", "p:n:loan"], ["common", "loan"])
+        for index in range(9)
+    ] + [
+        _example(f"river-{index}", "fiction_general", "river",
+                 ["w:common", "L1:water", "p:n:water"], ["common", "water"])
+        for index in range(3)
+    ]
+    model = SparseSenseDisambiguator()
+    model.fit(train, graph)
+
+    sample = _example(
+        "heldout-river", "learned", "river",
+        ["w:common", "L1:water", "p:n:water"], ["common", "water"]
+    )
+    mfs = model.predict(sample, graph, method="mfs")
+    contextual = model.predict(
+        sample,
+        graph,
+        method="contextual_log_odds",
+        feature_alpha=0.5,
+        prior_weight=0.35,
+    )
+    assert mfs.top_synset_id == "finance"
+    assert contextual.top_synset_id == "river"
+    assert contextual.confidence is not None
+    assert model.document_feature_totals[("bank", "n", "river")] == 3
+
+
 def test_model_abstains_when_no_training_candidates_exist():
     graph = _graph()
     model = SparseSenseDisambiguator()
@@ -151,6 +183,30 @@ def test_model_abstains_when_no_training_candidates_exist():
     prediction = model.predict(sample, graph, method="contextual_nb")
     assert prediction.top_synset_id is None
     assert prediction.status == "no_training_examples"
+
+
+def test_dev_threshold_requires_requested_coverage_as_well_as_precision():
+    examples = [
+        _example(f"dev-coverage-{index}", "press_reportage", "finance", [], [])
+        for index in range(200)
+    ]
+    predictions = [
+        type("Prediction", (), {
+            "top_synset_id": "finance" if index < 76 else "river",
+            "confidence": 0.95 if index < 80 else 0.20,
+        })()
+        for index in range(200)
+    ]
+    calibration = choose_precision_threshold(
+        examples,
+        predictions,
+        target_precision=0.90,
+        min_predictions=100,
+        minimum_coverage=0.50,
+    )
+    assert not calibration["target_met"]
+    assert calibration["threshold"] is None
+    assert calibration["required_predictions"] == 100
 
 
 def test_dev_threshold_uses_only_validation_predictions_and_enforces_minimum_support():
