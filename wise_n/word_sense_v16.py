@@ -998,9 +998,32 @@ def _ece(
     return error
 
 
+def _macro_f1_from_counts(
+    gold_counts: Counter[str],
+    predicted_counts: Counter[str],
+    true_positive: Counter[str],
+) -> float | None:
+    """Compute macro-F1 without allocating a union of all sense labels."""
+    score_total = 0.0
+    label_count = 0
+    for label, gold_count in gold_counts.items():
+        tp = true_positive.get(label, 0)
+        fp = predicted_counts.get(label, 0) - tp
+        fn = gold_count - tp
+        denominator = 2 * tp + fp + fn
+        if denominator:
+            score_total += (2 * tp) / denominator
+        label_count += 1
+
+    # Predicted-only labels have zero F1. Count them without constructing a
+    # potentially large set union alongside the retained WordNet/model state.
+    for label in predicted_counts:
+        if label not in gold_counts:
+            label_count += 1
+    return score_total / label_count if label_count else None
+
+
 def _macro_f1(rows: list[tuple[str, str]]) -> float | None:
-    if not rows:
-        return None
     gold_counts: Counter[str] = Counter()
     predicted_counts: Counter[str] = Counter()
     true_positive: Counter[str] = Counter()
@@ -1009,16 +1032,7 @@ def _macro_f1(rows: list[tuple[str, str]]) -> float | None:
         predicted_counts[predicted] += 1
         if gold == predicted:
             true_positive[gold] += 1
-    labels = set(gold_counts) | set(predicted_counts)
-    scores = []
-    for label in labels:
-        tp = true_positive[label]
-        fp = predicted_counts[label] - tp
-        fn = gold_counts[label] - tp
-        denominator = 2 * tp + fp + fn
-        if denominator:
-            scores.append((2 * tp) / denominator)
-    return sum(scores) / len(scores) if scores else None
+    return _macro_f1_from_counts(gold_counts, predicted_counts, true_positive)
 
 
 def _top_level_metrics(
@@ -1035,7 +1049,9 @@ def _top_level_metrics(
     correct = 0
     reciprocal_rank_total = 0.0
     gold_candidate_count = 0
-    pairs: list[tuple[str, str]] = []
+    gold_label_counts: Counter[str] = Counter()
+    predicted_label_counts: Counter[str] = Counter()
+    true_positive_counts: Counter[str] = Counter()
     pos_counts: dict[str, list[int]] = defaultdict(lambda: [0, 0, 0])
     genre_counts: dict[str, list[int]] = defaultdict(lambda: [0, 0, 0])
     candidate_cache: dict[tuple[str, str], frozenset[str]] = {}
@@ -1065,7 +1081,10 @@ def _top_level_metrics(
         genre_row[1] += 1
         pos_row[2] += int(is_correct)
         genre_row[2] += int(is_correct)
-        pairs.append((example.gold_synset_id, prediction.top_synset_id))
+        gold_label_counts[example.gold_synset_id] += 1
+        predicted_label_counts[prediction.top_synset_id] += 1
+        if is_correct:
+            true_positive_counts[example.gold_synset_id] += 1
 
         for rank, (synset_id, _) in enumerate(prediction.ranked_synsets, start=1):
             if synset_id == example.gold_synset_id:
@@ -1094,7 +1113,7 @@ def _top_level_metrics(
         "seen_lemma_pos_examples": sum(example.lemma_key in training_keys for example in examples),
         "unseen_lemma_pos_examples": sum(example.lemma_key not in training_keys for example in examples),
         "mean_reciprocal_rank": reciprocal_rank_total / answered if answered else None,
-        "macro_f1": _macro_f1(pairs),
+        "macro_f1": _macro_f1_from_counts(\n            gold_label_counts, predicted_label_counts, true_positive_counts\n        ),
         "expected_calibration_error": _ece(examples, predictions),
         "by_pos": slice_metrics(pos_counts),
         "by_genre": slice_metrics(genre_counts),

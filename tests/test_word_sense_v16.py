@@ -11,6 +11,7 @@ from wise_n.word_sense_v16 import (
     _context_for_token,
     _development_calibration_folds,
     _prediction_quality_features,
+    _macro_f1,
     _symbolic_semantic_scores,
     choose_precision_threshold,
     document_split,
@@ -546,3 +547,10 @@ def test_learned_shallow_syntactic_evidence_can_override_mfs():
     assert mfs.top_synset_id == "river"
     assert syntax.top_synset_id == "finance"
 
+
+
+
+def test_macro_f1_handles_gold_and_predicted_only_sense_labels_without_union():
+    # F1(a)=2/3; c is gold-only and b is predicted-only, each with F1=0.
+    assert _macro_f1([("a", "a"), ("a", "b"), ("c", "b")]) == 2 / 9
+    assert _macro_f1([]) is None
