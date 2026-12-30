@@ -135,6 +135,17 @@ def test_semcor_builder_preserves_document_split_and_label_provenance():
     assert all("document_id" in item.metadata_map for item in built)
 
 
+def test_curriculum_covers_competing_senses_of_one_lemma_before_repeats():
+    graph = _graph()
+    training = build_word_sense_training_examples(
+        _semcor_items("train", 12), graph
+    )
+    selected = CurriculumSampler().select(training, budget=2)
+    assert len(selected) == 2
+    assert len({item.lemma_key for item in selected}) == 1
+    assert {item.target for item in selected} == {"finance", "river"}
+
+
 def test_wordnet_builders_preserve_typed_positive_evidence_only():
     graph = _graph()
     lexical = build_wordnet_lexical_examples(graph)
