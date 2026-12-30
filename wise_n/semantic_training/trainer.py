@@ -15,7 +15,7 @@ from ..word_sense_v16 import (
     document_split,
 )
 from ..wordnet_semantics_v15 import WordNetLexicalGraph
-from .curriculum import CurriculumSampler, TrainingSignal
+from .curriculum import CurriculumSampler, TrainingSignal, sense_model_signals
 from .objectives import SemanticTrainingExample
 
 
