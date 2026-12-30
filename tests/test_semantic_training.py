@@ -1,0 +1,288 @@
+from __future__ import annotations
+
+import pytest
+
+from wise_n.linguistic_analysis_v15 import MorphemeRuleLearner, parse_conllu
+from wise_n.linguistic_transfer_v17 import EnglishLinguisticTransfer
+from wise_n.semantic_training import (
+    CuratedSemanticAnnotation,
+    CurriculumSampler,
+    SemanticTrainingExample,
+    TrainingSignal,
+    build_curated_semantic_examples,
+    build_ud_linguistic_examples,
+    build_ud_morphology_examples,
+    build_word_sense_training_examples,
+    build_wordnet_lexical_examples,
+    build_wordnet_relation_examples,
+    evaluate_word_sense_model,
+    fit_linguistic_transfer,
+    fit_morphology_learner,
+    fit_word_sense_disambiguator,
+    run_sample_efficiency_curve,
+    sense_model_signals,
+)
+from wise_n.word_sense_v16 import (
+    SensePrediction,
+    SparseSenseDisambiguator,
+    WordSenseExample,
+    document_split,
+)
+from wise_n.wordnet_semantics_v15 import (
+    LexicalEntry,
+    LexicalSense,
+    WordNetLexicalGraph,
+    WordNetRelation,
+    WordNetSynset,
+)
+
+
+def _graph():
+    return WordNetLexicalGraph(
+        version="2026",
+        license="CC BY 4.0",
+        entries=[
+            LexicalEntry("bank-n", "bank", "n"),
+            LexicalEntry("depository-n", "depository", "n"),
+        ],
+        senses=[
+            LexicalSense("bank-finance", None, "bank-n", "bank", "n", "finance"),
+            LexicalSense("bank-river", None, "bank-n", "bank", "n", "river"),
+            LexicalSense("depository-sense", None, "depository-n", "depository", "n", "finance"),
+        ],
+        synsets=[
+            WordNetSynset("finance", "n", "i1", ("financial institution",), (), ()),
+            WordNetSynset("river", "n", "i2", ("land beside a river",), (), ()),
+            WordNetSynset("institution", "n", "i3", ("an organisation",), (), ()),
+        ],
+        relations=[
+            WordNetRelation("finance", "institution", "hypernym", "synset", "synset"),
+            WordNetRelation("bank-finance", "depository-sense", "derivation", "sense", "sense"),
+        ],
+    )
+
+
+def _doc_ids(split: str, count: int, genre: str = "news"):
+    result = []
+    for index in range(10000):
+        value = f"{split}-document-{index}"
+        if document_split(value, genre) == split:
+            result.append(value)
+            if len(result) == count:
+                return result
+    raise AssertionError(f"could not find {count} documents assigned to {split}")
+
+
+def _sense_example(document_id: str, label: str, genre: str = "news"):
+    finance = label == "finance"
+    terms = ("money", "loan", "deposit") if finance else ("river", "water", "shore")
+    return WordSenseExample(
+        document_id=document_id,
+        genre=genre,
+        sentence_id="sentence-1",
+        token_index=1,
+        lemma="bank",
+        part_of_speech="n",
+        gold_synset_id=label,
+        context_terms=terms,
+        context_features=tuple(f"w:{term}" for term in terms)
+        + (("R1:money",) if finance else ("R1:river",)),
+    )
+
+
+def _semcor_items(split: str, count: int):
+    docs = _doc_ids(split, count)
+    rows = []
+    for index, doc in enumerate(docs):
+        label = "finance" if index % 2 == 0 else "river"
+        rows.append(_sense_example(doc, label))
+    return rows
+
+
+def _manual_item(
+    example_id: str,
+    *,
+    objective: str = "sense_discrimination",
+    split: str = "train",
+    lemma: str = "bank",
+    candidates: tuple[str, ...] = ("finance", "river"),
+    payload=None,
+):
+    return SemanticTrainingExample(
+        example_id=example_id,
+        objective=objective,
+        input_text=f"lemma={lemma}",
+        target=candidates[0] if objective == "sense_discrimination" else "label",
+        candidates=candidates,
+        source="fixture",
+        source_ref=f"fixture/{example_id}",
+        split=split,
+        metadata=tuple(sorted((("lemma", lemma), ("pos", "n")))),
+        payload=payload,
+    )
+
+
+def test_semcor_builder_preserves_document_split_and_label_provenance():
+    graph = _graph()
+    rows = _semcor_items("dev", 2) + _semcor_items("train", 3)
+    built = build_word_sense_training_examples(rows, graph)
+    assert len(built) == len(rows)
+    assert {item.split for item in built} == {"train", "dev"}
+    assert all(item.source == "Global WordNet SemCor" for item in built)
+    assert all(item.target in item.candidates for item in built)
+    assert all(item.payload is not None for item in built)
+    assert all("document_id" in item.metadata_map for item in built)
+
+
+def test_wordnet_builders_preserve_typed_positive_evidence_only():
+    graph = _graph()
+    lexical = build_wordnet_lexical_examples(graph)
+    relations = build_wordnet_relation_examples(graph)
+    bank = [item for item in lexical if item.metadata_map.get("lemma") == "bank"]
+    assert len(bank) == 2
+    assert all(item.target in item.candidates for item in bank)
+    assert {item.target for item in relations} == {"hypernym", "derivation"}
+    assert all(item.source == "Open English WordNet" for item in relations)
+    assert all(item.metadata_map["level"] in {"sense", "synset"} for item in relations)
+
+
+def test_curriculum_is_deterministic_balanced_and_train_only():
+    sampler = CurriculumSampler()
+    items = (
+        _manual_item("a", lemma="bank"),
+        _manual_item("b", lemma="river"),
+        _manual_item("c", objective="lexical_relation", candidates=("hypernym",)),
+        _manual_item("d", objective="morphological_analysis", candidates=()),
+    )
+    first = sampler.select(items, budget=3)
+    second = sampler.select(items, budget=3)
+    assert [item.example_id for item in first] == [item.example_id for item in second]
+    assert len({item.objective for item in first}) == 3
+    with pytest.raises(ValueError, match="training examples only"):
+        sampler.select(items + (_manual_item("dev", split="dev"),), budget=2)
+
+
+def test_curriculum_uses_external_disagreement_and_error_signals():
+    sampler = CurriculumSampler()
+    easy = _manual_item("easy")
+    hard = _manual_item("hard")
+    signals = {
+        easy.example_id: TrainingSignal(uncertainty=0.0),
+        hard.example_id: TrainingSignal(
+            uncertainty=0.8, disagreement=1.0, error=1.0, novelty=0.5
+        ),
+    }
+    assert sampler.select((easy, hard), budget=1, signals=signals)[0].example_id == "hard"
+
+
+def test_sense_model_signals_use_predictions_not_gold_labels():
+    graph = _graph()
+    row = _semcor_items("train", 1)[0]
+    item = build_word_sense_training_examples([row], graph)[0]
+
+    def predicts(label, confidence):
+        return lambda example, lexical_graph: SensePrediction(
+            "fixture", example.lemma, example.part_of_speech, label,
+            ((label, confidence),), confidence, "fixture",
+        )
+
+    signals = sense_model_signals(
+        [item], graph, [predicts("finance", 0.8), predicts("river", 0.6)]
+    )
+    signal = signals[item.example_id]
+    assert signal.disagreement == pytest.approx(0.5)
+    assert signal.uncertainty == pytest.approx(0.3)
+
+
+def test_wsd_training_fits_only_train_documents_and_rejects_split_leakage():
+    graph = _graph()
+    train_items = build_word_sense_training_examples(_semcor_items("train", 8), graph)
+    model = SparseSenseDisambiguator()
+    report = fit_word_sense_disambiguator(model, train_items, graph, budget=4)
+    assert report["selected_examples"] == 4
+    assert report["training_annotations_used"] == 4
+    assert report["heldout_documents_used_for_fit"] is False
+
+    dev_item = build_word_sense_training_examples(_semcor_items("dev", 1), graph)
+    with pytest.raises(ValueError, match="expected 'train'"):
+        fit_word_sense_disambiguator(SparseSenseDisambiguator(), dev_item, graph)
+
+
+def test_evaluation_is_frozen_and_requires_the_declared_holdout_split():
+    graph = _graph()
+    train = build_word_sense_training_examples(_semcor_items("train", 12), graph)
+    dev = build_word_sense_training_examples(_semcor_items("dev", 6), graph)
+    model = SparseSenseDisambiguator()
+    fit_word_sense_disambiguator(model, train, graph)
+    report = evaluate_word_sense_model(model, dev, graph)
+    assert report["split"] == "dev"
+    assert report["model_fitted_during_evaluation"] is False
+    assert set(report["methods"]) == {"mfs", "gloss_overlap", "contextual_nb"}
+    with pytest.raises(ValueError, match="expected 'dev'"):
+        evaluate_word_sense_model(model, train, graph)
+
+
+def test_learning_curve_reports_sample_efficiency_without_test_data():
+    graph = _graph()
+    train = build_word_sense_training_examples(_semcor_items("train", 12), graph)
+    dev = build_word_sense_training_examples(_semcor_items("dev", 6), graph)
+    report = run_sample_efficiency_curve(train, dev, graph, budgets=(2, 4, 8))
+    assert [row["requested_budget"] for row in report["budgets"]] == [2, 4, 8]
+    assert report["test_split_used"] is False
+    assert report["semcor_reloaded_per_budget"] is False
+    assert report["wordnet_reloaded_per_budget"] is False
+    assert all("contextual_nb_delta_vs_mfs" in row for row in report["budgets"])
+
+
+def test_ud_builders_feed_morphology_and_linguistic_transfer():
+    conllu = (
+        "1\tdogs\tdog\tNOUN\tNNS\tNumber=Plur\t2\tnsubj\t_\t_\n"
+        "2\tchase\tchase\tVERB\tVBP\tTense=Pres\t0\troot\t_\t_\n"
+        "3\tcats\tcat\tNOUN\tNNS\tNumber=Plur\t2\tobj\t_\t_\n"
+    )
+    sentences = parse_conllu(conllu)
+    morphology_items = build_ud_morphology_examples(
+        sentences, source="UD English EWT", source_revision="fixture-rev"
+    )
+    learner = MorphemeRuleLearner(min_support=1, min_confidence=0.6, min_margin=0.0)
+    morph_report = fit_morphology_learner(learner, morphology_items)
+    assert morph_report["selected_examples"] == 2
+    assert learner.observation_count == 2
+
+    structure_items = build_ud_linguistic_examples(
+        sentences,
+        source="UD English EWT",
+        source_revision="fixture-rev",
+    )
+    transfer = EnglishLinguisticTransfer()
+    transfer_report = fit_linguistic_transfer(transfer, structure_items)
+    assert transfer_report["unique_sentences_fitted"] == 1
+    assert transfer.training_sentences == 1
+    assert transfer.training_tokens == 3
+
+
+def test_curated_tasks_require_explicit_review_and_keep_separate_objectives():
+    annotation = CuratedSemanticAnnotation(
+        objective="semantic_scale_ordering",
+        input_text="Compare cold and hot on temperature.",
+        target="hot",
+        candidates=("cold", "hot"),
+        source="curated English scale set",
+        source_ref="scale-set/item-1",
+        reviewer="two-reviewer-adjudication",
+    )
+    item = build_curated_semantic_examples([annotation])[0]
+    assert item.objective == "semantic_scale_ordering"
+    assert item.source_ref == "scale-set/item-1"
+    assert item.metadata_map["reviewer"] == "two-reviewer-adjudication"
+
+    with pytest.raises(ValueError, match="reviewer"):
+        CuratedSemanticAnnotation(
+            objective="compositional_semantics",
+            input_text="The student opened the door.",
+            target="event:open(agent=student,patient=door)",
+            candidates=(),
+            source="curated",
+            source_ref="curated/1",
+            reviewer="",
+        )
