@@ -15,6 +15,16 @@ from wise_n.wordnet_semantics_v15 import WORDNET_RELEASE, WordNetLexicalGraph
 CLINC_COMMIT = "828f8093932c8fe6ca7936c3d2e52903b1c523de"
 EWT_REVISION = "491be069d36e378f67c29f183699eea88308ea42"
 HELD_OUT_DOMAINS = ("auto_and_commute", "travel")
+FEATURE_VARIANTS = {
+    "morphology_pos": frozenset({"morphology_pos"}),
+    "argument_structure": frozenset({"argument_structure"}),
+    "semantic_roles": frozenset({"semantic_roles"}),
+    "lexical_semantics": frozenset({"lexical_semantics"}),
+    "all_linguistic": frozenset({
+        "morphology_pos", "argument_structure", "semantic_roles",
+        "lexical_semantics",
+    }),
+}
 
 
 def _rows(payload: dict, key: str) -> list[tuple[str, str]]:
