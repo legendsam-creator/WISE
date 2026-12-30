@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from wise_n.word_sense_v16 import (
     DecisionTreeCorrectnessCalibrator,
     HybridCorrectnessCalibrator,
@@ -746,6 +748,46 @@ def test_verb_role_index_keeps_sense_level_compatibility_and_source_direction():
     assert graph._wise_verb_role_relation_stats["by_level"] == {"sense": 1}
 
 
+def test_verb_role_matching_uses_more_strongly_discounted_second_hop_hypernyms():
+    graph = WordNetLexicalGraph(
+        version="2026", license="CC BY 4.0",
+        entries=[
+            LexicalEntry("cook-v", "cook", "v"),
+            LexicalEntry("chef-n", "chef", "n"),
+            LexicalEntry("professional-n", "professional", "n"),
+            LexicalEntry("worker-n", "worker", "n"),
+        ],
+        senses=[
+            LexicalSense("cook-prepare", None, "cook-v", "cook", "v", "cook-prepare"),
+            LexicalSense("cook-heat", None, "cook-v", "cook", "v", "cook-heat"),
+            LexicalSense("chef-person", None, "chef-n", "chef", "n", "chef-person"),
+            LexicalSense("professional-person", None, "professional-n", "professional", "n", "professional-person"),
+            LexicalSense("worker-person", None, "worker-n", "worker", "n", "worker-person"),
+        ],
+        synsets=[
+            WordNetSynset("cook-prepare", "v", "i1", ("prepare food",), (), ()),
+            WordNetSynset("cook-heat", "v", "i2", ("apply heat",), (), ()),
+            WordNetSynset("chef-person", "n", "i3", ("a professional cook",), (), ()),
+            WordNetSynset("professional-person", "n", "i4", ("a trained person",), (), ()),
+            WordNetSynset("worker-person", "n", "i5", ("a person who works",), (), ()),
+        ],
+        relations=[
+            WordNetRelation("cook-prepare", "worker-person", "agent", "sense", "sense"),
+            WordNetRelation("chef-person", "professional-person", "hypernym", "synset", "synset"),
+            WordNetRelation("professional-person", "worker-person", "hypernym", "synset", "synset"),
+        ],
+    )
+    example = WordSenseExample(
+        document_id="second-hop-role", genre="learned", sentence_id="second-hop-role-s1",
+        token_index=1, lemma="cook", part_of_speech="v", gold_synset_id="cook-prepare",
+        context_terms=(), context_features=("vrel:subj:chef", "vrel:voice:active_or_unknown"),
+    )
+    scores = _verb_role_relation_scores(graph, example)
+    assert scores["cook-prepare"] == pytest.approx(0.18)
+    assert scores["cook-heat"] == 0.0
+
+
+
 def test_verb_role_matching_uses_discounted_one_hop_noun_hypernyms():
     graph = WordNetLexicalGraph(
         version="2026", license="CC BY 4.0",
@@ -777,7 +819,7 @@ def test_verb_role_matching_uses_discounted_one_hop_noun_hypernyms():
         context_terms=(), context_features=("vrel:subj:chef", "vrel:voice:active_or_unknown"),
     )
     scores = _verb_role_relation_scores(graph, example)
-    assert 0.0 < scores["cook-prepare"] < 1.0
+    assert scores["cook-prepare"] == pytest.approx(0.35)
     assert scores["cook-heat"] == 0.0
 
 

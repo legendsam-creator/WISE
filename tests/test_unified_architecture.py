@@ -23,6 +23,7 @@ from wise_n.robust_induction_v06 import PathPattern, PathStep, RelationalConcept
 from wise_n.world import Edge, Node, World
 from wise_n.behavioral_equivalence_v08 import EquivalenceDiscovery
 from wise_n.unified import UnifiedWISE, UnsupportedTaskError, WorldTaskExecutor
+from wise_n.word_sense_v16 import SensePrediction
 
 
 def contextual_rows():
@@ -130,6 +131,41 @@ def test_diverse_human_written_instructions_reach_the_shared_ir(contextual_adapt
                 "target_attribute": target_attr,
             }],
         }, text
+
+
+def test_validated_wsd_prediction_flows_through_unifiedwise_but_cannot_execute():
+    prediction = SensePrediction(
+        "contextual_log_odds",
+        "bank",
+        "n",
+        "bank-finance",
+        (("bank-finance", 0.8), ("bank-river", 0.2)),
+        0.94,
+        "ranked_candidate_senses",
+    )
+
+    class WordSenseInterpreter:
+        def interpret(self, text: str) -> SemanticFrame:
+            assert text == "the bank approved the loan"
+            return SemanticFrame.from_word_sense_prediction(
+                prediction,
+                source="wise-n-wsd",
+                calibrated_confidence=0.94,
+                acceptance_threshold=0.90,
+                surface="bank",
+                start=4,
+                end=8,
+            )
+
+    system = UnifiedWISE(WordSenseInterpreter())
+    frame = system.interpret("the bank approved the loan")
+
+    assert frame.task_schema == "WISE.WordSensePrediction.v1"
+    assert frame.task["accepted"] is True
+    assert not frame.executable
+    with pytest.raises(UnsupportedTaskError, match="not an executable task"):
+        system.execute(frame, make_world(random.Random(42)))
+
 
 
 def test_sparse_intent_classifier_uses_shared_frame_but_is_not_executable():

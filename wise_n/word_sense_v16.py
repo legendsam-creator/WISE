@@ -767,9 +767,13 @@ def _verb_role_relation_score_details(
     graph: WordNetLexicalGraph,
     example: WordSenseExample,
 ) -> tuple[dict[str, float], dict[str, bool]]:
-    """Score verbs with direct participant senses and discounted one-hop hypernyms."""
+    """Score verbs with direct participant senses and discounted one/two-hop hypernyms."""
     if example.part_of_speech != "v":
-        return {}, {"direct_match": False, "hypernym_match": False}
+        return {}, {
+            "direct_match": False,
+            "hypernym_match": False,
+            "second_hop_match": False,
+        }
 
     passive = "vrel:voice:passive" in example.context_features
     observed: dict[tuple[str, tuple[tuple[str, float], ...]], None] = {}
@@ -806,7 +810,11 @@ def _verb_role_relation_score_details(
                 add_observation(participant_lemma, (("source", 0.80),))
 
     if not observed:
-        return {}, {"direct_match": False, "hypernym_match": False}
+        return {}, {
+            "direct_match": False,
+            "hypernym_match": False,
+            "second_hop_match": False,
+        }
 
     role_index = _verb_role_relation_index(graph)
     verb_sense_cache = getattr(graph, "_wise_verb_role_candidate_cache", None)
@@ -827,8 +835,9 @@ def _verb_role_relation_score_details(
         noun_sense_cache = {}
         setattr(graph, "_wise_verb_role_noun_cache", noun_sense_cache)
 
-    # Map each observed noun to direct synsets (weight 1.0) and one-hop
-    # hypernyms (weight 0.35). No multi-hop expansion is performed.
+    # Map each observed noun to direct synsets (1.0), one-hop hypernyms
+    # (0.35), and second-hop hypernyms (0.18). The traversal is strictly
+    # bounded to two edges to avoid generic, distant ancestors dominating.
     observations: list[
         tuple[dict[str, float], tuple[tuple[str, float], ...], float]
     ] = []
@@ -844,13 +853,15 @@ def _verb_role_relation_score_details(
                 direct_synsets.add(sense.synset_id)
                 participant_weights[sense.synset_id] = 1.0
                 for related, depth in graph.related_synsets(
-                    sense.sense_id, relation="hypernym", max_hops=1
+                    sense.sense_id, relation="hypernym", max_hops=2
                 ):
                     if related.part_of_speech == "n":
-                        participant_weights[related.synset_id] = max(
-                            participant_weights.get(related.synset_id, 0.0),
-                            0.35 if depth == 1 else 0.20,
-                        )
+                        hop_weight = 0.35 if depth == 1 else 0.18 if depth == 2 else 0.0
+                        if hop_weight > 0.0:
+                            participant_weights[related.synset_id] = max(
+                                participant_weights.get(related.synset_id, 0.0),
+                                hop_weight,
+                            )
             cached = (participant_weights, len(direct_synsets))
             noun_sense_cache[participant_lemma] = cached
 
@@ -875,11 +886,16 @@ def _verb_role_relation_score_details(
         possible_total += max(weight for _, weight in role_options)
 
     if not observations or possible_total <= 0.0:
-        return {}, {"direct_match": False, "hypernym_match": False}
+        return {}, {
+            "direct_match": False,
+            "hypernym_match": False,
+            "second_hop_match": False,
+        }
 
     scores: dict[str, float] = {}
     direct_match = False
     hypernym_match = False
+    second_hop_match = False
     for synset_id, candidate_roles in candidate_roles_by_synset.items():
         matched = 0.0
         for participant_weights, role_options, ambiguity_discount in observations:
@@ -893,6 +909,8 @@ def _verb_role_relation_score_details(
                         direct_match = True
                     else:
                         hypernym_match = True
+                        if support_weight < 0.20:
+                            second_hop_match = True
             matched += best_match * ambiguity_discount
         score = matched / possible_total
         scores[synset_id] = max(scores.get(synset_id, 0.0), score)
@@ -900,6 +918,7 @@ def _verb_role_relation_score_details(
     return scores, {
         "direct_match": direct_match,
         "hypernym_match": hypernym_match,
+        "second_hop_match": second_hop_match,
     }
 
 
@@ -945,6 +964,7 @@ def _verb_role_relation_diagnostics(
         "examples_with_candidate_role_match": 0,
         "examples_with_direct_role_match": 0,
         "examples_with_hypernym_role_match": 0,
+        "examples_with_second_hop_role_match": 0,
         "examples_with_discriminative_candidate_scores": 0,
         "candidate_sense_scores": 0,
         "nonzero_candidate_sense_scores": 0,
@@ -987,6 +1007,8 @@ def _verb_role_relation_diagnostics(
             stats["examples_with_direct_role_match"] += 1
         if match_modes["hypernym_match"]:
             stats["examples_with_hypernym_role_match"] += 1
+        if match_modes["second_hop_match"]:
+            stats["examples_with_second_hop_role_match"] += 1
 
         known = sorted(model.sense_counts.get((example.lemma, "v"), {}).keys())
         if not known:
