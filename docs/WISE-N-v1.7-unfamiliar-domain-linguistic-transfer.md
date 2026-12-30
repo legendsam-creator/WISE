@@ -16,7 +16,7 @@ English utterances. The experiment combines:
    entirely out of intent-model training.
 
 No neural parameters, pretrained language model, embeddings or external inference
-service are used.
+service is used.
 
 ## Pinned inputs
 
@@ -24,13 +24,29 @@ service are used.
   828f8093932c8fe6ca7936c3d2e52903b1c523de, CC BY 3.0.
 - UD English Web Treebank: revision
   491be069d36e378f67c29f183699eea88308ea42, CC BY-SA 4.0. Only its training
-  partition fits linguistic resources; the test partition is reserved for
+  partition fits linguistic resources; its test partition is reserved for
   unseen-lemma morphology transfer diagnostics.
 - Open English WordNet: release 2026, CC BY 4.0 plus underlying Princeton WordNet
   license terms. The gzip inventory is checksum-verified in CI.
 
 All external inputs are downloaded transiently by CI. Reports contain aggregate
 metrics only.
+
+## Typed linguistic features and ablations
+
+The first benchmark pass appended readable feature labels directly to sentence
+text. That allowed fragments of implementation labels such as arg, upos and
+synonym to enter the ordinary character n-gram vocabulary. The corrected route
+encodes every linguistic feature as a deterministic SHA-256 marker, retained by
+the sparse learner as one atomic feature. It does not derive character n-grams or
+natural-word bigrams from those markers.
+
+The benchmark compares morphology/POS, argument structure, semantic roles,
+lexical semantics and all families together. A family is selected only on
+seen-domain validation accuracy, after its unknown threshold is calibrated on
+the dedicated OOS validation split. Held-out-domain validation and test examples
+never choose features or thresholds. Results for all test ablations are
+descriptive; no test-set winner is selected after the fact.
 
 ## Comparison protocol
 
@@ -40,9 +56,8 @@ learned from the pinned UD training corpus and lexical relations from OEWN 2026.
 Neither system receives training examples or labels from the two held-out domains.
 
 Each system's unknown-intent threshold is calibrated independently using only the
-dedicated CLINC150 oos_val split. Held-out-domain validation utterances do not
-select thresholds. The final report measures seen-domain accuracy, held-out-domain
-false-accept rate and separate out-of-scope false-accept rate.
+dedicated CLINC150 oos_val split. The final report measures seen-domain accuracy,
+held-out-domain false-accept rate and separate out-of-scope false-accept rate.
 
 ## Predeclared adoption criteria
 
@@ -60,8 +75,8 @@ The morphology report separately publishes coverage and selective accuracy for
 EWT test forms whose lemmas were absent from EWT training. That diagnostic is not
 conflated with the CLINC domain-transfer gate.
 
-A green CI execution means that the experiment completed and its report was
-uploaded. It does not mean that the adoption gate passed. The report field
+A green CI execution means the experiment completed and its report was uploaded.
+It does not mean the adoption gate passed. The report field
 acceptance_criteria.adoption_gate_met is authoritative.
 
 ## Boundaries

@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Iterable
 
 TOKEN_RE = re.compile(r"[^\W_]+(?:['’][^\W_]+)?", re.UNICODE)
+WISE_FEATURE_RE = re.compile(r"^wisefeat([0-9a-f]{64})$")
 SLOT_RE = re.compile(r"\[([A-Za-z][A-Za-z0-9_]*)\s*:\s*(.*?)\]", re.DOTALL)
 
 
@@ -32,18 +33,32 @@ class SlotMention:
 
 
 def sparse_features(text: str) -> Counter[str]:
-    """Transparent Unicode word, ordered-bigram, and character-ngram features."""
+    """Natural-language n-grams plus opaque atomic WISE linguistic features.
+
+    Reserved wisefeat<sha256> markers retain exact identity and are excluded
+    from character n-grams and natural-word bigrams. This prevents feature-name
+    fragments (for example, "arg", "upos" or "synonym") becoming lexical evidence.
+    """
     words = [match.group(0).casefold() for match in TOKEN_RE.finditer(text)]
     features: Counter[str] = Counter()
+    previous_was_feature = False
+    previous_natural_word: str | None = None
     for word in words:
+        marker = WISE_FEATURE_RE.fullmatch(word)
+        if marker:
+            features["lf:" + marker.group(1)] += 1
+            previous_was_feature = True
+            continue
         features["w:" + word] += 1
         padded = "^" + word + "$"
         for size in (3, 4):
             if len(padded) >= size:
                 for index in range(len(padded) - size + 1):
                     features[f"c{size}:" + padded[index:index + size]] += 1
-    for left, right in zip(words, words[1:]):
-        features["b:" + left + "_" + right] += 1
+        if previous_natural_word is not None and not previous_was_feature:
+            features["b:" + previous_natural_word + "_" + word] += 1
+        previous_natural_word = word
+        previous_was_feature = False
     return features
 
 

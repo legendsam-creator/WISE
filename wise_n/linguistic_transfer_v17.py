@@ -7,6 +7,7 @@ WordNet links. It is not a full dependency parser and never invents etymology.
 from __future__ import annotations
 
 import re
+from hashlib import sha256
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from math import log
@@ -92,9 +93,38 @@ class LinguisticTransferAnalysis:
         if self.schema != LINGUISTIC_TRANSFER_SCHEMA:
             raise ValueError("unsupported linguistic transfer schema")
 
-    def feature_text(self) -> str:
-        """Append inspectable linguistic features for sparse non-neural learners."""
-        return self.text + " " + " ".join(self.features)
+    @staticmethod
+    def feature_family(feature: str) -> str:
+        if feature.startswith(("lemma_", "morph_", "upos_", "upos_pair_")):
+            return "morphology_pos"
+        if feature.startswith(("gram_", "arg_")):
+            return "argument_structure"
+        if feature.startswith("role_"):
+            return "semantic_roles"
+        if feature.startswith("wn_"):
+            return "lexical_semantics"
+        return "other"
+
+    def feature_text(
+        self,
+        feature_families: set[str] | frozenset[str] | None = None,
+    ) -> str:
+        """Append stable opaque feature IDs, optionally restricted to one ablation.
+
+        The source sentence remains readable. Typed analysis features become
+        deterministic SHA-256 markers so the sparse word/character learner treats
+        each as atomic rather than splitting implementation labels into n-grams.
+        """
+        selected = [
+            feature for feature in self.features
+            if feature_families is None
+            or self.feature_family(feature) in feature_families
+        ]
+        markers = (
+            "wisefeat" + sha256(feature.encode("utf-8")).hexdigest()
+            for feature in selected
+        )
+        return self.text + " " + " ".join(markers)
 
 
 class EnglishLinguisticTransfer:

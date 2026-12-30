@@ -170,3 +170,33 @@ def test_training_and_analysis_reject_invalid_inputs():
         pass
     else:
         raise AssertionError("empty training data was accepted")
+
+
+def test_linguistic_feature_text_is_typed_hashed_and_supports_family_ablation():
+    from hashlib import sha256
+    from wise_n.linguistic_transfer_v17 import (
+        LINGUISTIC_TRANSFER_SCHEMA,
+        LinguisticTransferAnalysis,
+    )
+
+    analysis = LinguisticTransferAnalysis(
+        LINGUISTIC_TRANSFER_SCHEMA,
+        "microreactors calibrate",
+        (),
+        (),
+        (
+            "lemma_microreactor", "morph_plural", "upos_noun",
+            "gram_nsubj", "arg_nsubj_calibrate_microreactor",
+            "wn_sense_microreactor_n", "role_candidate_agent",
+        ),
+        0.5, 1.0, 0.5,
+    )
+    morphology_text = analysis.feature_text({"morphology_pos"})
+    assert morphology_text.startswith("microreactors calibrate ")
+    assert "wisefeat" + sha256(b"morph_plural").hexdigest() in morphology_text
+    assert "gram_nsubj" not in morphology_text
+    assert "wn_sense_microreactor_n" not in morphology_text
+    assert "role_candidate_agent" not in morphology_text
+    all_text = analysis.feature_text()
+    assert "wisefeat" + sha256(b"gram_nsubj").hexdigest() in all_text
+    assert "gram_nsubj" not in all_text

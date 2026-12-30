@@ -182,51 +182,105 @@ def run(
         raise ValueError("Open English WordNet graph failed integrity validation")
     analyzer = EnglishLinguisticTransfer(graph=graph).fit(ud_train)
 
+    analysis_cache = {}
+
+    def analysis_for(text: str):
+        result = analysis_cache.get(text)
+        if result is None:
+            result = analyzer.analyze(text)
+            if len(analysis_cache) < 50000:
+                analysis_cache[text] = result
+        return result
+
+    def enrich(text: str, families: frozenset[str] | None = None):
+        return analysis_for(text).feature_text(
+            set(families) if families is not None else None
+        )
+
     baseline = SparseLabelMemory(min_score=0.0, min_margin=0.0).fit(train)
-    cache: dict[str, str] = {}
-
-    def enrich(text: str) -> str:
-        cached = cache.get(text)
-        if cached is not None:
-            return cached
-        value = analyzer.analyze(text).feature_text()
-        if len(cache) < 50000:
-            cache[text] = value
-        return value
-
-    linguistic = SparseLabelMemory(min_score=0.0, min_margin=0.0)
-    for text, label in train:
-        linguistic.observe(enrich(text), label)
-
-    # Both thresholds use only the dedicated out-of-scope validation set.
     baseline_threshold = _choose_threshold(
         [baseline.predict(text).score for text, _ in oos_validation], target_far
     )
-    linguistic_threshold = _choose_threshold(
-        [linguistic.predict(enrich(text)).score for text, _ in oos_validation],
-        target_far,
-    )
-
+    baseline_validation = _known_metrics(baseline, seen_validation, baseline_threshold)
     baseline_results = {
         "seen_domain": _known_metrics(baseline, seen_test, baseline_threshold),
         "heldout_domain": _unknown_metrics(baseline, heldout_test, baseline_threshold),
         "oos": _unknown_metrics(baseline, oos_test, baseline_threshold),
-        "threshold": baseline_threshold,
+        "threshold_from_oos_validation": baseline_threshold,
         "memory_bytes": baseline.serialized_size_bytes,
     }
-    enriched_seen = [(enrich(text), label) for text, label in seen_test]
-    enriched_heldout = [(enrich(text), label) for text, label in heldout_test]
-    enriched_oos = [(enrich(text), label) for text, label in oos_test]
-    linguistic_results = {
-        "seen_domain": _known_metrics(linguistic, enriched_seen, linguistic_threshold),
-        "heldout_domain": _unknown_metrics(
-            linguistic, enriched_heldout, linguistic_threshold
-        ),
-        "oos": _unknown_metrics(linguistic, enriched_oos, linguistic_threshold),
-        "threshold": linguistic_threshold,
-        "memory_bytes": linguistic.serialized_size_bytes,
-    }
 
+    models = {}
+    thresholds = {}
+    validation_metrics = {}
+    variant_fit_stats = {}
+    for variant, families in FEATURE_VARIANTS.items():
+        model = SparseLabelMemory(min_score=0.0, min_margin=0.0)
+        model.fit((enrich(text, families), label) for text, label in train)
+        threshold = _choose_threshold(
+            [model.predict(enrich(text, families)).score for text, _ in oos_validation],
+            target_far,
+        )
+        metrics = _known_metrics(
+            model,
+            [(enrich(text, families), label) for text, label in seen_validation],
+            threshold,
+        )
+        models[variant] = model
+        thresholds[variant] = threshold
+        validation_metrics[variant] = metrics
+        variant_fit_stats[variant] = {
+            "threshold_from_oos_validation": threshold,
+            "oos_validation_false_accept_rate": _unknown_metrics(
+                model,
+                [(enrich(text, families), label) for text, label in oos_validation],
+                threshold,
+            )["false_accept_rate"],
+            "seen_validation": metrics,
+            "memory_bytes": model.serialized_size_bytes,
+        }
+
+    # Variant selection uses seen-domain and dedicated OOS validation only.
+    # Held-out-domain validation/test examples never select features or thresholds.
+    selected_variant = max(
+        FEATURE_VARIANTS,
+        key=lambda name: (
+            validation_metrics[name]["raw_candidate_accuracy"],
+            validation_metrics[name]["selective_accuracy"],
+            validation_metrics[name]["coverage"],
+            -list(FEATURE_VARIANTS).index(name),
+        ),
+    )
+    selected_families = FEATURE_VARIANTS[selected_variant]
+    selected = models[selected_variant]
+    selected_threshold = thresholds[selected_variant]
+    variant_test_results = {}
+    for variant, families in FEATURE_VARIANTS.items():
+        model = models[variant]
+        threshold = thresholds[variant]
+        variant_test_results[variant] = {
+            "seen_domain": _known_metrics(
+                model, [(enrich(text, families), label) for text, label in seen_test],
+                threshold,
+            ),
+            "heldout_domain": _unknown_metrics(
+                model, [(enrich(text, families), label) for text, label in heldout_test],
+                threshold,
+            ),
+            "oos": _unknown_metrics(
+                model, [(enrich(text, families), label) for text, label in oos_test],
+                threshold,
+            ),
+        }
+
+    linguistic = selected
+    linguistic_threshold = selected_threshold
+    linguistic_results = {
+        **variant_test_results[selected_variant],
+        "selected_variant": selected_variant,
+        "threshold_from_oos_validation": selected_threshold,
+        "memory_bytes": selected.serialized_size_bytes,
+    }
     heldout_analysis = _analysis_summary(analyzer, heldout_test)
     morphology = _morphology_metrics(analyzer, ud_test)
     seen_delta = (
@@ -258,14 +312,15 @@ def run(
             "baseline_false_accept_rate": _unknown_metrics(
                 baseline, rows, baseline_threshold
             )["false_accept_rate"],
-            "linguistic_false_accept_rate": _unknown_metrics(
-                linguistic, [(enrich(text), label) for text, label in rows],
-                linguistic_threshold,
+            "selected_linguistic_false_accept_rate": _unknown_metrics(
+                selected,
+                [(enrich(text, selected_families), label) for text, label in rows],
+                selected_threshold,
             )["false_accept_rate"],
         }
 
     return {
-        "schema": "WISE.UnfamiliarDomainLinguisticTransfer.v1",
+        "schema": "WISE.UnfamiliarDomainLinguisticTransfer.v2",
         "sources": {
             "clinc150": {
                 "commit": CLINC_COMMIT, "license": "CC BY 3.0",
@@ -289,7 +344,18 @@ def run(
             "heldout_domain_labels_in_training": 0,
             "oos_validation_examples": len(oos_validation),
             "linguistic_resources_fit_on": "UD EWT train only",
-            "analysis_cache_entries": len(cache),
+            "analyzed_unique_texts": len(analysis_cache),
+            "feature_families": sorted({
+                family for families in FEATURE_VARIANTS.values() for family in families
+            }),
+            "selection_policy": (
+                "choose the feature family with highest seen-domain validation raw accuracy; "
+                "each variant threshold is calibrated on dedicated oos_val; "
+                "held-out-domain validation and test rows are not used for selection"
+            ),
+            "selected_variant": selected_variant,
+            "variant_fit_stats": variant_fit_stats,
+            "baseline_seen_validation": baseline_validation,
             "analyzer": analyzer.summary(),
         },
         "morphology_unseen_lemma_transfer": morphology,
@@ -298,6 +364,7 @@ def run(
         "comparison": {
             "baseline": baseline_results,
             "linguistic_transfer": linguistic_results,
+            "variant_test_ablations": variant_test_results,
             "deltas": {
                 "seen_accuracy": seen_delta,
                 "heldout_false_accept_rate": heldout_far_delta,
@@ -313,6 +380,9 @@ def run(
                 "at least 1 percentage point lower held-out false-accept rate "
                 "or 1 percentage point higher seen-domain accuracy"
             ),
+            "selection_data": "seen-domain validation plus dedicated OOS validation only",
+            "heldout_domain_validation_used": False,
+            "heldout_domain_test_used_for_selection": False,
             "gates": gates,
             "adoption_gate_met": all(gates.values()),
         },

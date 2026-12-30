@@ -237,3 +237,16 @@ def test_inverted_index_is_invalidated_by_incremental_learning_and_reload(tmp_pa
     assert restored_prediction.candidate == incremental.candidate
     assert restored_prediction.label == incremental.label
     assert restored_prediction.score == pytest.approx(incremental.score, rel=1e-12, abs=1e-12)
+
+
+def test_typed_linguistic_features_remain_atomic_and_do_not_create_label_ngrams():
+    digest = "a" * 64
+    encoded = "wisefeat" + digest
+    features = sparse_features("alpha " + encoded + " beta")
+    assert features["lf:" + digest] == 1
+    assert "w:" + encoded not in features
+    assert not any(
+        value.startswith(("c3:", "c4:")) and digest[:3] in value
+        for value in features
+    )
+    assert "b:alpha_beta" not in features
