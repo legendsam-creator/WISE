@@ -23,6 +23,47 @@ from wise_n.word_sense_v16 import (
 from wise_n.wordnet_semantics_v15 import WORDNET_RELEASE, WordNetLexicalGraph
 
 
+def _selective_semcor_loader(yaml):
+    """Create a safe loader that constructs only fields used by WSD.
+
+    SemCor documents contain full sentence text, paragraph metadata and token
+    offsets. WSD requires only lemmas, POS and the sparse OEWN sense layer.
+    Skipping unused YAML values avoids building tens of thousands of strings
+    and nested token lists per corpus pass.
+    """
+    from yaml.nodes import MappingNode
+
+    base_loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+    allowed_fields = frozenset({"lemmas", "pos", "oewn_key"})
+
+    class SelectiveSemCorLoader(base_loader):
+        pass
+
+    def construct_document(loader, node):
+        if not isinstance(node, MappingNode):
+            raise ValueError("SemCor root must be a YAML mapping")
+        document = {}
+        for sentence_key_node, sentence_node in node.value:
+            sentence_id = loader.construct_object(sentence_key_node, deep=True)
+            if sentence_id == "_meta":
+                continue
+            if not isinstance(sentence_node, MappingNode):
+                raise ValueError(f"SemCor sentence {sentence_id!r} must be a mapping")
+            sentence = {}
+            for field_key_node, field_node in sentence_node.value:
+                field_name = loader.construct_object(field_key_node, deep=True)
+                if field_name in allowed_fields:
+                    sentence[field_name] = loader.construct_object(field_node, deep=True)
+            document[sentence_id] = sentence
+        return document
+
+    SelectiveSemCorLoader.add_constructor(
+        "tag:yaml.org,2002:map",
+        construct_document,
+    )
+    return SelectiveSemCorLoader
+
+
 def load_semcor(root: Path):
     try:
         import yaml
@@ -31,10 +72,9 @@ def load_semcor(root: Path):
             "SemCor YAML loading requires PyYAML; install requirements-wsd.txt"
         ) from exc
 
-    # CSafeLoader is the LibYAML-backed implementation of the same safe
-    # YAML schema. The pure-Python SafeLoader is several orders slower on this
-    # 46 MB / 352-document corpus, so use the C implementation when present.
-    loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+    # Prefer LibYAML's C parser, then use a field-selective safe constructor so
+    # unused sentence text and token-offset lists are never materialized.
+    loader = _selective_semcor_loader(yaml)
     loader_name = loader.__name__
     print(f"[semcor-wsd] using YAML loader={loader_name}", flush=True)
 

@@ -85,6 +85,23 @@ def test_semcor_teanga_annotations_are_read_as_sparse_zero_based_indices():
     assert stats["annotations"] == 4
 
 
+def test_semcor_wsd_parser_accepts_selective_fields_without_token_offsets():
+    document = {
+        "sentence-a": {
+            "lemmas": ["the", "bank", "approve", "loan"],
+            "pos": ["DT", "NN", "VBD", "NN"],
+            "oewn_key": [[1, "finance"], [2, "approve"], [3, "loan"]],
+        },
+    }
+    examples, stats = examples_from_semcor_document(
+        document, document_id="br-a02", genre="press_reportage"
+    )
+    assert len(examples) == 3
+    assert examples[0].lemma == "bank"
+    assert examples[0].gold_synset_id == "finance"
+    assert stats["malformed_sentences"] == 0
+
+
 def test_document_splits_are_stable_and_do_not_split_one_source_document():
     examples = [
         _example("br-a01", "press_reportage", "finance", ["w:deposit"], ["deposit"]),

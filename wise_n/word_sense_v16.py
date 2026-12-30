@@ -104,12 +104,14 @@ def examples_from_semcor_document(
             continue
         lemmas = sentence.get("lemmas")
         pos_tags = sentence.get("pos")
-        tokens = sentence.get("tokens")
         annotations = sentence.get("oewn_key", [])
-        if not isinstance(lemmas, list) or not isinstance(pos_tags, list) or not isinstance(tokens, list):
+        # Token offsets and raw text are intentionally omitted by the
+        # evaluation-only selective YAML loader; WSD only needs aligned lemma
+        # and POS sequences plus the sparse sense annotation layer.
+        if not isinstance(lemmas, list) or not isinstance(pos_tags, list):
             stats["malformed_sentences"] += 1
             continue
-        if len(lemmas) != len(pos_tags) or len(tokens) != len(lemmas):
+        if len(lemmas) != len(pos_tags):
             stats["malformed_sentences"] += 1
             continue
         if not isinstance(annotations, list):

@@ -53,3 +53,7 @@ python -m benchmarks.semcor_wsd_v16 \
 ### Accelerated SemCor parsing
 
 The benchmark selects PyYAML `CSafeLoader` (LibYAML C implementation) when available, retaining `SafeLoader` as a safe fallback. The original profiling run showed 161.5 seconds spent parsing 352 files with the pure-Python loader, versus 14.4 seconds for WordNet load, fitting and all prediction/metric passes combined. The selected loader is printed in CI and recorded in the JSON report.
+
+### Selective YAML field construction
+
+The benchmark now uses a custom safe PyYAML loader that constructs only the `lemmas`, `pos`, and `oewn_key` layers. It skips materializing raw text, paragraph metadata, and token-offset lists, which are irrelevant to lexical WSD. The C-backed loader remains preferred, with a pure-Python safe fallback. The WSD parser no longer requires token offsets because they are not used in its feature extraction.
