@@ -490,12 +490,18 @@ def _participant_learning_profile(
 
 
 def _bounded_role_contexts(context_categories: Sequence[str]) -> tuple[str, ...]:
-    """Keep finite grammatical argument-pair evidence for role induction."""
+    """Keep bounded structural and lexical evidence for relation-role induction.
+
+    Argument-pair evidence remains the strongest signal, but it is not present
+    for many nominal, copular, and prepositional constructions in scientific
+    prose. Preserve a small amount of predicate/cue evidence alongside it so
+    the learner can distinguish the same participant categories in different
+    local constructions. These are candidate features only; validation gates
+    still decide whether any resulting rule can be promoted.
+    """
     argument_pairs = sorted(
         item for item in context_categories if item.startswith("argpair:")
     )
-    if argument_pairs:
-        return tuple(argument_pairs[:3])
     syntax = sorted(item for item in context_categories if item in {
         "syntax:svo", "syntax:subject_oblique", "syntax:reverse_svo",
     })
@@ -504,7 +510,19 @@ def _bounded_role_contexts(context_categories: Sequence[str]) -> tuple[str, ...]
         "marker:from", "marker:to", "marker:into", "marker:on",
         "marker:in", "marker:of", "marker:at",
     })
-    return tuple((syntax[:2] + markers[:1])[:3])
+    predicates = sorted(
+        item for item in context_categories if item.startswith("predicate:")
+    )
+    cues = sorted(
+        item for item in context_categories if item.startswith("cue:")
+    )
+    # Keep at most seven candidate dimensions. The connection learner screens
+    # each one against training negatives and independent validation.
+    selected = (
+        argument_pairs[:2] + syntax[:1] + markers[:1]
+        + predicates[:1] + cues[:2]
+    )
+    return tuple(selected[:7])
 
 
 def _context_for_pair(
