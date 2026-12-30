@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 from wise_n.word_sense_v16 import (
+    SelectiveCorrectnessCalibrator,
     SparseSenseDisambiguator,
     WordSenseExample,
+    _development_calibration_partition,
     choose_precision_threshold,
     document_split,
     examples_from_semcor_document,
@@ -184,6 +186,29 @@ def test_document_log_odds_can_override_a_stronger_mfs_prior_with_context():
         unseen_context, graph, method="contextual_log_odds"
     )
     assert unseen_log_odds.top_synset_id == unseen_mfs.top_synset_id
+
+
+def test_document_level_calibration_partitions_keep_source_documents_intact():
+    first = _example("br-doc-a", "press_reportage", "finance", ["w:loan"], ["loan"])
+    second = _example("br-doc-a", "press_reportage", "river", ["w:water"], ["water"])
+    third = _example("br-doc-b", "fiction_general", "river", ["w:water"], ["water"])
+
+    assert _development_calibration_partition(first) == _development_calibration_partition(second)
+    assert 0 <= _development_calibration_partition(first) < 5
+    assert 0 <= _development_calibration_partition(third) < 5
+
+
+def test_selective_correctness_calibrator_learns_a_reliability_ranking():
+    calibrator = SelectiveCorrectnessCalibrator(epochs=100)
+    features = [(float(index),) for index in range(80)]
+    labels = [int(index >= 40) for index in range(80)]
+
+    stats = calibrator.fit(features, labels)
+    probabilities = calibrator.predict_proba([(5.0,), (75.0,)])
+
+    assert stats["training_examples"] == 80
+    assert 0.0 <= probabilities[0] < probabilities[1] <= 1.0
+    assert calibrator.report()["trained_on"] == "development_calibrator_partition_only"
 
 
 def test_model_abstains_when_no_training_candidates_exist():
