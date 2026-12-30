@@ -548,3 +548,117 @@ def test_known_lemma_revisit_matches_normalized_word_sense_key():
     )
     assert [item.example_id for item in selected] == ["seen-bank"]
 
+
+
+
+def test_missing_predictor_ranking_is_not_misclassified_as_maximum_uncertainty():
+    graph = _graph()
+    item = build_word_sense_training_examples(_semcor_items("train", 1), graph)[0]
+
+    def no_evidence(example, lexical_graph):
+        return SensePrediction(
+            "contextual_nb", example.lemma, example.part_of_speech,
+            None, (), None, "no_training_examples",
+        )
+
+    def decisive_ranking(example, lexical_graph):
+        return SensePrediction(
+            "gloss_overlap", example.lemma, example.part_of_speech,
+            "finance", (("finance", 1.0), ("river", 0.0)),
+            None, "ranked",
+        )
+
+    signal = sense_model_signals(
+        [item], graph, [no_evidence, decisive_ranking]
+    )[item.example_id]
+    assert signal.uncertainty == pytest.approx(0.0)
+    # A missing predictor and a decisive predictor are a coverage disagreement,
+    # not proof that the underlying sense ranking is ambiguous.
+    assert signal.disagreement == pytest.approx(0.5)
+    assert signal.predicted_sense == "finance"
+
+
+def test_evidence_aware_selection_can_prioritize_uncertain_known_pairs():
+    graph = _graph()
+    known_payload = _semcor_items("train", 1)[0]
+    model = SparseSenseDisambiguator()
+    model.fit([known_payload], graph)
+
+    known_item = _manual_item(
+        "known-bank",
+        lemma="bank",
+        payload=known_payload,
+    )
+    unknown_payload = replace(known_payload, lemma="shore")
+    unknown_item = _manual_item(
+        "unknown-shore",
+        lemma="shore",
+        payload=unknown_payload,
+    )
+    signals = {
+        "known-bank": TrainingSignal(
+            uncertainty=0.9, disagreement=0.9, predicted_sense="finance"
+        ),
+        "unknown-shore": TrainingSignal(novelty=1.0),
+    }
+    selected = _select_active_batch(
+        (unknown_item, known_item),
+        signals,
+        budget=1,
+        novelty_weight=0.05,
+        target_diversity_weight=0.05,
+        known_lemma_support_weight=0.0,
+        lemma_rarity_weight=0.0,
+        uncertainty_weight=0.30,
+        disagreement_weight=0.25,
+        error_weight=0.0,
+        pair_evidence_weight=0.10,
+        sense_evidence_weight=0.15,
+        context_evidence_weight=0.10,
+        model=model,
+        known_lemma_keys=model.training_keys,
+    )
+    assert [item.example_id for item in selected] == ["known-bank"]
+
+
+def test_greedy_batch_selection_diminishes_duplicate_pair_and_context_evidence():
+    _graph()
+    rows = _semcor_items("train", 3)
+    items = tuple(
+        _manual_item(
+            f"bank-{index}",
+            lemma="bank",
+            payload=rows[index],
+        )
+        for index in range(3)
+    )
+    model = SparseSenseDisambiguator()
+    signals = {
+        item.example_id: TrainingSignal(
+            uncertainty=0.5, predicted_sense="finance"
+        )
+        for item in items
+    }
+    trace = []
+    selected = _select_active_batch(
+        items,
+        signals,
+        budget=2,
+        novelty_weight=0.05,
+        target_diversity_weight=0.05,
+        known_lemma_support_weight=0.0,
+        lemma_rarity_weight=0.0,
+        uncertainty_weight=0.30,
+        disagreement_weight=0.25,
+        error_weight=0.0,
+        pair_evidence_weight=0.10,
+        sense_evidence_weight=0.15,
+        context_evidence_weight=0.10,
+        model=model,
+        selection_trace=trace,
+    )
+    assert len(selected) == 2
+    assert trace[0]["pair_support_before"] == 0
+    assert trace[1]["pair_support_before"] == 1
+    assert trace[1]["context_feature_coverage"] > trace[0]["context_feature_coverage"]
+    assert trace[1]["sense_evidence_deficit"] < trace[0]["sense_evidence_deficit"]

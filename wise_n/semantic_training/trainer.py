@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import Counter
 from hashlib import sha256
+from math import sqrt
 from time import perf_counter
 from typing import Iterable, Mapping, Sequence
 
@@ -407,7 +408,10 @@ def _with_label_free_novelty(
     for item in items:
         signal = signals.get(item.example_id, TrainingSignal())
         metadata = item.metadata_map
-        learner_key = (metadata.get("lemma", ""), metadata.get("pos", ""))
+        learner_key = (
+            normalize_lemma(metadata.get("lemma", "")),
+            metadata.get("pos", ""),
+        )
         result[item.example_id] = TrainingSignal(
             uncertainty=signal.uncertainty,
             disagreement=signal.disagreement,
@@ -420,6 +424,97 @@ def _with_label_free_novelty(
     return result
 
 
+def _active_evidence_profile(
+    item: SemanticTrainingExample,
+    signal: TrainingSignal,
+    model: SparseSenseDisambiguator,
+    *,
+    planned_pair_counts: Mapping[tuple[str, str], int],
+    planned_sense_counts: Mapping[tuple[tuple[str, str], str], int],
+    planned_feature_counts: Mapping[tuple[tuple[str, str], str], int],
+    planned_sense_feature_counts: Mapping[tuple[tuple[str, str], str, str], int],
+) -> dict[str, float | int]:
+    """Estimate what one more annotation could add, without reading its label.
+
+    Existing counts come only from already-labelled training examples. Planned
+    counts are provisional, label-free estimates for examples selected earlier
+    in the same batch; their predicted sense is used only to avoid redundant
+    acquisitions, never added to the fitted learner.
+    """
+    payload = item.payload
+    if not isinstance(payload, WordSenseExample):
+        raise TypeError("evidence-aware selection requires WordSenseExample payloads")
+    key = (normalize_lemma(payload.lemma), payload.part_of_speech)
+    sense_counts = model.sense_counts.get(key, Counter())
+    pair_support = sum(sense_counts.values()) + planned_pair_counts.get(key, 0)
+
+    candidate_senses = tuple(item.candidates)
+    planned_supported = {
+        sense for sense in candidate_senses
+        if planned_sense_counts.get((key, sense), 0) > 0
+    }
+    observed_supported = {
+        sense for sense in candidate_senses if sense_counts.get(sense, 0) > 0
+    }
+    supported_senses = len(observed_supported | planned_supported)
+    sense_coverage = (
+        supported_senses / len(candidate_senses) if candidate_senses else 0.0
+    )
+    predicted = signal.predicted_sense
+    predicted_support = (
+        sense_counts.get(predicted, 0)
+        + planned_sense_counts.get((key, predicted), 0)
+        if predicted in candidate_senses else 0
+    )
+    if predicted in candidate_senses:
+        predicted_sense_deficit = 1.0 / sqrt(1.0 + predicted_support)
+        sense_deficit = 0.5 * (1.0 - sense_coverage) + 0.5 * predicted_sense_deficit
+    else:
+        sense_deficit = 1.0 - sense_coverage
+
+    context_features = set(payload.context_features)
+    global_feature_counts = model.global_document_feature_counts.get(key, Counter())
+    if context_features:
+        global_feature_deficits = [
+            1.0 / sqrt(
+                1.0
+                + global_feature_counts.get(feature, 0)
+                + planned_feature_counts.get((key, feature), 0)
+            )
+            for feature in context_features
+        ]
+        global_context_deficit = sum(global_feature_deficits) / len(global_feature_deficits)
+    else:
+        global_context_deficit = 0.0
+
+    if predicted in candidate_senses and context_features:
+        sense_feature_counts = model.document_feature_counts.get(
+            (*key, predicted), Counter()
+        )
+        sense_feature_deficits = [
+            1.0 / sqrt(
+                1.0
+                + sense_feature_counts.get(feature, 0)
+                + planned_sense_feature_counts.get((key, predicted, feature), 0)
+            )
+            for feature in context_features
+        ]
+        sense_context_deficit = sum(sense_feature_deficits) / len(sense_feature_deficits)
+    else:
+        sense_context_deficit = global_context_deficit
+    context_deficit = 0.5 * global_context_deficit + 0.5 * sense_context_deficit
+
+    return {
+        "pair_support_before": pair_support,
+        "pair_evidence_deficit": 1.0 / sqrt(1.0 + pair_support),
+        "candidate_sense_support_coverage": sense_coverage,
+        "predicted_sense_support_before": predicted_support,
+        "sense_evidence_deficit": sense_deficit,
+        "context_feature_coverage": 1.0 - global_context_deficit,
+        "context_evidence_deficit": context_deficit,
+    }
+
+
 def _select_active_batch(
     candidates: Sequence[SemanticTrainingExample],
     signals: Mapping[str, TrainingSignal],
@@ -430,18 +525,34 @@ def _select_active_batch(
     known_lemma_support_weight: float = 0.0,
     lemma_rarity_weight: float = 0.01,
     known_lemma_keys: Iterable[tuple[str, str]] = (),
+    uncertainty_weight: float = 0.42,
+    disagreement_weight: float = 0.32,
+    error_weight: float = 0.05,
+    pair_evidence_weight: float = 0.0,
+    sense_evidence_weight: float = 0.0,
+    context_evidence_weight: float = 0.0,
+    model: SparseSenseDisambiguator | None = None,
+    selection_trace: list[dict] | None = None,
 ) -> tuple[SemanticTrainingExample, ...]:
-    """Rank one label-free acquisition batch with explicit novelty/revisit weights.
+    """Greedily acquire the highest-value label-free training observations.
 
-    The four adjustable components trade off unseen lemma/POS discovery,
-    predicted-sense coverage within a lemma, and additional evidence for
-    lemma/POS pairs already represented in the fitted learner.
+    The legacy weights remain available for existing policies. Evidence-aware
+    policies additionally score support deficits at pair, candidate-sense and
+    contextual-feature levels. After each choice, provisional counts from its
+    visible context and predicted sense reduce redundant picks in this batch.
+    No gold label is inspected or provisionally inserted into the model.
     """
     weights = (
+        uncertainty_weight,
+        disagreement_weight,
+        error_weight,
         novelty_weight,
         target_diversity_weight,
         known_lemma_support_weight,
         lemma_rarity_weight,
+        pair_evidence_weight,
+        sense_evidence_weight,
+        context_evidence_weight,
     )
     if any(not 0.0 <= float(weight) <= 1.0 for weight in weights):
         raise ValueError("active-selection weights must be between 0 and 1")
@@ -455,7 +566,9 @@ def _select_active_batch(
     if not pool:
         return ()
 
-    known_keys = set(known_lemma_keys)
+    known_keys = {
+        (normalize_lemma(lemma), pos) for lemma, pos in known_lemma_keys
+    }
     predicted_groups = Counter(
         (item.lemma_key, signals[item.example_id].predicted_sense)
         for item in pool
@@ -467,35 +580,135 @@ def _select_active_batch(
     for (lemma_key, _predicted), count in predicted_groups.items():
         group_max[lemma_key] = max(group_max.get(lemma_key, 0), count)
 
-    ranked: list[tuple[float, str, SemanticTrainingExample]] = []
-    for item in pool:
-        signal = signals.get(item.example_id, TrainingSignal())
-        predicted = signal.predicted_sense
-        target_rarity = 0.0
-        if predicted is not None:
-            group_count = predicted_groups[(item.lemma_key, predicted)]
-            target_rarity = 1.0 - (
-                group_count / max(1, group_max.get(item.lemma_key, group_count))
+    planned_pair_counts: Counter[tuple[str, str]] = Counter()
+    planned_sense_counts: Counter[tuple[tuple[str, str], str]] = Counter()
+    planned_feature_counts: Counter[tuple[tuple[str, str], str]] = Counter()
+    planned_sense_feature_counts: Counter[tuple[tuple[str, str], str, str]] = Counter()
+    remaining = {item.example_id: item for item in pool}
+    selected: list[SemanticTrainingExample] = []
+
+    while remaining and len(selected) < min(budget, len(pool)):
+        ranked: list[tuple[float, str, SemanticTrainingExample, dict]] = []
+        for example_id, item in remaining.items():
+            signal = signals.get(example_id, TrainingSignal())
+            evidence = (
+                _active_evidence_profile(
+                    item,
+                    signal,
+                    model,
+                    planned_pair_counts=planned_pair_counts,
+                    planned_sense_counts=planned_sense_counts,
+                    planned_feature_counts=planned_feature_counts,
+                    planned_sense_feature_counts=planned_sense_feature_counts,
+                )
+                if model is not None else {
+                    "pair_support_before": 0,
+                    "pair_evidence_deficit": 0.0,
+                    "candidate_sense_support_coverage": 0.0,
+                    "predicted_sense_support_before": 0,
+                    "sense_evidence_deficit": 0.0,
+                    "context_feature_coverage": 0.0,
+                    "context_evidence_deficit": 0.0,
+                }
             )
-        lemma_rarity = 1.0 / max(1.0, lemma_totals[item.lemma_key] ** 0.5)
-        metadata = item.metadata_map
-        learner_key = (
-            normalize_lemma(metadata.get("lemma", "")),
-            metadata.get("pos", ""),
-        )
-        known_lemma_support = 1.0 if learner_key in known_keys else 0.0
-        score = (
-            0.42 * signal.uncertainty
-            + 0.32 * signal.disagreement
-            + novelty_weight * signal.novelty
-            + 0.05 * signal.error
-            + target_diversity_weight * target_rarity
-            + known_lemma_support_weight * known_lemma_support
-            + lemma_rarity_weight * lemma_rarity
-        )
-        ranked.append((score, item.example_id, item))
-    ranked.sort(key=lambda row: (-row[0], row[1]))
-    return tuple(row[2] for row in ranked[: min(budget, len(ranked))])
+            predicted = signal.predicted_sense
+            target_rarity = 0.0
+            if predicted is not None:
+                group_count = predicted_groups[(item.lemma_key, predicted)]
+                target_rarity = 1.0 - (
+                    group_count / max(1, group_max.get(item.lemma_key, group_count))
+                )
+            lemma_rarity = 1.0 / max(1.0, lemma_totals[item.lemma_key] ** 0.5)
+            metadata = item.metadata_map
+            learner_key = (
+                normalize_lemma(metadata.get("lemma", "")),
+                metadata.get("pos", ""),
+            )
+            known_lemma_support = 1.0 if learner_key in known_keys else 0.0
+
+            components = {
+                "uncertainty": uncertainty_weight * signal.uncertainty,
+                "disagreement": disagreement_weight * signal.disagreement,
+                "error": error_weight * signal.error,
+                "novelty": novelty_weight * signal.novelty,
+                "predicted_sense_diversity": target_diversity_weight * target_rarity,
+                "known_lemma_support": known_lemma_support_weight * known_lemma_support,
+                "lemma_rarity": lemma_rarity_weight * lemma_rarity,
+                "pair_evidence": pair_evidence_weight * evidence["pair_evidence_deficit"],
+                "sense_evidence": sense_evidence_weight * evidence["sense_evidence_deficit"],
+                "context_evidence": context_evidence_weight * evidence["context_evidence_deficit"],
+            }
+            score = sum(components.values())
+            ranked.append((score, example_id, item, {
+                **evidence,
+                "components": components,
+                "total_score": score,
+                "predicted_sense": predicted,
+            }))
+
+        ranked.sort(key=lambda row: (-row[0], row[1]))
+        _, chosen_id, chosen, detail = ranked[0]
+        selected.append(chosen)
+        del remaining[chosen_id]
+        if selection_trace is not None:
+            selection_trace.append(detail)
+
+        if model is not None and isinstance(chosen.payload, WordSenseExample):
+            payload = chosen.payload
+            key = (normalize_lemma(payload.lemma), payload.part_of_speech)
+            planned_pair_counts[key] += 1
+            unique_features = set(payload.context_features)
+            for feature in unique_features:
+                planned_feature_counts[(key, feature)] += 1
+            predicted = signals.get(chosen_id, TrainingSignal()).predicted_sense
+            if predicted in chosen.candidates:
+                planned_sense_counts[(key, predicted)] += 1
+                for feature in unique_features:
+                    planned_sense_feature_counts[(key, predicted, feature)] += 1
+
+    return tuple(selected)
+
+
+def _summarise_acquisition_trace(trace: Sequence[dict]) -> dict:
+    """Compactly summarize evidence states and score components for a batch."""
+    if not trace:
+        return {"selected_examples": 0}
+    component_names = (
+        "uncertainty", "disagreement", "error", "novelty",
+        "predicted_sense_diversity", "known_lemma_support", "lemma_rarity",
+        "pair_evidence", "sense_evidence", "context_evidence",
+    )
+    result = {
+        "selected_examples": len(trace),
+        "mean_total_score": sum(row["total_score"] for row in trace) / len(trace),
+        "mean_pair_support_before": sum(row["pair_support_before"] for row in trace) / len(trace),
+        "share_queries_for_previously_seen_pairs": (
+            sum(row["pair_support_before"] > 0 for row in trace) / len(trace)
+        ),
+        "mean_candidate_sense_support_coverage_before": sum(
+            row["candidate_sense_support_coverage"] for row in trace
+        ) / len(trace),
+        "mean_predicted_sense_support_before": sum(
+            row["predicted_sense_support_before"] for row in trace
+        ) / len(trace),
+        "mean_context_feature_coverage_before": sum(
+            row["context_feature_coverage"] for row in trace
+        ) / len(trace),
+        "mean_pair_evidence_deficit": sum(
+            row["pair_evidence_deficit"] for row in trace
+        ) / len(trace),
+        "mean_sense_evidence_deficit": sum(
+            row["sense_evidence_deficit"] for row in trace
+        ) / len(trace),
+        "mean_context_evidence_deficit": sum(
+            row["context_evidence_deficit"] for row in trace
+        ) / len(trace),
+    }
+    for name in component_names:
+        result[f"mean_score_component_{name}"] = sum(
+            row["components"][name] for row in trace
+        ) / len(trace)
+    return result
 
 
 def compare_adaptive_to_random_on_semcor(
@@ -513,7 +726,14 @@ def compare_adaptive_to_random_on_semcor(
     target_diversity_weight: float = 0.02,
     known_lemma_support_weight: float = 0.0,
     lemma_rarity_weight: float = 0.01,
+    uncertainty_weight: float = 0.42,
+    disagreement_weight: float = 0.32,
+    error_weight: float = 0.05,
+    pair_evidence_weight: float = 0.0,
+    sense_evidence_weight: float = 0.0,
+    context_evidence_weight: float = 0.0,
     policy_name: str = "adaptive_baseline",
+    capture_selection_trace: bool = False,
 ) -> dict:
     """Run iterative label-free active selection against matched random subsets.
 
@@ -628,6 +848,7 @@ def compare_adaptive_to_random_on_semcor(
             if additional < 0:
                 raise ValueError("learning-curve budgets must be increasing")
 
+            acquisition_diagnostics = None
             if additional:
                 predictors = (
                     lambda query, lexical_graph, model=adaptive_model: model.predict(
@@ -643,6 +864,7 @@ def compare_adaptive_to_random_on_semcor(
                 selection_signals = _with_label_free_novelty(
                     adaptive_remaining, raw_signals, adaptive_model
                 )
+                selection_trace: list[dict] | None = [] if capture_selection_trace else None
                 chosen = _select_active_batch(
                     adaptive_remaining,
                     selection_signals,
@@ -651,8 +873,18 @@ def compare_adaptive_to_random_on_semcor(
                     target_diversity_weight=target_diversity_weight,
                     known_lemma_support_weight=known_lemma_support_weight,
                     lemma_rarity_weight=lemma_rarity_weight,
+                    uncertainty_weight=uncertainty_weight,
+                    disagreement_weight=disagreement_weight,
+                    error_weight=error_weight,
+                    pair_evidence_weight=pair_evidence_weight,
+                    sense_evidence_weight=sense_evidence_weight,
+                    context_evidence_weight=context_evidence_weight,
                     known_lemma_keys=adaptive_model.training_keys,
+                    model=adaptive_model,
+                    selection_trace=selection_trace,
                 )
+                if selection_trace is not None:
+                    acquisition_diagnostics = _summarise_acquisition_trace(selection_trace)
                 if len(chosen) != additional:
                     raise ValueError("adaptive sampler returned an incomplete batch")
                 chosen_ids = {item.example_id for item in chosen}
@@ -694,6 +926,8 @@ def compare_adaptive_to_random_on_semcor(
                 "development_candidate_coverage": adaptive_dev["candidate_coverage"],
                 "development": adaptive_dev["methods"],
             }
+            if acquisition_diagnostics is not None:
+                adaptive_row["acquisition_diagnostics"] = acquisition_diagnostics
             random_row = {
                 "budget": budget,
                 "budget_fraction": budget / len(train_items),
@@ -769,18 +1003,30 @@ def compare_adaptive_to_random_on_semcor(
     return {
         "schema": "WISE.SemCorAdaptiveSamplingReport.v1",
         "selection_policy": {
-            "adaptive": "iterative_one_pass_ranked_batch_model_uncertainty_disagreement_novelty_predicted_sense_diversity_known_lemma_revisit",
+            "adaptive": "greedy_label_free_evidence_aware_batch_uncertainty_disagreement_pair_sense_context_support",
             "adaptive_policy_name": policy_name,
             "adaptive_score_weights": {
-                "uncertainty": 0.42,
-                "disagreement": 0.32,
-                "error": 0.05,
+                "uncertainty": uncertainty_weight,
+                "disagreement": disagreement_weight,
+                "preselection_error": error_weight,
                 "unseen_lemma_pos_novelty": novelty_weight,
                 "predicted_sense_rarity_within_lemma": target_diversity_weight,
                 "known_lemma_pos_revisit": known_lemma_support_weight,
                 "lemma_rarity": lemma_rarity_weight,
+                "pair_evidence_deficit": pair_evidence_weight,
+                "candidate_sense_evidence_deficit": sense_evidence_weight,
+                "context_feature_evidence_deficit": context_evidence_weight,
             },
-            "adaptive_batch_complexity": "O(N log N) per acquisition batch",
+            "evidence_tracking": {
+                "pair_support": "usable labelled annotations already fitted for the lemma/POS pair",
+                "sense_support": "labelled support for candidate synsets plus label-free predicted-sense exposure within the current batch",
+                "context_support": "per-pair feature document frequencies and predicted-sense feature frequencies",
+                "batch_updates": "provisional pair, predicted-sense and context counts reduce redundant selections within the same batch",
+                "gold_labels_used_for_acquisition": False,
+                "preselection_error_signal_available": False,
+                "missing_prediction_is_maximum_uncertainty": False,
+            },
+            "adaptive_batch_complexity": "greedy O(B*N log N) per acquisition batch",
             "random": "seeded_random_order",
             "shared_bootstrap_per_seed": True,
             "query_predictions_have_gold_labels_removed": True,
@@ -874,6 +1120,42 @@ def compare_semcor_sampling_ablations(
             "known_lemma_support_weight": 0.06,
             "lemma_rarity_weight": 0.01,
         },
+        "evidence_aware_hybrid": {
+            "uncertainty_weight": 0.30,
+            "disagreement_weight": 0.25,
+            "error_weight": 0.00,
+            "novelty_weight": 0.05,
+            "target_diversity_weight": 0.05,
+            "known_lemma_support_weight": 0.00,
+            "lemma_rarity_weight": 0.00,
+            "pair_evidence_weight": 0.10,
+            "sense_evidence_weight": 0.15,
+            "context_evidence_weight": 0.10,
+        },
+        "evidence_aware_uncertainty": {
+            "uncertainty_weight": 0.40,
+            "disagreement_weight": 0.30,
+            "error_weight": 0.00,
+            "novelty_weight": 0.02,
+            "target_diversity_weight": 0.03,
+            "known_lemma_support_weight": 0.00,
+            "lemma_rarity_weight": 0.00,
+            "pair_evidence_weight": 0.08,
+            "sense_evidence_weight": 0.10,
+            "context_evidence_weight": 0.07,
+        },
+        "evidence_aware_context": {
+            "uncertainty_weight": 0.25,
+            "disagreement_weight": 0.20,
+            "error_weight": 0.00,
+            "novelty_weight": 0.03,
+            "target_diversity_weight": 0.04,
+            "known_lemma_support_weight": 0.00,
+            "lemma_rarity_weight": 0.00,
+            "pair_evidence_weight": 0.12,
+            "sense_evidence_weight": 0.18,
+            "context_evidence_weight": 0.18,
+        },
     }
     screened: list[dict] = []
     for name, config in policy_configs.items():
@@ -949,6 +1231,7 @@ def compare_semcor_sampling_ablations(
         test_budgets=(primary_budget,),
         alpha=alpha,
         policy_name=selected_name,
+        capture_selection_trace=True,
         **selected_config,
     )
     final_report["schema"] = "WISE.SemCorSamplingAblationReport.v1"

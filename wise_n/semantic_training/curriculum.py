@@ -41,13 +41,21 @@ class TrainingSignal:
 SensePredictor = Callable[[WordSenseExample, WordNetLexicalGraph], SensePrediction]
 
 
-def _ranking_ambiguity(prediction: SensePrediction, candidate_count: int) -> float:
-    """Estimate ambiguity from relative top-two separation, not confidence fields."""
+def _ranking_ambiguity(
+    prediction: SensePrediction,
+    candidate_count: int,
+) -> float | None:
+    """Measure ambiguity only when a predictor actually returned a ranking.
+
+    An empty ranking means the model lacks evidence for this lemma/POS pair;
+    it is not evidence that the available senses are ambiguous. That absence
+    is tracked separately by the evidence-aware acquisition scorer.
+    """
     ranked = prediction.ranked_synsets
     if not ranked:
-        return 1.0 if candidate_count > 1 else 0.0
+        return None
     if len(ranked) < 2:
-        return 1.0 if candidate_count > 1 else 0.0
+        return 0.0
     top_score = float(ranked[0][1])
     second_score = float(ranked[1][1])
     separation = max(0.0, top_score - second_score)
@@ -76,28 +84,26 @@ def sense_model_signals(
             continue
         query = replace(payload, gold_synset_id="")
         predictions = [predictor(query, graph) for predictor in predictor_list]
-        top_labels = [
-            prediction.top_synset_id
-            for prediction in predictions
-            if prediction.top_synset_id is not None
-        ]
+        top_labels = [prediction.top_synset_id for prediction in predictions]
+        available_labels = [label for label in top_labels if label is not None]
         disagreement = 0.0
         predicted_sense = None
-        if top_labels:
-            counts = Counter(top_labels)
-            disagreement = (
-                1.0 - max(counts.values()) / len(top_labels)
-                if len(top_labels) > 1 else 0.0
-            )
+        if len(top_labels) > 1:
+            vote_counts = Counter(top_labels)
+            disagreement = 1.0 - max(vote_counts.values()) / len(top_labels)
+        if available_labels:
+            counts = Counter(available_labels)
             predicted_sense = sorted(
                 label for label, count in counts.items()
                 if count == max(counts.values())
             )[0]
         ambiguities = [
-            _ranking_ambiguity(prediction, item.candidate_count)
-            for prediction in predictions
+            value for prediction in predictions
+            if (value := _ranking_ambiguity(prediction, item.candidate_count)) is not None
         ]
-        uncertainty = sum(ambiguities) / len(ambiguities)
+        # Absence of a ranking is not treated as maximum ambiguity. It is an
+        # evidence deficit, scored separately from genuine ranking uncertainty.
+        uncertainty = sum(ambiguities) / len(ambiguities) if ambiguities else 0.0
         output[item.example_id] = TrainingSignal(
             uncertainty=uncertainty,
             disagreement=disagreement,
