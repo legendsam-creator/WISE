@@ -63,10 +63,15 @@ def evaluate(semcor_root: Path, wordnet_path: Path) -> dict:
     if not train_items or not dev_items or not test_items:
         raise ValueError("one or more SemCor splits contain no eligible OEWN WSD examples")
 
-    budgets = _budget_counts(len(train_items))
+    queryable_train_count = sum(
+        item.candidate_count > 0 for item in train_items
+    )
+    if queryable_train_count <= 0:
+        raise ValueError("SemCor train split has no examples with a WordNet lemma/POS candidate set")
+    budgets = _budget_counts(queryable_train_count)
     primary_budget = max(
         1,
-        min(len(train_items), round(len(train_items) * 0.10)),
+        min(queryable_train_count, round(queryable_train_count * 0.10)),
     )
     if primary_budget not in budgets:
         budgets = tuple(sorted(set(budgets) | {primary_budget}))
@@ -114,6 +119,7 @@ def evaluate(semcor_root: Path, wordnet_path: Path) -> dict:
             "sense_annotations": corpus_stats["annotations"],
             "usable_examples": {
                 "train": len(train_items),
+                "train_queryable_from_lemma_pos_inventory": queryable_train_count,
                 "development": len(dev_items),
                 "test": len(test_items),
             },
@@ -178,6 +184,7 @@ def main() -> None:
     print(json.dumps({
         "schema": report["schema"],
         "train_examples": report["corpus"]["usable_examples"]["train"],
+        "queryable_train_examples": report["corpus"]["usable_examples"]["train_queryable_from_lemma_pos_inventory"],
         "dev_examples": report["corpus"]["usable_examples"]["development"],
         "test_examples": report["corpus"]["usable_examples"]["test"],
         "primary_budget": report["experiment"]["protocol"]["primary_budget"],
