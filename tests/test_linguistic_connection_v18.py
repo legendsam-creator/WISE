@@ -299,3 +299,70 @@ def test_role_learning_projection_removes_morphology_and_bounds_category_vocabul
     assert _participant_learning_profile(unknown).categories == frozenset({
         "participant:untyped_nominal"
     })
+
+
+def test_predicate_specific_ud_frames_adjust_subject_object_and_oblique_candidates():
+    from wise_n.linguistic_analysis_v15 import ConlluSentence, ConlluToken
+
+    learner = EnglishLinguisticTransfer()
+    sentence = ConlluSentence((
+        ConlluToken(1, "Researchers", "researcher", "NOUN", "Number=Plur", 2, "nsubj"),
+        ConlluToken(2, "evaluate", "evaluate", "VERB", "VerbForm=Fin", 0, "root"),
+        ConlluToken(3, "models", "model", "NOUN", "Number=Plur", 2, "obj"),
+        ConlluToken(4, "with", "with", "ADP", "_", 5, "case"),
+        ConlluToken(5, "benchmarks", "benchmark", "NOUN", "Number=Plur", 2, "obl"),
+    ))
+    learner.fit([sentence, sentence])
+    subject_adjustment, subject_source = learner._ud_argument_adjustment(
+        "evaluate", "nsubj", "NOUN"
+    )
+    object_adjustment, object_source = learner._ud_argument_adjustment(
+        "evaluate", "obj", "NOUN"
+    )
+    oblique_adjustment, oblique_source = learner._ud_argument_adjustment(
+        "evaluate", "obl", "NOUN", "with"
+    )
+    assert subject_adjustment > 0 and subject_source == "ud_predicate_frame"
+    assert object_adjustment > 0 and object_source == "ud_predicate_frame"
+    assert oblique_adjustment > 0 and oblique_source == "ud_predicate_oblique_marker_frame"
+
+
+def test_multiword_mention_uses_nominal_head_for_predicate_role_grounding():
+    train = _type_training_records()
+    typer = DocumentAwareEntityTypeLearner().fit(train)
+    grounder = MultiSourceMentionGrounder(typer)
+    sentence = "research teams evaluate neural network models"
+    analysis = LinguisticTransferAnalysis(
+        schema="WISE.LinguisticTransfer.v1", text=sentence,
+        tokens=(
+            TransferToken(0, "research", "research", "NOUN", 0, 8, "unspecified", 1.0, 1.0),
+            TransferToken(1, "teams", "team", "NOUN", 9, 14, "plural", 1.0, 1.0),
+            TransferToken(2, "evaluate", "evaluate", "VERB", 15, 23, "unspecified", 1.0, 1.0),
+            TransferToken(3, "neural", "neural", "ADJ", 24, 30, "unspecified", 1.0, 1.0),
+            TransferToken(4, "network", "network", "NOUN", 31, 38, "unspecified", 1.0, 1.0),
+            TransferToken(5, "models", "model", "NOUN", 39, 45, "plural", 1.0, 1.0),
+        ),
+        arguments=(
+            ArgumentHypothesis(2, 1, "nsubj", 0.82, "ud_predicate_frame"),
+            ArgumentHypothesis(2, 5, "obj", 0.84, "ud_predicate_frame"),
+        ), features=(), morphology_coverage=1.0, pos_coverage=1.0,
+        semantic_grounding_coverage=0.0,
+    )
+
+    class FixedAnalyzer:
+        def analyze(self, text):
+            return analysis
+
+    record = SciERRecord(
+        "multiword-doc", "multiword-sentence", sentence,
+        (SciERMention("research teams", "Task", "mw:m0"),
+         SciERMention("neural network models", "Method", "mw:m1")),
+        (SciERRelation("research teams", "Evaluated-With", "neural network models", "mw:r0"),),
+    )
+    prepared = prepare_records(
+        [record], FixedAnalyzer(), grounder, exclude_current_document=False
+    )[0]
+    assert prepared.mentions[0].aligned.head_index == 1
+    assert prepared.mentions[1].aligned.head_index == 5
+    assert "argument_role:nsubj" in prepared.mentions[0].profile.categories
+    assert "argument_role:obj" in prepared.mentions[1].profile.categories
