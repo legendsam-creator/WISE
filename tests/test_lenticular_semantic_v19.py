@@ -158,6 +158,7 @@ def test_adapter_keeps_distinct_predicate_frames_for_same_participant_pair():
     arguments = (
         SimpleNamespace(head_index=1, child_index=0, relation="nsubj", confidence=0.95, source="ud", marker=None),
         SimpleNamespace(head_index=1, child_index=2, relation="obj", confidence=0.94, source="ud", marker=None),
+        SimpleNamespace(head_index=1, child_index=2, relation="obl", confidence=0.88, source="secondary_path", marker="with"),
         SimpleNamespace(head_index=4, child_index=0, relation="obj", confidence=0.91, source="ud", marker=None),
         SimpleNamespace(head_index=4, child_index=2, relation="nsubj", confidence=0.90, source="ud", marker=None),
     )
@@ -185,16 +186,32 @@ def test_adapter_keeps_distinct_predicate_frames_for_same_participant_pair():
         mentions=(mention("Researchers", 0, 0), mention("datasets", 2, 1)),
     )
     cases = build_lenticular_cases((prepared,))
-    forward = next(
+    forward_cases = [
         case for case in cases
         if case.participants[0].label == "Researchers"
         and case.participants[1].label == "datasets"
-    )
+    ]
+    assert len(forward_cases) == 2
 
-    assert len(forward.views) == 2
-    assert {view.predicate_lemma for view in forward.views} == {"use", "evaluate"}
-    assert {view.roles for view in forward.views} == {
+    # Distinct predicates may express coexisting facts and must not be treated
+    # as competing alternatives. Alternative argument analyses for one
+    # predicate remain together in that predicate's view set.
+    use_case = next(case for case in forward_cases if case.views[0].predicate_lemma == "use")
+    evaluate_case = next(
+        case for case in forward_cases if case.views[0].predicate_lemma == "evaluate"
+    )
+    assert len(use_case.views) == 2
+    assert {view.roles for view in use_case.views} == {
         ("nsubj", "obj"),
-        ("obj", "nsubj"),
+        ("nsubj", "obl"),
     }
-    assert all(atom.document_id == document_id for view in forward.views for atom in view.evidence)
+    assert len(evaluate_case.views) == 1
+    assert evaluate_case.views[0].roles == ("obj", "nsubj")
+    assert all(
+        len({view.predicate_id for view in case.views}) <= 1
+        for case in forward_cases
+    )
+    assert all(
+        atom.document_id == document_id
+        for case in forward_cases for view in case.views for atom in view.evidence
+    )
