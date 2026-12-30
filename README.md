@@ -330,9 +330,11 @@ game UI, pretrained language model, or external LLM. Its initial CI validates
 unit/regression behaviour and a synthetic smoke benchmark. A separate
 document-held-out SemCor workflow now compares iterative model-guided querying
 against random subsets with the same initial bootstrap and fixed training
-budgets. It parses SemCor and WordNet once per CI run; query predictions have
-gold labels removed and the frozen test split is used only at preregistered
-budgets.
+budgets. It parses SemCor and WordNet once per CI run, ranks active batches in
+one pass, and caps the shared query pool at 4,000 stable-hash selected real
+training examples. Query predictions have gold labels removed and the complete
+held-out development/test splits remain intact; the frozen test split is used
+only at preregistered budgets.
 
 See [the semantic-training design and evaluation contract](docs/WISE-N-semantic-training-curriculum-v0.1.md)
 and [the real SemCor adaptive-sampling protocol](docs/WISE-N-semcor-adaptive-sampling-v0.1.md).
