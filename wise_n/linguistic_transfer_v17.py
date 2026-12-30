@@ -438,10 +438,10 @@ class EnglishLinguisticTransfer:
                 index for index in range(span_start, span_end)
                 if tokens[index].upos == "VERB"
             ]
-            if not predicates:
-                continue
 
-            # Mark PP heads before extracting direct arguments.
+            # Mark every nominal inside a PP, not just its head. Otherwise
+            # "for image classification" can incorrectly yield "image" as a
+            # direct object while also yielding "classification" as an oblique.
             pp_targets: set[int] = set()
             pp_by_marker: dict[int, int] = {}
             for prep_index in range(span_start, span_end):
@@ -465,8 +465,105 @@ class EnglishLinguisticTransfer:
                         nominal_positions.append(candidate_index)
                 if nominal_positions:
                     target_index = nominal_positions[-1]
-                    pp_targets.add(target_index)
+                    pp_targets.update(nominal_positions)
                     pp_by_marker[prep_index] = target_index
+
+            # English copular clauses commonly place the semantic predicate
+            # in a noun/adjective ("A is part of B", "A is similar to B"),
+            # while the AUX copula is absent from ordinary VERB-only frames.
+            # Build explicit, provenance-tagged hypotheses on the copula so
+            # subject, complement and PP participant can share one predicate.
+            for copula_index in range(span_start, span_end):
+                copula = tokens[copula_index]
+                if not (
+                    copula.upos == "AUX"
+                    and (
+                        normalize_lemma(copula.lemma) == "be"
+                        or copula.surface.casefold() in {
+                            "am", "is", "are", "was", "were", "been", "being"
+                        }
+                    )
+                ):
+                    continue
+
+                next_verb = next((
+                    index for index in range(copula_index + 1, span_end)
+                    if tokens[index].upos == "VERB"
+                    or tokens[index].upos in {"PUNCT", "CCONJ", "SCONJ"}
+                ), span_end)
+                complement_candidates = [
+                    index for index in range(copula_index + 1, next_verb)
+                    if tokens[index].upos in {"NOUN", "PROPN", "ADJ"}
+                    and index not in pp_targets
+                ]
+                if not complement_candidates:
+                    continue
+                noun_complements = [
+                    index for index in complement_candidates
+                    if tokens[index].upos in {"NOUN", "PROPN"}
+                ]
+                complement_index = (
+                    noun_complements[-1] if noun_complements
+                    else complement_candidates[0]
+                )
+                complement = tokens[complement_index]
+
+                subject_candidates = []
+                for candidate_index in range(copula_index - 1, span_start - 1, -1):
+                    candidate = tokens[candidate_index]
+                    if candidate.upos in {"PUNCT", "CCONJ", "SCONJ", "VERB"}:
+                        break
+                    if candidate.upos not in nominal or candidate_index in pp_targets:
+                        continue
+                    score, _source = self._edge_confidence(
+                        complement.upos, candidate.upos, "nsubj", "left", 0.48
+                    )
+                    subject_candidates.append((score, candidate))
+                subject = max(
+                    subject_candidates,
+                    key=lambda item: (item[0], item[1].index),
+                    default=None,
+                )
+                if subject is None:
+                    continue
+
+                arguments[(copula_index, subject[1].index, "nsubj")] = ArgumentHypothesis(
+                    copula_index, subject[1].index, "nsubj",
+                    min(0.90, max(0.48, subject[0])),
+                    "copular_predicate_frame",
+                )
+                complement_relation = (
+                    "attr" if complement.upos in {"NOUN", "PROPN"} else "acomp"
+                )
+                arguments[(copula_index, complement_index, complement_relation)] = ArgumentHypothesis(
+                    copula_index, complement_index, complement_relation,
+                    0.72, "copular_predicate_frame",
+                )
+
+                # Project a PP attached to the nominal/adjectival complement
+                # onto the same copular frame, but never cross a following
+                # lexical verb into its own argument structure.
+                for prep_index, target_index in pp_by_marker.items():
+                    if not (complement_index < prep_index < next_verb):
+                        continue
+                    prep = tokens[prep_index]
+                    target = tokens[target_index]
+                    relation = (
+                        "nmod" if complement.upos in {"NOUN", "PROPN"} else "obl"
+                    )
+                    confidence, _source = self._edge_confidence(
+                        complement.upos, target.upos, relation, "right", 0.46
+                    )
+                    if confidence >= 0.42:
+                        arguments[(copula_index, target_index, "obl")] = ArgumentHypothesis(
+                            copula_index, target_index, "obl",
+                            min(0.90, confidence),
+                            "copular_predicate_frame",
+                            prep.lemma,
+                        )
+
+            if not predicates:
+                continue
 
             for predicate_offset, verb_index in enumerate(predicates):
                 verb = tokens[verb_index]
