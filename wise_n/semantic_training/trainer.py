@@ -1302,6 +1302,8 @@ def compare_semcor_sampling_ablations(
     random_seeds: Sequence[int] = (11, 29, 47),
     primary_budget: int,
     alpha: float = 0.25,
+    policy_names: Sequence[str] | None = None,
+    evaluate_all_policies_on_test: bool = False,
 ) -> dict:
     """Screen predeclared active-sampling policies on dev, then test one policy.
 
@@ -1372,6 +1374,20 @@ def compare_semcor_sampling_ablations(
             "context_evidence_weight": 0.00,
             "expected_value_weight": 0.45,
         },
+        "controlled_repeat_information_gain": {
+            "uncertainty_weight": 0.20,
+            "disagreement_weight": 0.15,
+            "error_weight": 0.00,
+            "novelty_weight": 0.00,
+            "target_diversity_weight": 0.03,
+            "known_lemma_support_weight": 0.00,
+            "lemma_rarity_weight": 0.00,
+            "pair_evidence_weight": 0.00,
+            "sense_evidence_weight": 0.00,
+            "context_evidence_weight": 0.00,
+            "expected_value_weight": 0.45,
+            "repeat_fraction": 0.30,
+        },
         "evidence_aware_context": {
             "uncertainty_weight": 0.25,
             "disagreement_weight": 0.20,
@@ -1385,8 +1401,19 @@ def compare_semcor_sampling_ablations(
             "context_evidence_weight": 0.18,
         },
     }
+    selected_names = tuple(policy_names) if policy_names is not None else tuple(policy_configs)
+    if not selected_names or len(set(selected_names)) != len(selected_names):
+        raise ValueError("policy_names must contain unique known policy names")
+    unknown = set(selected_names) - set(policy_configs)
+    if unknown:
+        raise ValueError(f"unknown policy names: {sorted(unknown)}")
+    train_examples = tuple(train_examples)
+    development_examples = tuple(development_examples)
+    test_examples = tuple(test_examples)
+    selected_configs = {name: policy_configs[name] for name in selected_names}
     screened: list[dict] = []
-    for name, config in policy_configs.items():
+    policy_reports: dict[str, dict] = {}
+    for name, config in selected_configs.items():
         dev_only = compare_adaptive_to_random_on_semcor(
             train_examples,
             development_examples,
@@ -1395,11 +1422,13 @@ def compare_semcor_sampling_ablations(
             budgets=budgets,
             random_seeds=random_seeds,
             primary_budget=primary_budget,
-            test_budgets=(),
+            test_budgets=(primary_budget,) if evaluate_all_policies_on_test else (),
             alpha=alpha,
             policy_name=name,
+            capture_selection_trace=True,
             **config,
         )
+        policy_reports[name] = dev_only
         seed_rows: list[dict] = []
         for seed, seed_report in sorted(dev_only["per_seed"].items()):
             primary_row = next(
@@ -1426,6 +1455,16 @@ def compare_semcor_sampling_ablations(
         mean_lemmas = sum(
             row["selected_distinct_lemmas"] for row in seed_rows
         ) / len(seed_rows)
+        test_seed_results = []
+        if evaluate_all_policies_on_test:
+            for seed, seed_report in sorted(dev_only["per_seed"].items()):
+                adaptive_test = next(row for row in seed_report["adaptive"] if row["budget"] == primary_budget)["frozen_test"]["contextual_nb"]
+                random_test = next(row for row in seed_report["random"] if row["budget"] == primary_budget)["frozen_test"]["contextual_nb"]
+                test_seed_results.append({
+                    "seed": int(seed),
+                    "adaptive": {key: adaptive_test[key] for key in ("top1_accuracy", "coverage", "selective_accuracy")},
+                    "random": {key: random_test[key] for key in ("top1_accuracy", "coverage", "selective_accuracy")},
+                })
         screened.append({
             "policy": name,
             "weights": config,
@@ -1434,7 +1473,9 @@ def compare_semcor_sampling_ablations(
             "mean_dev_contextual_nb_selective_accuracy": mean_selective,
             "mean_selected_distinct_lemmas": mean_lemmas,
             "seed_results": seed_rows,
-            "test_evaluated_during_screening": False,
+            "frozen_test_seed_results": test_seed_results,
+            "frozen_test_evaluated": evaluate_all_policies_on_test,
+            "test_used_for_selection_or_tuning": False,
         })
 
     # The development-set decision is fully specified before the frozen test
@@ -1447,34 +1488,56 @@ def compare_semcor_sampling_ablations(
         ),
     )[0]
     selected_name = selected_screen["policy"]
-    selected_config = policy_configs[selected_name]
-    final_report = compare_adaptive_to_random_on_semcor(
-        train_examples,
-        development_examples,
-        test_examples,
-        graph,
-        budgets=budgets,
-        random_seeds=random_seeds,
-        primary_budget=primary_budget,
-        test_budgets=(primary_budget,),
-        alpha=alpha,
-        policy_name=selected_name,
-        capture_selection_trace=True,
-        **selected_config,
-    )
+    selected_config = selected_configs[selected_name]
+    if evaluate_all_policies_on_test:
+        final_report = policy_reports[selected_name]
+    else:
+        final_report = compare_adaptive_to_random_on_semcor(
+            train_examples,
+            development_examples,
+            test_examples,
+            graph,
+            budgets=budgets,
+            random_seeds=random_seeds,
+            primary_budget=primary_budget,
+            test_budgets=(primary_budget,),
+            alpha=alpha,
+            policy_name=selected_name,
+            capture_selection_trace=True,
+            **selected_config,
+        )
     final_report["schema"] = "WISE.SemCorSamplingAblationReport.v1"
     final_report["policy_screening"] = screened
-    final_report["candidate_policy_configs"] = policy_configs
+    final_report["candidate_policy_configs"] = selected_configs
     final_report["selected_policy_name"] = selected_name
     final_report["selection_rule"] = (
         "Highest mean development contextual-NB top-1 accuracy at the "
         "predeclared primary budget across the fixed seeds; alphabetical "
         "policy-name tie-break. Test data is not used for screening."
     )
-    final_report["protocol"]["screening_policy_count"] = len(policy_configs)
-    final_report["protocol"]["policy_screening_test_evaluations"] = 0
-    final_report["protocol"]["selected_policy_test_evaluations"] = len(tuple(random_seeds))
+    final_report["protocol"]["screening_policy_count"] = len(selected_configs)
+    final_report["protocol"]["policy_screening_test_evaluations"] = (
+        len(selected_configs) * len(tuple(random_seeds)) if evaluate_all_policies_on_test else 0
+    )
+    final_report["protocol"]["selected_policy_test_evaluations"] = (
+        len(tuple(random_seeds)) if not evaluate_all_policies_on_test else 0
+    )
     final_report["protocol"]["selected_policy_test_checkpoints"] = 1
+    final_report["protocol"]["all_predeclared_policies_evaluated_on_frozen_test"] = evaluate_all_policies_on_test
+    if evaluate_all_policies_on_test:
+        final_report["policy_test_results"] = [
+            {
+                "policy": row["policy"],
+                "seed_results": row["frozen_test_seed_results"],
+                "mean_adaptive_top1": sum(item["adaptive"]["top1_accuracy"] for item in row["frozen_test_seed_results"]) / len(row["frozen_test_seed_results"]),
+                "mean_adaptive_coverage": sum(item["adaptive"]["coverage"] for item in row["frozen_test_seed_results"]) / len(row["frozen_test_seed_results"]),
+                "mean_adaptive_selective_accuracy": sum((item["adaptive"]["selective_accuracy"] or 0.0) for item in row["frozen_test_seed_results"]) / len(row["frozen_test_seed_results"]),
+                "mean_random_top1": sum(item["random"]["top1_accuracy"] for item in row["frozen_test_seed_results"]) / len(row["frozen_test_seed_results"]),
+                "mean_random_coverage": sum(item["random"]["coverage"] for item in row["frozen_test_seed_results"]) / len(row["frozen_test_seed_results"]),
+                "mean_random_selective_accuracy": sum((item["random"]["selective_accuracy"] or 0.0) for item in row["frozen_test_seed_results"]) / len(row["frozen_test_seed_results"]),
+            }
+            for row in screened
+        ]
     final_report["protocol"]["test_used_for_selection_or_tuning"] = False
     return final_report
 
