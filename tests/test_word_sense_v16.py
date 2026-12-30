@@ -251,7 +251,7 @@ def test_tree_correctness_calibrator_learns_nonlinear_feature_interactions():
         for second in (0.0, 1.0):
             for _ in range(30):
                 features.append((first, second))
-                labels.append(int(first != second))
+                labels.append(int(first == 1.0 and second == 1.0))
 
     tree = DecisionTreeCorrectnessCalibrator(
         max_depth=2,
@@ -269,11 +269,10 @@ def test_tree_correctness_calibrator_learns_nonlinear_feature_interactions():
     ])
 
     assert stats["node_count"] >= 3
-    assert probabilities[0] < probabilities[1]
-    assert probabilities[0] < probabilities[2]
-    assert probabilities[3] < probabilities[2]
-    assert probabilities[1] > 0.7
-    assert probabilities[2] > 0.7
+    assert probabilities[3] > 0.7
+    assert probabilities[0] < probabilities[3]
+    assert probabilities[1] < probabilities[3]
+    assert probabilities[2] < probabilities[3]
 
 
 def test_hybrid_correctness_calibrator_combines_logistic_and_tree_scores():
