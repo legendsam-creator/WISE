@@ -27,9 +27,10 @@ Evidence deficits use diminishing returns:
 - Context support: mean inverse-square-root support across the query's unique
   context features, measured globally for the pair and for the predicted sense.
 
-Candidate-sense coverage measures the proportion of candidate synsets already
-represented by usable training labels. It does not inspect the query's gold
-sense.
+Candidate-sense support coverage measures the proportion of candidate synsets
+represented by usable training labels or label-free predicted-sense exposure
+from earlier selections in the current batch. It does not inspect the query's
+gold sense.
 
 Within each acquisition batch, the selector greedily recomputes evidence
 deficits after each selected example. A provisional count is added for the

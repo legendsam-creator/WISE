@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
+import heapq
 from hashlib import sha256
 from math import sqrt
 from time import perf_counter
@@ -534,13 +535,12 @@ def _select_active_batch(
     model: SparseSenseDisambiguator | None = None,
     selection_trace: list[dict] | None = None,
 ) -> tuple[SemanticTrainingExample, ...]:
-    """Greedily acquire the highest-value label-free training observations.
+    """Greedily acquire high-value observations using label-free evidence.
 
-    The legacy weights remain available for existing policies. Evidence-aware
-    policies additionally score support deficits at pair, candidate-sense and
-    contextual-feature levels. After each choice, provisional counts from its
-    visible context and predicted sense reduce redundant picks in this batch.
-    No gold label is inspected or provisionally inserted into the model.
+    Scores are calculated once for all candidates. A selected example changes
+    the provisional evidence state only for its lemma/POS group, so only the
+    remaining members of that group are rescored. This retains greedy
+    diminishing returns without repeatedly rescanning the full query pool.
     """
     weights = (
         uncertainty_weight,
@@ -585,75 +585,91 @@ def _select_active_batch(
     planned_feature_counts: Counter[tuple[tuple[str, str], str]] = Counter()
     planned_sense_feature_counts: Counter[tuple[tuple[str, str], str, str]] = Counter()
     remaining = {item.example_id: item for item in pool}
-    selected: list[SemanticTrainingExample] = []
-
-    while remaining and len(selected) < min(budget, len(pool)):
-        ranked: list[tuple[float, str, SemanticTrainingExample, dict]] = []
-        for example_id, item in remaining.items():
-            signal = signals.get(example_id, TrainingSignal())
-            evidence = (
-                _active_evidence_profile(
-                    item,
-                    signal,
-                    model,
-                    planned_pair_counts=planned_pair_counts,
-                    planned_sense_counts=planned_sense_counts,
-                    planned_feature_counts=planned_feature_counts,
-                    planned_sense_feature_counts=planned_sense_feature_counts,
-                )
-                if model is not None else {
-                    "pair_support_before": 0,
-                    "pair_evidence_deficit": 0.0,
-                    "candidate_sense_support_coverage": 0.0,
-                    "predicted_sense_support_before": 0,
-                    "sense_evidence_deficit": 0.0,
-                    "context_feature_coverage": 0.0,
-                    "context_evidence_deficit": 0.0,
-                }
+    pair_groups: dict[tuple[str, str], list[str]] = {}
+    if model is not None:
+        for item in pool:
+            if not isinstance(item.payload, WordSenseExample):
+                raise TypeError("evidence-aware selection requires WordSenseExample payloads")
+            key = (
+                normalize_lemma(item.payload.lemma),
+                item.payload.part_of_speech,
             )
-            predicted = signal.predicted_sense
-            target_rarity = 0.0
-            if predicted is not None:
-                group_count = predicted_groups[(item.lemma_key, predicted)]
-                target_rarity = 1.0 - (
-                    group_count / max(1, group_max.get(item.lemma_key, group_count))
-                )
-            lemma_rarity = 1.0 / max(1.0, lemma_totals[item.lemma_key] ** 0.5)
-            metadata = item.metadata_map
-            learner_key = (
-                normalize_lemma(metadata.get("lemma", "")),
-                metadata.get("pos", ""),
-            )
-            known_lemma_support = 1.0 if learner_key in known_keys else 0.0
+            pair_groups.setdefault(key, []).append(item.example_id)
 
-            components = {
-                "uncertainty": uncertainty_weight * signal.uncertainty,
-                "disagreement": disagreement_weight * signal.disagreement,
-                "error": error_weight * signal.error,
-                "novelty": novelty_weight * signal.novelty,
-                "predicted_sense_diversity": target_diversity_weight * target_rarity,
-                "known_lemma_support": known_lemma_support_weight * known_lemma_support,
-                "lemma_rarity": lemma_rarity_weight * lemma_rarity,
-                "pair_evidence": pair_evidence_weight * evidence["pair_evidence_deficit"],
-                "sense_evidence": sense_evidence_weight * evidence["sense_evidence_deficit"],
-                "context_evidence": context_evidence_weight * evidence["context_evidence_deficit"],
+    def score_candidate(item: SemanticTrainingExample) -> tuple[float, dict]:
+        signal = signals.get(item.example_id, TrainingSignal())
+        evidence = (
+            _active_evidence_profile(
+                item,
+                signal,
+                model,
+                planned_pair_counts=planned_pair_counts,
+                planned_sense_counts=planned_sense_counts,
+                planned_feature_counts=planned_feature_counts,
+                planned_sense_feature_counts=planned_sense_feature_counts,
+            )
+            if model is not None else {
+                "pair_support_before": 0,
+                "pair_evidence_deficit": 0.0,
+                "candidate_sense_support_coverage": 0.0,
+                "predicted_sense_support_before": 0,
+                "sense_evidence_deficit": 0.0,
+                "context_feature_coverage": 0.0,
+                "context_evidence_deficit": 0.0,
             }
-            score = sum(components.values())
-            ranked.append((score, example_id, item, {
-                **evidence,
-                "components": components,
-                "total_score": score,
-                "predicted_sense": predicted,
-            }))
+        )
+        predicted = signal.predicted_sense
+        target_rarity = 0.0
+        if predicted is not None:
+            group_count = predicted_groups[(item.lemma_key, predicted)]
+            target_rarity = 1.0 - (
+                group_count / max(1, group_max.get(item.lemma_key, group_count))
+            )
+        lemma_rarity = 1.0 / max(1.0, lemma_totals[item.lemma_key] ** 0.5)
+        metadata = item.metadata_map
+        learner_key = (
+            normalize_lemma(metadata.get("lemma", "")),
+            metadata.get("pos", ""),
+        )
+        known_lemma_support = 1.0 if learner_key in known_keys else 0.0
+        components = {
+            "uncertainty": uncertainty_weight * signal.uncertainty,
+            "disagreement": disagreement_weight * signal.disagreement,
+            "error": error_weight * signal.error,
+            "novelty": novelty_weight * signal.novelty,
+            "predicted_sense_diversity": target_diversity_weight * target_rarity,
+            "known_lemma_support": known_lemma_support_weight * known_lemma_support,
+            "lemma_rarity": lemma_rarity_weight * lemma_rarity,
+            "pair_evidence": pair_evidence_weight * evidence["pair_evidence_deficit"],
+            "sense_evidence": sense_evidence_weight * evidence["sense_evidence_deficit"],
+            "context_evidence": context_evidence_weight * evidence["context_evidence_deficit"],
+        }
+        score = sum(components.values())
+        return score, {
+            **evidence,
+            "components": components,
+            "total_score": score,
+            "predicted_sense": predicted,
+        }
 
-        ranked.sort(key=lambda row: (-row[0], row[1]))
-        _, chosen_id, chosen, detail = ranked[0]
+    heap: list[tuple[float, str, int, dict]] = []
+    versions = {example_id: 0 for example_id in remaining}
+    for example_id, item in remaining.items():
+        score, detail = score_candidate(item)
+        heapq.heappush(heap, (-score, example_id, 0, detail))
+
+    selected: list[SemanticTrainingExample] = []
+    target_count = min(budget, len(pool))
+    while heap and len(selected) < target_count:
+        negative_score, chosen_id, version, detail = heapq.heappop(heap)
+        if chosen_id not in remaining or version != versions[chosen_id]:
+            continue
+        chosen = remaining.pop(chosen_id)
         selected.append(chosen)
-        del remaining[chosen_id]
         if selection_trace is not None:
             selection_trace.append(detail)
 
-        if model is not None and isinstance(chosen.payload, WordSenseExample):
+        if model is not None:
             payload = chosen.payload
             key = (normalize_lemma(payload.lemma), payload.part_of_speech)
             planned_pair_counts[key] += 1
@@ -666,7 +682,21 @@ def _select_active_batch(
                 for feature in unique_features:
                     planned_sense_feature_counts[(key, predicted, feature)] += 1
 
+            # Only this pair's evidence profile changed. Push fresh heap entries
+            # for its remaining queries; stale versions are skipped on pop.
+            for sibling_id in pair_groups.get(key, ()):
+                sibling = remaining.get(sibling_id)
+                if sibling is None:
+                    continue
+                versions[sibling_id] += 1
+                sibling_score, sibling_detail = score_candidate(sibling)
+                heapq.heappush(
+                    heap,
+                    (-sibling_score, sibling_id, versions[sibling_id], sibling_detail),
+                )
+
     return tuple(selected)
+
 
 
 def _summarise_acquisition_trace(trace: Sequence[dict]) -> dict:
@@ -1026,7 +1056,7 @@ def compare_adaptive_to_random_on_semcor(
                 "preselection_error_signal_available": False,
                 "missing_prediction_is_maximum_uncertainty": False,
             },
-            "adaptive_batch_complexity": "greedy O(B*N log N) per acquisition batch",
+            "adaptive_batch_complexity": "initial O(N log N), then rescoring only same-pair candidates after each selection",
             "random": "seeded_random_order",
             "shared_bootstrap_per_seed": True,
             "query_predictions_have_gold_labels_removed": True,
