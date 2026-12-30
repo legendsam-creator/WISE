@@ -38,6 +38,20 @@ Next gates: discover composable transformations with explicit preconditions and 
 
 Test transfer to unfamiliar tasks, domains and environments; learning efficiency from limited examples; adaptation without catastrophic forgetting; and robustness under distribution shift. Compare against strong, fair baselines and publish failures as well as successes.
 
+## v1.5 — learn linguistic structure for domain transfer
+
+Add morphology-aware lexical grounding and evidence-labelled linguistic structures. Learn inflectional suffix transformations from annotated form/lemma pairs; keep derivation, semantic relationships, syntactic constructions and etymological origins as separate evidence classes. Feed unambiguous learned lemmas into the existing semantic interpreter, while preserving abstention for unresolved or conflicting forms.
+
+Release gates:
+
+- Train morphology rules only on an annotated training split and evaluate unseen lemmas on a separate test split.
+- Demonstrate that inflected forms of newly learned domain vocabulary can be grounded without individually listing every surface form.
+- Do not infer a word's meaning, synonymy, or etymology from spelling similarity.
+- Record provenance, support, confidence, and unresolved candidates.
+- Report morphology coverage and selective accuracy separately.
+- Keep syntactic-pattern coverage distinct from parsing accuracy.
+- Preserve v1.4 TaskIR, execution, verification, and full regression tests.
+
 ## Research integrity
 
 - No claim of unrestricted language understanding, open-domain competence or general intelligence without evidence.
