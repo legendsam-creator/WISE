@@ -181,6 +181,40 @@ def test_curriculum_diversifies_predicted_senses_without_reading_gold_targets():
     assert len({item.lemma_key for item in selected}) == 1
 
 
+def test_semcor_gold_candidate_misses_are_kept_and_reported_not_filtered():
+    graph = _graph()
+    row = _sense_example(_doc_ids("train", 1)[0], "institution")
+    items = build_word_sense_training_examples([row], graph)
+    assert len(items) == 1
+    assert items[0].candidate_count > 0
+    assert items[0].target not in items[0].candidates
+
+    model = SparseSenseDisambiguator()
+    report = fit_word_sense_disambiguator(model, items, graph)
+    assert report["selected_examples"] == 1
+    assert report["training_annotations_seen"] == 1
+    assert report["training_annotations_used"] == 0
+    assert report["training_labels_not_in_wordnet_candidates"] == 1
+
+
+def test_semcor_examples_without_any_candidate_inventory_are_preserved():
+    graph = _graph()
+    row = WordSenseExample(
+        document_id=_doc_ids("train", 1)[0],
+        genre="news",
+        sentence_id="sentence-1",
+        token_index=0,
+        lemma="unlisted_lexeme",
+        part_of_speech="n",
+        gold_synset_id="not-in-wordnet",
+        context_terms=("context",),
+        context_features=("w:context",),
+    )
+    items = build_word_sense_training_examples([row], graph)
+    assert len(items) == 1
+    assert items[0].candidates == ()
+
+
 def test_wordnet_builders_preserve_typed_positive_evidence_only():
     graph = _graph()
     lexical = build_wordnet_lexical_examples(graph)
