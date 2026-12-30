@@ -63,7 +63,7 @@ def test_unseen_domain_words_keep_conservative_unknown_pos_and_surface_lemma():
     assert rows["Microreactors"].lemma == "microreactor"
     assert rows["quantum"].lemma == "quantum"
     assert rows["calibrate"].upos == "X"
-    assert rows["microreactors"].upos in {"NOUN", "X"}
+    assert rows["Microreactors"].upos in {"NOUN", "X"}
     assert result.text == "Microreactors calibrate quantum transponders."
 
 
