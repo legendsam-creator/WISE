@@ -99,7 +99,8 @@ def test_memory_refuses_unverified_and_non_json_answers():
     with pytest.raises(ValueError, match="independently verified"):
         memory.remember(frame, _world(), 999, 0, "test")
     with pytest.raises(ValueError, match="JSON serializable"):
-        memory.remember(frame, _world(), object(), None, "test")
+        unserializable = object()
+        memory.remember(frame, _world(), unserializable, unserializable, "test")
 
 
 def test_memory_integrity_is_checked_on_load(tmp_path):
