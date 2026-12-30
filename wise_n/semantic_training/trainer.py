@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from hashlib import sha256
 from time import perf_counter
 from typing import Iterable, Mapping, Sequence
 
@@ -235,12 +236,14 @@ def run_sample_efficiency_curve(
     budgets: Sequence[int],
     alpha: float = 0.25,
     signals: Mapping[str, TrainingSignal] | None = None,
+    selection_policy: str = "curriculum",
+    seed: int = 0,
 ) -> dict:
-    """Compare WSD learning curves on train/dev splits without touching test data.
+    """Compare WSD learning curves without touching the held-out test split.
 
-    The supplied examples are already parsed. Each budget trains a fresh model
-    from a deterministic nested curriculum subset; no corpus or WordNet reload
-    occurs inside the loop.
+    The random policy uses a stable SHA-256 ordering rather than process-global
+    RNG state. Each budget for one policy/seed is a prefix of the same ordering,
+    so learning subsets are nested and reproducible.
     """
     train_rows = _sense_payloads(tuple(train_examples), required_split="train")
     dev_items = tuple(development_examples)
@@ -252,12 +255,31 @@ def run_sample_efficiency_curve(
         raise ValueError("budgets must contain positive integers")
     if len(set(budget_values)) != len(budget_values):
         raise ValueError("budgets must be unique")
+    if selection_policy not in {"curriculum", "random"}:
+        raise ValueError("selection_policy must be 'curriculum' or 'random'")
+    if not isinstance(seed, int) or seed < 0:
+        raise ValueError("seed must be a non-negative integer")
+
     sampler = CurriculumSampler()
     train_items = tuple(item for item, _ in train_rows)
+    payload_by_id = {item.example_id: payload for item, payload in train_rows}
+    if selection_policy == "curriculum":
+        ordered_items = sampler.select(train_items, signals=signals)
+    else:
+        ordered_items = tuple(sorted(
+            train_items,
+            key=lambda item: (
+                sha256(
+                    f"WISE-semantic-random-v1:{seed}:{item.example_id}".encode("utf-8")
+                ).digest(),
+                item.example_id,
+            ),
+        ))
+
     results = []
     for budget in sorted(budget_values):
-        selected = sampler.select(train_items, budget=budget, signals=signals)
-        payloads = [item.payload for item in selected]
+        selected = ordered_items[:budget]
+        payloads = [payload_by_id[item.example_id] for item in selected]
         model = SparseSenseDisambiguator(alpha=alpha)
         fit_started = perf_counter()
         fit_stats = model.fit(payloads, graph)
@@ -284,10 +306,54 @@ def run_sample_efficiency_curve(
         })
     return {
         "schema": "WISE.SemanticTrainingLearningCurve.v1",
+        "selection_policy": selection_policy,
+        "seed": seed if selection_policy == "random" else None,
         "training_examples": len(train_items),
         "development_examples": len(dev_rows),
         "budgets": results,
         "test_split_used": False,
         "semcor_reloaded_per_budget": False,
         "wordnet_reloaded_per_budget": False,
+    }
+
+
+def compare_sample_efficiency(
+    train_examples: Iterable[SemanticTrainingExample],
+    development_examples: Iterable[SemanticTrainingExample],
+    graph: WordNetLexicalGraph,
+    *,
+    budgets: Sequence[int],
+    random_seeds: Sequence[int] = (0, 1, 2),
+    alpha: float = 0.25,
+    signals: Mapping[str, TrainingSignal] | None = None,
+) -> dict:
+    """Compare adaptive curriculum selection with multiple random-sampling seeds."""
+    train_items = tuple(train_examples)
+    development_items = tuple(development_examples)
+    seeds = tuple(random_seeds)
+    if not seeds or any(not isinstance(seed, int) or seed < 0 for seed in seeds):
+        raise ValueError("random_seeds must contain non-negative integers")
+    if len(set(seeds)) != len(seeds):
+        raise ValueError("random_seeds must be unique")
+
+    adaptive = run_sample_efficiency_curve(
+        train_items, development_items, graph,
+        budgets=budgets, alpha=alpha, signals=signals,
+        selection_policy="curriculum",
+    )
+    random_reports = {
+        str(seed): run_sample_efficiency_curve(
+            train_items, development_items, graph,
+            budgets=budgets, alpha=alpha, selection_policy="random", seed=seed,
+        )
+        for seed in seeds
+    }
+    return {
+        "schema": "WISE.SemanticTrainingSampleEfficiencyComparison.v1",
+        "adaptive_curriculum": adaptive,
+        "random_baselines": random_reports,
+        "random_seeds": list(seeds),
+        "same_training_and_development_splits": True,
+        "same_requested_budgets": True,
+        "heldout_test_split_used": False,
     }
