@@ -273,8 +273,8 @@ def _morphology_metrics(analyzer: EnglishLinguisticTransfer, test_sentences) -> 
 def _linguistic_quality_metrics(analyzer: EnglishLinguisticTransfer, sentences) -> dict:
     """Score UPOS and bounded argument hypotheses against held-out UD annotations."""
     aligned = total_tokens = pos_covered = pos_correct = 0
-    gold_arguments: set[tuple[int, int, str]] = set()
-    predicted_arguments: set[tuple[int, int, str]] = set()
+    gold_arguments: set[tuple[int, int, int, str]] = set()
+    predicted_arguments: set[tuple[int, int, int, str]] = set()
     gold_edges_by_distance: Counter[str] = Counter()
     gold_edges_with_unknown_predicate_pos = 0
     gold_edges_with_non_nominal_participant_pos = 0
@@ -288,7 +288,7 @@ def _linguistic_quality_metrics(analyzer: EnglishLinguisticTransfer, sentences) 
             return "far_6_8"
         return "beyond_8"
 
-    for sentence in sentences:
+    for sentence_index, sentence in enumerate(sentences):
         forms = [token.form for token in sentence.tokens]
         analysis = analyzer.analyze(" ".join(forms))
         if [item.surface.casefold() for item in analysis.tokens] != [
@@ -312,7 +312,7 @@ def _linguistic_quality_metrics(analyzer: EnglishLinguisticTransfer, sentences) 
                 continue
             if sentence.tokens[head].upos != "VERB":
                 continue
-            gold_arguments.add((head, child_index, relation))
+            gold_arguments.add((sentence_index, head, child_index, relation))
             gold_edges_by_distance[distance_bucket(abs(head - child_index))] += 1
             gold_edges_with_unknown_predicate_pos += int(
                 analysis.tokens[head].upos != "VERB"
@@ -322,7 +322,8 @@ def _linguistic_quality_metrics(analyzer: EnglishLinguisticTransfer, sentences) 
             )
         for item in analysis.arguments:
             predicted_arguments.add((
-                item.head_index, item.child_index, item.relation.split(":", 1)[0]
+                sentence_index, item.head_index, item.child_index,
+                item.relation.split(":", 1)[0],
             ))
 
     tp = len(gold_arguments & predicted_arguments)
@@ -333,12 +334,12 @@ def _linguistic_quality_metrics(analyzer: EnglishLinguisticTransfer, sentences) 
     f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
     false_negative_by_distance: Counter[str] = Counter(
         distance_bucket(abs(head - child))
-        for head, child, _relation in gold_arguments - predicted_arguments
+        for _sentence_index, head, child, _relation in gold_arguments - predicted_arguments
     )
     per_relation = {}
     for relation in ("nsubj", "obj", "obl"):
-        gold = {item for item in gold_arguments if item[2] == relation}
-        predicted = {item for item in predicted_arguments if item[2] == relation}
+        gold = {item for item in gold_arguments if item[3] == relation}
+        predicted = {item for item in predicted_arguments if item[3] == relation}
         rtp = len(gold & predicted)
         rfp = len(predicted - gold)
         rfn = len(gold - predicted)
@@ -728,7 +729,7 @@ def run(
         }
 
     return {
-        "schema": "WISE.UnfamiliarDomainLinguisticTransfer.v5",
+        "schema": "WISE.UnfamiliarDomainLinguisticTransfer.v6",
         "sources": {
             "clinc150": {
                 "commit": CLINC_COMMIT, "license": "CC BY 3.0",
