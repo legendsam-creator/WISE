@@ -13,6 +13,7 @@ document-excluded counts to prevent a document from teaching its own features.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from collections import Counter, defaultdict
