@@ -4,7 +4,7 @@ Importing the package or the v0.9 symbolic route does not load NumPy or the
 legacy numerical lexical grounder. The older learned path remains opt-in.
 """
 
-__all__ = ["TinyLexicalGrounder", "WISENCompositional"]
+__all__ = ["TinyLexicalGrounder", "WISENCompositional", "SemanticFrame", "UnifiedWISE", "WorldTaskExecutor"]
 
 
 def __getattr__(name: str):
@@ -14,4 +14,13 @@ def __getattr__(name: str):
     if name == "WISENCompositional":
         from .system import WISENCompositional
         return WISENCompositional
+    if name == "SemanticFrame":
+        from .semantic_ir import SemanticFrame
+        return SemanticFrame
+    if name == "UnifiedWISE":
+        from .unified import UnifiedWISE
+        return UnifiedWISE
+    if name == "WorldTaskExecutor":
+        from .unified import WorldTaskExecutor
+        return WorldTaskExecutor
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -1,0 +1,45 @@
+# WISE-N research roadmap
+
+These are research objectives, not current capabilities or guaranteed outcomes. Each objective requires independent, reproducible evidence.
+
+## Goal 1 — unify the existing architecture
+
+**Near-term objective.** Place lexical, contextual, symbolic and sparse statistical learners behind shared interfaces and a versioned semantic representation.
+
+Release gates:
+
+- Every learner preserves provenance, confidence and unresolved evidence.
+- Existing ConceptQuery TaskIR remains backward compatible.
+- Classification results cannot be executed as commands.
+- All query execution passes through one executor contract and independent verification.
+- Legacy release tests remain green.
+
+## Goal 2 — demonstrate robust understanding of varied human instructions
+
+Move from project-authored examples toward independently authored, previously unseen human instructions across multiple domains, writing styles and sentence structures.
+
+Measure exact semantic interpretation, execution accuracy, abstention coverage, selective accuracy, ambiguity handling, calibration and domain transfer. Report results by language and task; do not rely on aggregate accuracy alone.
+
+## Goal 3 — broader natural-language understanding
+
+Investigate more varied grammar, coreference, ellipsis, compositional references, negation, quantification, temporal expressions, modality, implicit constraints and conversational context. "Unrestricted" is a research direction, not a finite pass/fail claim.
+
+## Goal 4 — open-domain conversation
+
+Develop multi-turn interaction, context tracking, clarification, explanation, topic shifts and grounded responses. Evaluate factuality, coherence, context retention, appropriate abstention and resistance to unsupported assumptions.
+
+## Goal 5 — independent reasoning-operator discovery
+
+Allow the system to propose candidate operators from examples and observed transformations. Treat proposals as untrusted hypotheses. Require formal preconditions, predicted effects, positive and negative examples, counterexamples, held-out validation and independent checking before an operator can enter the executable library.
+
+## Goal 6 — measure broader generality
+
+Test transfer to unfamiliar tasks, domains and environments; learning efficiency from limited examples; adaptation without catastrophic forgetting; and robustness under distribution shift. Compare against strong, fair baselines and publish failures as well as successes.
+
+## Research integrity
+
+- No claim of unrestricted language understanding, open-domain competence or general intelligence without evidence.
+- Do not confuse memorization, template coverage or a high selective score at low coverage with general understanding.
+- Keep training, validation and final test data separated.
+- Keep learned predictions separate from executable actions.
+- Report limitations, compute, memory, latency, coverage and error distributions.

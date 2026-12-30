@@ -228,3 +228,18 @@ The semantic parser is broader than the exact v0.9 lexicon: it accepts human-wri
 The v1.0 gate checks two context-specific senses of bank, new terms taught from a few examples, eight human-authored English instructions, independent evaluator verification, and refusal when evidence is insufficient. The prompts are authored evaluation items, not an independently collected language corpus.
 
 See docs/WISE-N-v1.0-design-and-evaluation.md and docs/WISE-N-v1.0-results.md. No pretrained model, embeddings, external LLM, NumPy, or trainable neural weights are used by this research route. It stores discrete word and context frequency counts.
+
+
+---
+
+# WISE-N v1.2 — unified semantic architecture (initial integration)
+
+The v1.2 research branch introduces a common WISE.SemanticFrame.v1 envelope and a single UnifiedWISE interpretation/execution interface for the existing lexical and symbolic routes.
+
+- TinyLexicalGrounder v0.3, SymbolicGrounder v0.9 and ContextualLexicon v1.0 are exposed through adapters that preserve evidence and provenance.
+- SparseLabelMemory v1.1 is exposed as an utterance/slot classification route. Classification is not promoted to an executable command.
+- The existing WISE.ConceptQuery.v1 remains the executable query payload.
+- WorldTaskExecutor accepts only validated concept-query frames and compares results with the independent reference evaluator.
+- Integration tests exercise varied human-written instructions through the shared interface.
+
+This is an initial integration milestone, not unrestricted natural-language understanding. The v1.1 MASSIVE benchmark remains a separate measured release gate. See docs/WISE-N-unified-architecture-v1.2.md and docs/WISE-N-research-roadmap.md for architecture, boundaries and subsequent research goals.
