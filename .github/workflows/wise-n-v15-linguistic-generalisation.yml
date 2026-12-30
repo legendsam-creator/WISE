@@ -167,3 +167,52 @@ jobs:
           path: results/wise_v16_semcor_wsd_report.json
           if-no-files-found: error
           retention-days: 90
+
+
+  external-unfamiliar-domain-linguistic-audit:
+    needs: regression
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      PYTHONHASHSEED: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Download pinned CLINC150, UD EWT and Open English WordNet inputs
+        run: |
+          set -euo pipefail
+          mkdir -p data/external/clinc data/external/ewt /tmp/wise-wordnet results
+          CLINC="https://raw.githubusercontent.com/clinc/oos-eval/828f8093932c8fe6ca7936c3d2e52903b1c523de/data"
+          EWT="https://raw.githubusercontent.com/UniversalDependencies/UD_English-EWT/491be069d36e378f67c29f183699eea88308ea42"
+          curl --fail --location --silent --show-error "$CLINC/data_full.json" -o data/external/clinc/data_full.json
+          curl --fail --location --silent --show-error "$CLINC/domains.json" -o data/external/clinc/domains.json
+          curl --fail --location --silent --show-error "$EWT/en_ewt-ud-train.conllu" -o data/external/ewt/train.conllu
+          curl --fail --location --silent --show-error "$EWT/en_ewt-ud-test.conllu" -o data/external/ewt/test.conllu
+          curl --fail --location --silent --show-error "$EWT/LICENSE.txt" -o data/external/ewt/LICENSE.txt
+          grep -q "Attribution-ShareAlike 4.0 International" data/external/ewt/LICENSE.txt
+          test "$(wc -c < data/external/ewt/train.conllu)" -gt 1000000
+          SOURCE="https://github.com/globalwordnet/english-wordnet/releases/download/2026-edition/english-wordnet-2026.xml.gz"
+          curl --fail --location --retry 3 --silent --show-error "$SOURCE" -o /tmp/wise-wordnet/english-wordnet-2026.xml.gz
+          echo "4be64823834af267cb311995bcd46fca7a64f1c7d5b5f21c3fd747f78b861c5c  /tmp/wise-wordnet/english-wordnet-2026.xml.gz" | sha256sum --check --strict
+      - name: Compare sparse baseline with morphology, argument and lexical-semantic transfer
+        run: |
+          ulimit -v 2097152
+          python -m benchmarks.unfamiliar_domain_linguistic_v17 \
+            --dataset data/external/clinc/data_full.json \
+            --domains data/external/clinc/domains.json \
+            --ud-train data/external/ewt/train.conllu \
+            --ud-test data/external/ewt/test.conllu \
+            --wordnet /tmp/wise-wordnet/english-wordnet-2026.xml.gz \
+            --output results/wise_v17_unfamiliar_domain_linguistic_report.json
+      - name: Upload aggregate linguistic-transfer report
+        uses: actions/upload-artifact@v4
+        with:
+          name: wise-v17-unfamiliar-domain-linguistic-report
+          path: results/wise_v17_unfamiliar_domain_linguistic_report.json
+          if-no-files-found: error
+          retention-days: 90

@@ -1,0 +1,361 @@
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import time
+from collections import Counter
+from pathlib import Path
+
+from wise_n.linguistic_analysis_v15 import read_conllu
+from wise_n.linguistic_transfer_v17 import EnglishLinguisticTransfer
+from wise_n.sparse_language_v11 import SparseLabelMemory
+from wise_n.wordnet_semantics_v15 import WORDNET_RELEASE, WordNetLexicalGraph
+
+CLINC_COMMIT = "828f8093932c8fe6ca7936c3d2e52903b1c523de"
+EWT_REVISION = "491be069d36e378f67c29f183699eea88308ea42"
+HELD_OUT_DOMAINS = ("auto_and_commute", "travel")
+
+
+def _rows(payload: dict, key: str) -> list[tuple[str, str]]:
+    value = payload.get(key)
+    if not isinstance(value, list):
+        raise ValueError(f"CLINC150 dataset is missing list {key!r}")
+    rows = []
+    for row in value:
+        if not isinstance(row, list) or len(row) != 2:
+            raise ValueError(f"invalid row in CLINC150 split {key!r}")
+        text, label = row
+        if not isinstance(text, str) or not isinstance(label, str):
+            raise ValueError(f"invalid text/label in CLINC150 split {key!r}")
+        rows.append((text, label))
+    return rows
+
+
+def _choose_threshold(scores: list[float], max_far: float) -> float:
+    if not scores or not 0.0 <= max_far < 1.0:
+        raise ValueError("invalid unknown-validation scores or false-accept target")
+    for threshold in sorted(set(float(score) for score in scores)):
+        if sum(score >= threshold for score in scores) / len(scores) <= max_far:
+            return threshold
+    return math.nextafter(max(scores), math.inf)
+
+
+def _known_metrics(memory: SparseLabelMemory, rows: list[tuple[str, str]], threshold: float) -> dict:
+    predictions = [memory.predict(text) for text, _ in rows]
+    accepted = [
+        item.candidate is not None and item.score >= threshold for item in predictions
+    ]
+    count = len(rows)
+    accepted_count = sum(accepted)
+    correct = sum(int(predictions[i].candidate == rows[i][1]) for i in range(count))
+    accepted_correct = sum(
+        int(accepted[i] and predictions[i].candidate == rows[i][1])
+        for i in range(count)
+    )
+    return {
+        "count": count,
+        "raw_candidate_accuracy": correct / count if count else 0.0,
+        "coverage": accepted_count / count if count else 0.0,
+        "selective_accuracy": accepted_correct / accepted_count if accepted_count else 0.0,
+        "accepted": accepted_count,
+    }
+
+
+def _unknown_metrics(memory: SparseLabelMemory, rows: list[tuple[str, str]], threshold: float) -> dict:
+    predictions = [memory.predict(text) for text, _ in rows]
+    accepted_count = sum(
+        item.candidate is not None and item.score >= threshold for item in predictions
+    )
+    count = len(rows)
+    return {
+        "count": count,
+        "accepted": accepted_count,
+        "false_accept_rate": accepted_count / count if count else 0.0,
+        "rejection_rate": 1.0 - accepted_count / count if count else 0.0,
+    }
+
+
+def _analysis_summary(analyzer: EnglishLinguisticTransfer, rows: list[tuple[str, str]]) -> dict:
+    tokens = pos = morphology = semantic = arguments = 0
+    upos_counts: Counter[str] = Counter()
+    relation_counts: Counter[str] = Counter()
+    for text, _ in rows:
+        result = analyzer.analyze(text)
+        words = [token for token in result.tokens if token.upos != "PUNCT"]
+        tokens += len(words)
+        pos += sum(token.upos != "X" for token in words)
+        morphology += sum(
+            token.morphology not in {"unspecified", "ambiguous"} for token in words
+        )
+        semantic += round(result.semantic_grounding_coverage * len(words))
+        arguments += len(result.arguments)
+        upos_counts.update(token.upos for token in words)
+        relation_counts.update(item.relation for item in result.arguments)
+    return {
+        "sentences": len(rows),
+        "tokens": tokens,
+        "pos_coverage": pos / tokens if tokens else 0.0,
+        "morphology_coverage": morphology / tokens if tokens else 0.0,
+        "wordnet_semantic_grounding_coverage": semantic / tokens if tokens else 0.0,
+        "argument_hypotheses": arguments,
+        "upos_counts": dict(upos_counts),
+        "argument_relation_counts": dict(relation_counts),
+    }
+
+
+def _morphology_metrics(analyzer: EnglishLinguisticTransfer, test_sentences) -> dict:
+    eligible = []
+    for sentence in test_sentences:
+        for token in sentence.tokens:
+            form, lemma = token.form.casefold(), token.lemma.casefold()
+            if (
+                form.isascii() and form.isalpha()
+                and lemma.isascii() and lemma.isalpha()
+                and form != lemma
+                and lemma not in analyzer.morphology.training_lemmas
+            ):
+                eligible.append((form, lemma))
+    accepted = correct = 0
+    for form, expected in eligible:
+        prediction = analyzer.morphology.predict(form)
+        if prediction is not None:
+            accepted += 1
+            correct += int(prediction.lemma == expected)
+    return {
+        "eligible_unseen_lemma_forms": len(eligible),
+        "accepted": accepted,
+        "correct": correct,
+        "coverage": accepted / len(eligible) if eligible else 0.0,
+        "selective_accuracy": correct / accepted if accepted else 0.0,
+    }
+
+
+def run(
+    dataset_path: Path,
+    domains_path: Path,
+    ud_train_path: Path,
+    ud_test_path: Path,
+    wordnet_path: Path,
+    target_far: float = 0.05,
+) -> dict:
+    started = time.perf_counter()
+    payload = json.loads(dataset_path.read_text(encoding="utf-8"))
+    domains = json.loads(domains_path.read_text(encoding="utf-8"))
+    train_all = _rows(payload, "train")
+    validation_all = _rows(payload, "val")
+    test_all = _rows(payload, "test")
+    oos_validation = _rows(payload, "oos_val")
+    oos_test = _rows(payload, "oos_test")
+    if not all((train_all, validation_all, test_all, oos_validation, oos_test)):
+        raise ValueError("CLINC150 splits must all be non-empty")
+
+    label_to_domain = {
+        label: domain for domain, labels in domains.items() for label in labels
+    }
+    if set(HELD_OUT_DOMAINS) - set(domains):
+        raise ValueError("configured held-out domains are absent from CLINC150 metadata")
+
+    def held_out(row: tuple[str, str]) -> bool:
+        domain = label_to_domain.get(row[1])
+        if domain is None:
+            raise ValueError(f"intent has no domain mapping: {row[1]}")
+        return domain in HELD_OUT_DOMAINS
+
+    train = [row for row in train_all if not held_out(row)]
+    seen_validation = [row for row in validation_all if not held_out(row)]
+    heldout_validation = [row for row in validation_all if held_out(row)]
+    seen_test = [row for row in test_all if not held_out(row)]
+    heldout_test = [row for row in test_all if held_out(row)]
+    if not all((train, seen_validation, heldout_validation, seen_test, heldout_test)):
+        raise ValueError("domain-held-out evaluation splits must all be non-empty")
+
+    ud_train = read_conllu(ud_train_path)
+    ud_test = read_conllu(ud_test_path)
+    if not ud_train or not ud_test:
+        raise ValueError("pinned UD EWT splits must be non-empty")
+    graph = WordNetLexicalGraph.from_gwn_lmf(
+        wordnet_path, expected_version=WORDNET_RELEASE
+    )
+    integrity = graph.integrity_report()
+    if integrity["senses_missing_synset"] or integrity["synset_relations_missing_target"]:
+        raise ValueError("Open English WordNet graph failed integrity validation")
+    analyzer = EnglishLinguisticTransfer(graph=graph).fit(ud_train)
+
+    baseline = SparseLabelMemory(min_score=0.0, min_margin=0.0).fit(train)
+    cache: dict[str, str] = {}
+
+    def enrich(text: str) -> str:
+        cached = cache.get(text)
+        if cached is not None:
+            return cached
+        value = analyzer.analyze(text).feature_text()
+        if len(cache) < 50000:
+            cache[text] = value
+        return value
+
+    linguistic = SparseLabelMemory(min_score=0.0, min_margin=0.0)
+    for text, label in train:
+        linguistic.observe(enrich(text), label)
+
+    # Both thresholds use only the dedicated out-of-scope validation set.
+    baseline_threshold = _choose_threshold(
+        [baseline.predict(text).score for text, _ in oos_validation], target_far
+    )
+    linguistic_threshold = _choose_threshold(
+        [linguistic.predict(enrich(text)).score for text, _ in oos_validation],
+        target_far,
+    )
+
+    baseline_results = {
+        "seen_domain": _known_metrics(baseline, seen_test, baseline_threshold),
+        "heldout_domain": _unknown_metrics(baseline, heldout_test, baseline_threshold),
+        "oos": _unknown_metrics(baseline, oos_test, baseline_threshold),
+        "threshold": baseline_threshold,
+        "memory_bytes": baseline.serialized_size_bytes,
+    }
+    enriched_seen = [(enrich(text), label) for text, label in seen_test]
+    enriched_heldout = [(enrich(text), label) for text, label in heldout_test]
+    enriched_oos = [(enrich(text), label) for text, label in oos_test]
+    linguistic_results = {
+        "seen_domain": _known_metrics(linguistic, enriched_seen, linguistic_threshold),
+        "heldout_domain": _unknown_metrics(
+            linguistic, enriched_heldout, linguistic_threshold
+        ),
+        "oos": _unknown_metrics(linguistic, enriched_oos, linguistic_threshold),
+        "threshold": linguistic_threshold,
+        "memory_bytes": linguistic.serialized_size_bytes,
+    }
+
+    heldout_analysis = _analysis_summary(analyzer, heldout_test)
+    morphology = _morphology_metrics(analyzer, ud_test)
+    seen_delta = (
+        linguistic_results["seen_domain"]["raw_candidate_accuracy"]
+        - baseline_results["seen_domain"]["raw_candidate_accuracy"]
+    )
+    heldout_far_delta = (
+        linguistic_results["heldout_domain"]["false_accept_rate"]
+        - baseline_results["heldout_domain"]["false_accept_rate"]
+    )
+    gates = {
+        "heldout_pos_coverage": heldout_analysis["pos_coverage"] >= 0.70,
+        "seen_accuracy_non_regression": seen_delta >= -0.01,
+        "heldout_false_accept_target": (
+            linguistic_results["heldout_domain"]["false_accept_rate"] <= target_far
+        ),
+        "oos_false_accept_target": linguistic_results["oos"]["false_accept_rate"] <= target_far,
+        "measurable_uplift": (
+            heldout_far_delta <= -0.01 or seen_delta >= 0.01
+        ),
+    }
+
+    per_domain = {}
+    for domain in HELD_OUT_DOMAINS:
+        rows = [row for row in heldout_test if label_to_domain[row[1]] == domain]
+        per_domain[domain] = {
+            "count": len(rows),
+            "analysis": _analysis_summary(analyzer, rows),
+            "baseline_false_accept_rate": _unknown_metrics(
+                baseline, rows, baseline_threshold
+            )["false_accept_rate"],
+            "linguistic_false_accept_rate": _unknown_metrics(
+                linguistic, [(enrich(text), label) for text, label in rows],
+                linguistic_threshold,
+            )["false_accept_rate"],
+        }
+
+    return {
+        "schema": "WISE.UnfamiliarDomainLinguisticTransfer.v1",
+        "sources": {
+            "clinc150": {
+                "commit": CLINC_COMMIT, "license": "CC BY 3.0",
+                "role": "seen-intent training and held-out-domain test",
+            },
+            "ud_english_web_treebank": {
+                "revision": EWT_REVISION, "license": "CC BY-SA 4.0",
+                "role": "morphology, UPOS and dependency-pattern learning",
+                "train_sentences": len(ud_train), "test_sentences": len(ud_test),
+            },
+            "open_english_wordnet": {
+                "release": WORDNET_RELEASE,
+                "license": "CC BY 4.0 plus Princeton WordNet license terms",
+                "entries": integrity["entries"], "senses": integrity["senses"],
+                "synsets": integrity["synsets"], "relations": integrity["total_relations"],
+            },
+        },
+        "training": {
+            "seen_domain_examples": len(train),
+            "heldout_domains": list(HELD_OUT_DOMAINS),
+            "heldout_domain_labels_in_training": 0,
+            "oos_validation_examples": len(oos_validation),
+            "linguistic_resources_fit_on": "UD EWT train only",
+            "analysis_cache_entries": len(cache),
+            "analyzer": analyzer.summary(),
+        },
+        "morphology_unseen_lemma_transfer": morphology,
+        "unfamiliar_domain_analysis": heldout_analysis,
+        "per_heldout_domain": per_domain,
+        "comparison": {
+            "baseline": baseline_results,
+            "linguistic_transfer": linguistic_results,
+            "deltas": {
+                "seen_accuracy": seen_delta,
+                "heldout_false_accept_rate": heldout_far_delta,
+                "heldout_false_accept_reduction": -heldout_far_delta,
+            },
+        },
+        "acceptance_criteria": {
+            "minimum_heldout_POS_coverage": 0.70,
+            "maximum_seen_accuracy_regression": 0.01,
+            "maximum_heldout_false_accept_rate": target_far,
+            "maximum_OOS_false_accept_rate": target_far,
+            "required_uplift": (
+                "at least 1 percentage point lower held-out false-accept rate "
+                "or 1 percentage point higher seen-domain accuracy"
+            ),
+            "gates": gates,
+            "adoption_gate_met": all(gates.values()),
+        },
+        "limitations": [
+            "CLINC150 held-out domains measure conservative rejection of unseen intents, not complete understanding of new domains.",
+            "Argument structures are bounded subject/object/oblique hypotheses, not full dependency parses.",
+            "WordNet senses remain candidates unless context overlap separates them; ambiguity is preserved.",
+            "Morphology covers learned suffixal inflection, not complete derivation, suppletion or pronunciation.",
+            "Etymology is not inferred from spelling or semantic similarity.",
+            "Only aggregate metrics are uploaded; third-party corpus rows and sentences are not redistributed.",
+        ],
+        "elapsed_seconds": time.perf_counter() - started,
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--dataset", type=Path, required=True)
+    parser.add_argument("--domains", type=Path, required=True)
+    parser.add_argument("--ud-train", type=Path, required=True)
+    parser.add_argument("--ud-test", type=Path, required=True)
+    parser.add_argument("--wordnet", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--target-far", type=float, default=0.05)
+    args = parser.parse_args()
+    report = run(
+        args.dataset, args.domains, args.ud_train, args.ud_test,
+        args.wordnet, args.target_far,
+    )
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(
+        json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    print(json.dumps({
+        "schema": report["schema"],
+        "morphology_unseen_lemma_transfer": report["morphology_unseen_lemma_transfer"],
+        "unfamiliar_domain_analysis": report["unfamiliar_domain_analysis"],
+        "comparison_deltas": report["comparison"]["deltas"],
+        "acceptance_criteria": report["acceptance_criteria"],
+        "output": str(args.output),
+    }, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()
