@@ -284,3 +284,7 @@ See the [v1.4 design](docs/WISE-N-v1.4-generalisation.md) and [inspected results
 The v1.5 research branch adds morphology-aware lexical grounding, evidence-labelled lexical relations, a grammar-construction inventory, and a lexical-semantic bridge to the core Open English WordNet 2026 release. The external audits separately measure suffixal morphology, learner-grammar construction coverage, and real WordNet source fidelity/graph integrity. None is a full natural-language understanding benchmark.
 
 The WordNet audit verifies the pinned 2026 XML asset by SHA-256 and does not commit the database. Sense ambiguity is preserved; gloss-overlap ranking is not treated as validated disambiguation. See [the v1.5 linguistic design and evaluation protocol](docs/WISE-N-v1.5-linguistic-analysis.md).
+
+## WISE-N v1.6 research direction — open-domain English
+
+The next research stage is specified in [the v1.6 open-English research plan](docs/WISE-N-v1.6-open-english-research-plan.md). It separates open-domain meaning analysis, contextual word-sense selection, real parsing and evidence-backed etymology. These are planned capabilities, not current validated features. The plan preserves WISE's non-neural default and requires independent evaluation, provenance and abstention before execution.

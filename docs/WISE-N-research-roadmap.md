@@ -59,3 +59,10 @@ Release gates:
 - Keep training, validation and final test data separated.
 - Keep learned predictions separate from executable actions.
 - Report limitations, compute, memory, latency, coverage and error distributions.
+
+
+## v1.6 — open-domain English research
+
+The next stage targets open-domain English generalisation, context-sensitive word-sense selection and source-backed etymology. It does not claim that literal unrestricted understanding can be proven by a finite benchmark. Work is split into independent syntax, sense-selection, compositional-meaning and historical-lexicon gates.
+
+See [the v1.6 open-English research plan](WISE-N-v1.6-open-english-research-plan.md) for architecture, candidate datasets, data-rights checks, metrics and acceptance thresholds. This is a research plan, not a statement that v1.6 capabilities already exist.
