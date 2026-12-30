@@ -911,8 +911,10 @@ def evaluate_methods(
     }
     for example in dev:
         fold = _development_calibration_partition(example)
-        name = "selection" if fold < 3 else (
-            "calibrator_fit" if fold == 3 else "threshold_validation"
+        name = (
+            "selection" if fold == 0
+            else "calibrator_fit" if fold in (1, 2, 3)
+            else "threshold_validation"
         )
         partitions[name].append(example)
     if any(not rows for rows in partitions.values()):
