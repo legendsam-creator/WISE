@@ -17,6 +17,7 @@ from .objectives import (
     build_wordnet_relation_examples,
 )
 from .trainer import (
+    compare_sample_efficiency,
     evaluate_word_sense_model,
     fit_linguistic_transfer,
     fit_morphology_learner,
@@ -42,4 +43,5 @@ __all__ = [
     "fit_word_sense_disambiguator",
     "evaluate_word_sense_model",
     "run_sample_efficiency_curve",
+    "compare_sample_efficiency",
 ]
