@@ -13,12 +13,12 @@ English utterances. The experiment combines:
    rejected; UD pattern support and confidence remain explicit. These are not a
    full dependency parse.
 4. Lexical semantics: contextual Open English WordNet sense candidates, synonyms
-   and one-hop hypernym members. Unresolved ambiguity is preserved.
+   and bounded three-hop hypernym members. Unresolved ambiguity is preserved.
 5. Unfamiliar-domain evaluation: CLINC150 auto_and_commute and travel are kept
    entirely out of intent-model training.
 6. Predicate–argument reasoning: reusable relation/POS frames, predicate-role
    abstractions, preposition cues, confidence and evidence provenance, plus
-   one-hop WordNet participant-hypernym evidence. This remains bounded reasoning
+   bounded three-hop WordNet participant-hypernym evidence. This remains bounded reasoning
    over argument hypotheses, not a full dependency parser or semantic parser.
 
 No neural parameters, pretrained language model, embeddings or external inference
@@ -51,8 +51,9 @@ The benchmark compares morphology/POS, argument structure, the separate
 predicate–argument reasoning family, semantic roles, lexical semantics and all
 families together. Argument reasoning features include reusable relation/POS
 frames, predicate-plus-relation abstractions, prepositional marking, confidence
-bands and evidence provenance. OEWN participant matching includes only direct
-and one-hop hypernym candidates; contextual grounding remains a separate signal.
+bands and evidence provenance. OEWN participant matching includes direct and up to three-hop hypernym
+candidates, with the shortest path retained as an explicit evidence depth;
+contextual grounding remains a separate signal.
  A family is selected only on
 seen-domain validation accuracy, after its unknown threshold is calibrated on
 the dedicated OOS validation split. Held-out-domain validation and test examples
@@ -183,3 +184,25 @@ Decimal numeric strings remain atomic during tokenization so token-alignment
 coverage is not lost solely because a decimal point was split. v7 argument F1
 continues to measure direct basic-UD arcs only; coordination-inherited semantic
 hypotheses are reported separately.
+
+
+
+### Role-aware contextual sense matching (report schema v8)
+
+Participant-role matching now follows at most three upward noun-hypernym edges.
+The shortest matched path is retained and emitted as a direct or generalized
+role feature, so an ancestor match cannot be mistaken for an exact lexical link.
+The bound limits semantic broadening and makes path depth inspectable.
+
+Context selection expands neighboring context only from monosemous WordNet
+concepts, adding their synonym and direct-hypernym vocabulary to gloss overlap.
+Polysemous neighbors are not expanded. A role relation may disambiguate a
+verb/participant sense pair when exactly one syntax-compatible pair is supported;
+this is reported separately from gloss-context grounding. Multiple supported
+pairs remain explicitly ambiguous.
+
+The v8 matching diagnostics expose role matches by hypernym depth, uniquely
+role-disambiguated arguments and unresolved competing matches. A nonzero role
+feature count is not itself an adoption result: the held-out benchmark and all
+predeclared false-acceptance, linguistic-quality and uplift gates remain
+authoritative.

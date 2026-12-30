@@ -737,7 +737,7 @@ def run(
         }
 
     return {
-        "schema": "WISE.UnfamiliarDomainLinguisticTransfer.v7",
+        "schema": "WISE.UnfamiliarDomainLinguisticTransfer.v8",
         "sources": {
             "clinc150": {
                 "commit": CLINC_COMMIT, "license": "CC BY 3.0",

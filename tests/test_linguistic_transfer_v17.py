@@ -447,3 +447,57 @@ def test_wordnet_role_index_reports_sense_and_synset_level_links():
     }
     assert "teach-synset" in index
     assert "agent" in index["teach-synset"]
+
+
+
+def test_role_matching_uses_three_hypernym_hops_and_disambiguates_a_verb_sense():
+    graph = WordNetLexicalGraph(
+        version="2026",
+        license="CC BY 4.0",
+        entries=[
+            LexicalEntry("repair-v", "repair", "v"),
+            LexicalEntry("mechanic-n", "mechanic", "n"),
+            LexicalEntry("technician-n", "technician", "n"),
+            LexicalEntry("worker-n", "worker", "n"),
+            LexicalEntry("person-n", "person", "n"),
+        ],
+        senses=[
+            LexicalSense("repair-fix", None, "repair-v", "repair", "v", "repair-fix-synset"),
+            LexicalSense("repair-reimburse", None, "repair-v", "repair", "v", "repair-reimburse-synset"),
+            LexicalSense("mechanic-sense", None, "mechanic-n", "mechanic", "n", "mechanic-synset"),
+            LexicalSense("technician-sense", None, "technician-n", "technician", "n", "technician-synset"),
+            LexicalSense("worker-sense", None, "worker-n", "worker", "n", "worker-synset"),
+            LexicalSense("person-sense", None, "person-n", "person", "n", "person-synset"),
+        ],
+        synsets=[
+            WordNetSynset("repair-fix-synset", "v", "i1", ("to mend equipment",), (), ("repair-v",)),
+            WordNetSynset("repair-reimburse-synset", "v", "i2", ("to repay money",), (), ("repair-v",)),
+            WordNetSynset("mechanic-synset", "n", "i3", ("a skilled machine worker",), (), ("mechanic-n",)),
+            WordNetSynset("technician-synset", "n", "i4", ("a skilled technical worker",), (), ("technician-n",)),
+            WordNetSynset("worker-synset", "n", "i5", ("a person who works",), (), ("worker-n",)),
+            WordNetSynset("person-synset", "n", "i6", ("a human being",), (), ("person-n",)),
+        ],
+        relations=[
+            WordNetRelation("mechanic-synset", "technician-synset", "hypernym", "synset", "synset"),
+            WordNetRelation("technician-synset", "worker-synset", "hypernym", "synset", "synset"),
+            WordNetRelation("worker-synset", "person-synset", "hypernym", "synset", "synset"),
+            # OEWN role relations can point from a noun sense to a verb sense.
+            WordNetRelation("person-sense", "repair-fix", "agent", "sense", "sense"),
+        ],
+    )
+    training = _training_sentences() + [
+        _sentence([
+            ("mechanics", "mechanic", "NOUN", "Number=Plur", 2, "nsubj"),
+            ("repair", "repair", "VERB", "VerbForm=Fin", 0, "root"),
+        ])
+    ]
+    analyzer = EnglishLinguisticTransfer(graph=graph).fit(training)
+    result = analyzer.analyze("Mechanics repair.")
+
+    assert "role_candidate_agent" in result.features
+    assert "role_hypernym_generalized_agent_3" in result.features
+    assert "role_relation_disambiguated_agent" in result.features
+    assert "reason_role_relation_disambiguated_agent_nsubj" in result.features
+    diagnostics = analyzer.summary()["semantic_role_matching_diagnostics"]
+    assert diagnostics["role_matches_depth_3"] >= 1
+    assert diagnostics["arguments_with_role_relation_disambiguation"] >= 1

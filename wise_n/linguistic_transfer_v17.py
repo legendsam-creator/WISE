@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 from hashlib import sha256
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from dataclasses import dataclass
 from math import log
 from typing import Iterable, Sequence
@@ -776,18 +776,35 @@ class EnglishLinguisticTransfer:
         return features
 
     def _participant_synset_lineage(self, synset_id: str) -> dict[str, int]:
-        """Return the direct noun synset and its one-hop hypernyms with depth."""
+        """Return a bounded noun-synset hypernym closure with shortest path depths."""
         cached = self._participant_lineage_cache.get(synset_id)
         if cached is not None:
             return cached
+
+        # Role links often name a broad participant class (for example, person),
+        # while a sentence uses a more specific noun (for example, mechanic).
+        # Follow only upward hypernym edges and retain the shortest path so
+        # generalization is measurable rather than silently treated as an exact link.
+        max_hops = 3
         lineage = {synset_id: 0}
+        queue = deque([(synset_id, 0)])
         if self.graph is not None:
-            for edge in self.graph.relations_for_synset(synset_id, "hypernym"):
-                if edge.target_id in self.graph.synsets:
-                    lineage.setdefault(edge.target_id, 1)
+            while queue:
+                current, depth = queue.popleft()
+                if depth >= max_hops:
+                    continue
+                for edge in self.graph.relations_for_synset(current, "hypernym"):
+                    target_id = edge.target_id
+                    if target_id not in self.graph.synsets or target_id in lineage:
+                        continue
+                    next_depth = depth + 1
+                    lineage[target_id] = next_depth
+                    queue.append((target_id, next_depth))
+
         if len(self._participant_lineage_cache) < 65536:
             self._participant_lineage_cache[synset_id] = lineage
         return lineage
+
 
     def _role_relation_index(self) -> dict[str, dict[str, frozenset[str]]]:
         """Index OEWN sense- and synset-level participant-role relations with diagnostics."""
@@ -903,6 +920,13 @@ class EnglishLinguisticTransfer:
     def _context_selected_synset(
         self, token: TransferToken, tokens: Sequence[TransferToken]
     ) -> str | None:
+        """Select a sense only when lexical context provides a strict distinction.
+
+        Context includes normalized surface/lemma forms and synonym or direct
+        hypernym vocabulary from monosemous neighboring terms. Polysemous context
+        words are not expanded, preventing unresolved senses from contaminating
+        another token's ranking.
+        """
         if self.graph is None:
             return None
         pos = _WORDNET_POS.get(token.upos)
@@ -915,10 +939,36 @@ class EnglishLinguisticTransfer:
         by_synset = {sense.synset_id: sense for sense in senses}
         if not by_synset:
             return None
-        context = {
-            item.lemma for item in tokens
-            if item.index != token.index and item.lemma not in _STOP
-        }
+
+        context: set[str] = set()
+        for item in tokens:
+            if item.index == token.index:
+                continue
+            for value in (item.lemma, item.surface):
+                normalized = normalize_lemma(value)
+                context.update(
+                    term for term in normalized.split()
+                    if term not in _STOP and len(term) > 1
+                )
+
+            other_pos = _WORDNET_POS.get(item.upos)
+            other_senses = (
+                self.graph.senses_for(item.lemma, other_pos)
+                if other_pos else ()
+            )
+            other_synsets = {sense.synset_id for sense in other_senses}
+            # Expand only a uniquely represented neighboring concept. This
+            # supplies synonym-level evidence without choosing among ambiguity.
+            if len(other_synsets) == 1:
+                only_sense = other_senses[0]
+                for synonym in self._synonyms(only_sense.sense_id):
+                    context.update(
+                        term for term in normalize_lemma(synonym).split()
+                        if term not in _STOP and len(term) > 1
+                    )
+                context.update(self._hypernym_members(only_sense.sense_id))
+
+        context.difference_update(normalize_lemma(token.lemma).split())
         ranked = sorted(
             (
                 (len(context & self._gloss_terms(synset_id)), synset_id)
@@ -932,15 +982,18 @@ class EnglishLinguisticTransfer:
             return ranked[0][1]
         return None
 
+
+
     def _argument_role_features(
         self,
         tokens: Sequence[TransferToken],
         arguments: Sequence[ArgumentHypothesis],
     ) -> set[str]:
-        """Emit relation-backed role candidates and count each matching stage."""
+        """Match syntax-compatible roles and expose sense/path ambiguity."""
         if self.graph is None or not arguments:
             self._role_match_counts["arguments_without_graph_or_arguments"] += len(arguments)
             return set()
+
         role_index = self._role_relation_index()
         features: set[str] = set()
         for argument in arguments:
@@ -956,27 +1009,6 @@ class EnglishLinguisticTransfer:
             if not verb_senses or not noun_senses:
                 continue
             self._role_match_counts["arguments_with_both_sense_types"] += 1
-
-            noun_candidates: dict[str, int] = {}
-            for noun_sense in noun_senses:
-                for synset_id, depth in self._participant_synset_lineage(
-                    noun_sense.synset_id
-                ).items():
-                    current_depth = noun_candidates.get(synset_id)
-                    if current_depth is None or depth < current_depth:
-                        noun_candidates[synset_id] = depth
-            self._role_match_counts["participant_candidate_synsets"] += len(noun_candidates)
-
-            selected_verb = self._context_selected_synset(verb, tokens)
-            selected_noun = self._context_selected_synset(participant, tokens)
-            if selected_verb is not None:
-                self._role_match_counts["context_selected_verb_sense"] += 1
-            if selected_noun is not None:
-                self._role_match_counts["context_selected_participant_sense"] += 1
-            selected_noun_lineage = (
-                self._participant_synset_lineage(selected_noun)
-                if selected_noun is not None else {}
-            )
 
             if argument.relation == "nsubj":
                 allowed_roles = {"agent", "patient"}
@@ -1001,38 +1033,123 @@ class EnglishLinguisticTransfer:
                 continue
             self._role_match_counts["arguments_with_syntax_compatible_role"] += 1
 
-            matched = False
-            for verb_sense in verb_senses:
-                candidate_roles = role_index.get(verb_sense.synset_id, {})
+            # Keep the participant's separate lexical senses while expanding
+            # each one through a bounded hypernym closure. This lets a specific
+            # participant match a role linked to a broader semantic class.
+            noun_lineages: dict[str, dict[str, int]] = {}
+            for noun_sense in noun_senses:
+                lineage = self._participant_synset_lineage(noun_sense.synset_id)
+                current = noun_lineages.setdefault(noun_sense.synset_id, {})
+                for synset_id, depth in lineage.items():
+                    previous = current.get(synset_id)
+                    if previous is None or depth < previous:
+                        current[synset_id] = depth
+            noun_candidates = {
+                synset_id: min(
+                    lineage[synset_id]
+                    for lineage in noun_lineages.values()
+                    if synset_id in lineage
+                )
+                for synset_id in {
+                    candidate
+                    for lineage in noun_lineages.values()
+                    for candidate in lineage
+                }
+            }
+            self._role_match_counts["participant_candidate_synsets"] += len(noun_candidates)
+
+            selected_verb = self._context_selected_synset(verb, tokens)
+            selected_noun = self._context_selected_synset(participant, tokens)
+            if selected_verb is not None:
+                self._role_match_counts["context_selected_verb_sense"] += 1
+            if selected_noun is not None:
+                self._role_match_counts["context_selected_participant_sense"] += 1
+            selected_noun_lineage = (
+                self._participant_synset_lineage(selected_noun)
+                if selected_noun is not None else {}
+            )
+
+            matches: list[tuple[str, str, str, int]] = []
+            unique_verb_synsets = {sense.synset_id for sense in verb_senses}
+            for verb_synset in sorted(unique_verb_synsets):
+                candidate_roles = role_index.get(verb_synset, {})
                 if candidate_roles:
                     self._role_match_counts["verb_senses_with_role_links"] += 1
                 for role in sorted(allowed_roles):
-                    linked = set(noun_candidates) & candidate_roles.get(role, frozenset())
+                    linked = candidate_roles.get(role, frozenset())
                     if not linked:
                         continue
-                    matched = True
-                    self._role_match_counts["role_synset_intersections"] += len(linked)
-                    best_depth = min(noun_candidates[synset_id] for synset_id in linked)
-                    features.add(f"role_candidate_{role}")
-                    features.add(f"role_pair_{role}_{verb.lemma}_{participant.lemma}")
+                    for noun_synset, lineage in noun_lineages.items():
+                        intersections = set(lineage) & linked
+                        if not intersections:
+                            continue
+                        best_depth = min(lineage[item] for item in intersections)
+                        matches.append((verb_synset, noun_synset, role, best_depth))
+                        self._role_match_counts["role_synset_intersections"] += len(intersections)
+                        self._role_match_counts[f"role_matches_depth_{best_depth}"] += 1
+
+            if not matches:
+                continue
+
+            for verb_synset, noun_synset, role, best_depth in matches:
+                features.add(f"role_candidate_{role}")
+                features.add(f"role_pair_{role}_{verb.lemma}_{participant.lemma}")
+                features.add(
+                    f"reason_role_{role}_{argument.relation}_{participant.upos.lower()}"
+                )
+                features.add(f"reason_role_predicate_{verb.lemma}_{role}")
+                features.add(f"reason_role_depth_{role}_{best_depth}")
+                if best_depth == 0:
+                    features.add(f"role_direct_{role}")
+                else:
+                    features.add(f"role_hypernym_generalized_{role}_{best_depth}")
+
+                selected_pair = (
+                    selected_verb == verb_synset
+                    and selected_noun is not None
+                    and selected_noun in noun_lineages.get(noun_synset, {})
+                    and bool(set(selected_noun_lineage) & role_index.get(
+                        verb_synset, {}
+                    ).get(role, frozenset()))
+                )
+                if selected_pair:
+                    self._role_match_counts["context_grounded_role_matches"] += 1
+                    features.add(f"role_context_grounded_{role}")
                     features.add(
-                        f"reason_role_{role}_{argument.relation}_{participant.upos.lower()}"
+                        f"reason_role_context_grounded_{role}_{argument.relation}"
                     )
-                    features.add(f"reason_role_predicate_{verb.lemma}_{role}")
-                    features.add(f"reason_role_depth_{role}_{best_depth}")
-                    if (
-                        selected_verb == verb_sense.synset_id
-                        and bool(set(selected_noun_lineage) & linked)
-                    ):
-                        self._role_match_counts["context_grounded_role_matches"] += 1
-                        features.add(f"role_context_grounded_{role}")
-                        features.add(
-                            f"reason_role_context_grounded_{role}_{argument.relation}"
-                        )
-            if matched:
-                self._role_match_counts["arguments_with_role_match"] += 1
+
+            # A role relation can resolve a polysemous verb/participant pair
+            # when it leaves exactly one compatible pair. Keep this distinct
+            # from gloss-context grounding so the evidence source is explicit.
+            matched_pairs = {(verb_synset, noun_synset) for verb_synset, noun_synset, _, _ in matches}
+            if len(matched_pairs) == 1:
+                only_pair = next(iter(matched_pairs))
+                matched_roles = {
+                    role for verb_synset, noun_synset, role, _ in matches
+                    if (verb_synset, noun_synset) == only_pair
+                }
+                if len(matched_roles) == 1:
+                    role = next(iter(matched_roles))
+                    self._role_match_counts["arguments_with_role_relation_disambiguation"] += 1
+                    features.add("role_relation_disambiguated")
+                    features.add(f"role_relation_disambiguated_{role}")
+                    features.add(
+                        f"reason_role_relation_disambiguated_{role}_{argument.relation}"
+                    )
+            elif not any(
+                selected_verb == verb_synset
+                and selected_noun is not None
+                and selected_noun in noun_lineages.get(noun_synset, {})
+                for verb_synset, noun_synset, _, _ in matches
+            ):
+                self._role_match_counts["arguments_with_ambiguous_role_matches"] += 1
+
+            self._role_match_counts["arguments_with_role_match"] += 1
+
         self._role_match_counts["role_features_emitted"] += len(features)
         return features
+
 
 
     def analyze(self, text: str) -> LinguisticTransferAnalysis:
@@ -1134,6 +1251,7 @@ class EnglishLinguisticTransfer:
                 "graph_available": self.graph is not None,
                 "index_built": False,
             },
+            "semantic_role_matching_policy": {"participant_hypernym_max_hops": 3, "role_context_expansion": "monosemous_neighbor_synonyms_and_hypernyms", "ambiguous_senses_preserved": True},
             "semantic_role_matching_diagnostics": dict(self._role_match_counts),
             "neural_parameters": 0,
             "full_dependency_parser": False,
