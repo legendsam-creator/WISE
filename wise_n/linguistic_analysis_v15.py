@@ -10,7 +10,7 @@ import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Sequence
+from typing import Any, Sequence
 
 from .contextual_grounding_v10 import ContextualLexicon, LexicalDecision
 from .lexical import GroundedToken, TOKEN_RE
@@ -584,17 +584,37 @@ class LinguisticLogicInterpreter:
         lexicon: ContextualLexicon,
         morphology: MorphemeRuleLearner,
         source: str = "linguistic_logic_interpreter_v15",
+        wordnet_graph: Any | None = None,
     ) -> None:
         from .logic_query_v14 import LogicQueryInterpreter
+        from .wordnet_semantics_v15 import WordNetSemanticBridge
 
         self.morphology = morphology
         self.adapter = MorphologyAwareLexicon(lexicon, morphology)
         self.analyzer = EnglishLinguisticAnalyzer(morphology, self.adapter)
         self.interpreter = LogicQueryInterpreter(self.adapter, source=source)
         self.source = source
+        self.wordnet_bridge = (
+            WordNetSemanticBridge(wordnet_graph) if wordnet_graph is not None else None
+        )
 
     def analyse(self, text: str) -> LinguisticAnalysis:
         return self.analyzer.analyze(text)
+
+    def wordnet_sense_candidates(
+        self,
+        surface: str,
+        context: str = "",
+        part_of_speech: str | None = None,
+    ):
+        """Return a ranked candidate list, never an unverified forced sense."""
+        if self.wordnet_bridge is None:
+            return None
+        prediction = self.morphology.predict(surface)
+        lemma = prediction.lemma if prediction is not None else surface
+        return self.wordnet_bridge.graph.rank_senses_by_context(
+            lemma, context, part_of_speech
+        )
 
     def interpret(self, text: str) -> SemanticFrame:
         analysis = self.analyse(text)
@@ -609,6 +629,14 @@ class LinguisticLogicInterpreter:
                     end=token.end,
                     confidence=token.confidence,
                     source="annotated_form_lemma_suffix_rule",
+                ))
+            if self.wordnet_bridge is not None:
+                lemma = token.lemma or token.normalized
+                extra.extend(self.wordnet_bridge.evidence_for_token(
+                    surface=token.surface,
+                    lemma=lemma,
+                    start=token.start,
+                    end=token.end,
                 ))
         return SemanticFrame(
             task=frame.task,

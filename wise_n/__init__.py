@@ -4,7 +4,7 @@ Importing the package or the v0.9 symbolic route does not load NumPy or the
 legacy numerical lexical grounder. The older learned path remains opt-in.
 """
 
-__all__ = ["TinyLexicalGrounder", "WISENCompositional", "SemanticFrame", "UnifiedWISE", "WorldTaskExecutor", "EndToEndWISE", "VerifiedMemory", "QueryPlanner", "LogicQueryAgent", "LogicQueryInterpreter", "LogicQueryPlanner", "ExampleConceptLearner", "ReasoningOperatorDiscovery"]
+__all__ = ["TinyLexicalGrounder", "WISENCompositional", "SemanticFrame", "UnifiedWISE", "WorldTaskExecutor", "EndToEndWISE", "VerifiedMemory", "QueryPlanner", "LogicQueryAgent", "LogicQueryInterpreter", "LogicQueryPlanner", "ExampleConceptLearner", "ReasoningOperatorDiscovery", "WordNetLexicalGraph", "WordNetSemanticBridge"]
 
 
 def __getattr__(name: str):
@@ -29,6 +29,9 @@ def __getattr__(name: str):
     if name in {"LogicQueryAgent", "LogicQueryInterpreter", "LogicQueryPlanner"}:
         from .logic_query_v14 import LogicQueryAgent, LogicQueryInterpreter, LogicQueryPlanner
         return {"LogicQueryAgent": LogicQueryAgent, "LogicQueryInterpreter": LogicQueryInterpreter, "LogicQueryPlanner": LogicQueryPlanner}[name]
+    if name in {"WordNetLexicalGraph", "WordNetSemanticBridge"}:
+        from .wordnet_semantics_v15 import WordNetLexicalGraph, WordNetSemanticBridge
+        return {"WordNetLexicalGraph": WordNetLexicalGraph, "WordNetSemanticBridge": WordNetSemanticBridge}[name]
     if name in {"ExampleConceptLearner", "ReasoningOperatorDiscovery"}:
         from .concept_operator_v14 import ExampleConceptLearner, ReasoningOperatorDiscovery
         return {"ExampleConceptLearner": ExampleConceptLearner, "ReasoningOperatorDiscovery": ReasoningOperatorDiscovery}[name]

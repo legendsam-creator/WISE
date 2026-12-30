@@ -85,3 +85,35 @@ jobs:
           path: results/wise_v15_linguistic_report.json
           if-no-files-found: error
           retention-days: 90
+
+  external-open-english-wordnet-2026-audit:
+    needs: regression
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PYTHONHASHSEED: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Download and verify the official Open English WordNet 2026 core release
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/wise-wordnet results
+          SOURCE="https://github.com/globalwordnet/english-wordnet/releases/download/2026-edition/english-wordnet-2026.xml.gz"
+          curl --fail --location --retry 3 --silent --show-error "$SOURCE" -o /tmp/wise-wordnet/english-wordnet-2026.xml.gz
+          echo "4be64823834af267cb311995bcd46fca7a64f1c7d5b5f21c3fd747f78b861c5c  /tmp/wise-wordnet/english-wordnet-2026.xml.gz" | sha256sum --check --strict
+      - name: Parse the real 2026 database and enforce release inventory and graph integrity
+        run: |
+          ulimit -v 2097152
+          python -m benchmarks.open_english_wordnet_v15 \
+            --input /tmp/wise-wordnet/english-wordnet-2026.xml.gz \
+            --output results/wise_v15_open_english_wordnet_2026.json
+      - name: Upload aggregate WordNet metrics only
+        uses: actions/upload-artifact@v4
+        with:
+          name: wise-v15-open-english-wordnet-2026-report
+          path: results/wise_v15_open_english_wordnet_2026.json
+          if-no-files-found: error
+          retention-days: 90

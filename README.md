@@ -281,6 +281,6 @@ See the [v1.4 design](docs/WISE-N-v1.4-generalisation.md) and [inspected results
 
 ## WISE-N v1.5 — linguistic structure and unfamiliar-domain transfer
 
-The v1.5 research branch adds morphology-aware lexical grounding, evidence-labelled lexical relations, and a grammar-construction inventory. Its external audit uses the word-visible English Web Treebank for suffixal morphology and the word-redacted English-ESL treebank for learner-grammar pattern coverage. These are distinct evaluations; neither is a full natural-language understanding benchmark.
+The v1.5 research branch adds morphology-aware lexical grounding, evidence-labelled lexical relations, a grammar-construction inventory, and a lexical-semantic bridge to the core Open English WordNet 2026 release. The external audits separately measure suffixal morphology, learner-grammar construction coverage, and real WordNet source fidelity/graph integrity. None is a full natural-language understanding benchmark.
 
-See [the v1.5 linguistic design and evaluation protocol](docs/WISE-N-v1.5-linguistic-analysis.md).
+The WordNet audit verifies the pinned 2026 XML asset by SHA-256 and does not commit the database. Sense ambiguity is preserved; gloss-overlap ranking is not treated as validated disambiguation. See [the v1.5 linguistic design and evaluation protocol](docs/WISE-N-v1.5-linguistic-analysis.md).

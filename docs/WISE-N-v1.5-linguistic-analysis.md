@@ -58,3 +58,20 @@ The report distinguishes morphology coverage, selective accuracy and exact accur
 - No GPU, TPU, pretrained model, embedding model or external LLM is required.
 
 The v1.5 release gate is the full test suite plus the two-source external audit. Review both metric groups and the uploaded Actions report before interpreting this as validated language generalisation.
+
+## Open English WordNet 2026 lexical-semantic layer
+
+v1.5 also integrates the **core Open English WordNet 2026** release through its WN-LMF 1.5 XML export.
+
+- Official release: https://github.com/globalwordnet/english-wordnet/releases/tag/2026-edition
+- Release commit: 31eff7383c1e4e23e795047ee6ffa5299cc21155
+- XML asset: https://github.com/globalwordnet/english-wordnet/releases/download/2026-edition/english-wordnet-2026.xml.gz
+- SHA-256: 4be64823834af267cb311995bcd46fca7a64f1c7d5b5f21c3fd747f78b861c5c
+- Published core inventory: 136,018 words, 107,535 synsets and 348,517 relations.
+- License and attribution: Open English WordNet is released under CC BY 4.0; the release incorporates Princeton WordNet 3.1 material, so its applicable original license terms must also be respected. Cite the Open English WordNet contributors and Princeton WordNet 3.1.
+
+The loader is standard-library-only and reads compressed XML incrementally. It retains lexical entries, multiword forms, pronunciation metadata, senses, synset definitions/examples and typed sense/synset relations. The graph preserves all senses of an ambiguous lemma. Gloss overlap can rank candidates, but its status explicitly says that it has not disambiguated the word. The 2026 exemplifies relation is represented as a sense-to-synset reference, matching the release format change.
+
+The real-data CI gate downloads the pinned release, verifies the official asset checksum, parses it under a 2 GiB virtual-memory cap, checks the release inventory and dangling references, and uploads aggregate counts plus a fixed vocabulary probe only. The lexical database itself is not committed or bundled.
+
+WordNet is a lexical resource, not a complete semantic ontology. It does not supply general historical etymology, prove domain-specific meanings, or replace contextual validation. A missing lemma remains missing; the system does not invent a sense from spelling similarity. The audit tests source fidelity and graph integrity, not end-to-end sentence understanding.
