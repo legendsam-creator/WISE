@@ -243,3 +243,21 @@ The v1.2 research branch introduces a common WISE.SemanticFrame.v1 envelope and 
 - Integration tests exercise varied human-written instructions through the shared interface.
 
 This is an initial integration milestone, not unrestricted natural-language understanding. The v1.1 MASSIVE benchmark remains a separate measured release gate. See docs/WISE-N-unified-architecture-v1.2.md and docs/WISE-N-research-roadmap.md for architecture, boundaries and subsequent research goals.
+
+
+---
+
+# WISE-N v1.3 — end-to-end bounded agent integration
+
+v1.3 connects contextual instruction interpretation, the versioned semantic frame, persistent verified memory, cost-ordered symbolic planning, read-only execution and an independent reference evaluator.
+
+The complete integration gate passed:
+- 102 repository tests under a 2 GiB per-process virtual-memory cap.
+- 400 held-out instructions across 20 parallel benchmark shards.
+- 397 distinct task compositions and zero complete-query training examples.
+- 100% exact semantic interpretation, 100% answer agreement with the independent evaluator, and 100% verified execution.
+- Maximum shard process RSS: 22.12 MiB; mean end-to-end latency: 3.27 ms.
+
+This is compositional generalisation within a fixed vocabulary, controlled grammar and synthetic relational World. It is not unrestricted language understanding, open-domain planning or frontier-level intelligence. A physical 2 GB device test and independent human-authored evaluations remain outstanding.
+
+See docs/WISE-N-v1.3-end-to-end.md and docs/WISE-N-v1.3-results.md.
