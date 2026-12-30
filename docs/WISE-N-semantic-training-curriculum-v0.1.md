@@ -31,27 +31,29 @@ a gloss overlap score is a gold contextual interpretation.
 The CurriculumSampler accepts only split=train items. Its deterministic greedy
 selection combines relative ranking ambiguity, disagreement between independent
 predictors, externally supplied error signals, evidence confidence and lexical
-novelty, objective balancing, underrepresented target labels/senses, and
-repeated-lemma penalties. Ranking ambiguity is
-a selection heuristic, not a calibrated probability of correctness.
+novelty, objective balancing, predicted-sense diversity, and repeated-lemma
+penalties. Predicted-sense diversity is derived from model hypotheses, never
+from gold target labels. Ranking ambiguity is a selection heuristic, not a
+calibrated probability of correctness.
 
-Prediction disagreement and ranking ambiguity are computed without reading the
-gold label. Stable example IDs provide deterministic tie-breaking. If the budget
-can cover all available objective types, the sampler guarantees objective
-coverage before allocating repeats. The budget can be varied to measure quality
-gained per labelled example rather than equating corpus passes with progress.
+For SemCor, example IDs are independent of gold synsets and query predictors
+receive copies whose gold-synset field is blank. The sampler never reads the
+target or annotation payload. Stable example IDs provide deterministic
+tie-breaking. If the budget can cover all available objective types, the
+sampler guarantees objective coverage before allocating repeats.
 
 ## Learner adapters
 
 fit_word_sense_disambiguator rechecks the document-hash split used by the v1.6
 SemCor experiment before fitting. evaluate_word_sense_model accepts only
-development or test items and never fits or calibrates. The sample-efficiency
-comparison fits fresh models from nested adaptive-curriculum subsets and
-matched-size deterministic random subsets across multiple seeds. It evaluates
-each on the same development split against MFS, gloss-overlap and contextual
-NB. Inputs remain in memory; it does not reparse SemCor or reload WordNet at
-every budget. This makes the training policy measurable rather than attributing
-any gain to an MFS comparison alone.
+development or test items and never fits or calibrates. The synthetic smoke comparison fits fresh models from deterministic nested
+subsets. The real SemCor experiment is iterative: each adaptive round fits on
+the already selected training labels, predicts over the remaining unlabelled
+training pool, then selects the next batch. The random arm shares the same
+seeded bootstrap and adds the same number of random examples. Both arms are
+evaluated against MFS, gloss-overlap and contextual NB on the same
+document-held-out development split. Test documents are evaluated only at the
+predeclared primary and full-data budgets.
 
 fit_morphology_learner sends selected UD form/lemma/feature tuples into the
 existing suffixal learner. fit_linguistic_transfer sends selected annotated UD
@@ -77,10 +79,10 @@ evidence rather than converting it into guessed parser output.
 Run python -m pytest -q and
 python -m benchmarks.semantic_training_v01 --output results/semantic_training_smoke.json.
 
-The smoke benchmark uses a tiny synthetic fixture. It tests wiring, split
-separation and sample-efficiency reporting; it is not a real-corpus performance
-claim. The full regression suite runs in the branch-specific GitHub Actions
-workflow. A later research gate must use the pinned OEWN 2026 and the existing
-document-separated SemCor protocol, compare adaptive selection against random subsets and MFS/gloss overlap/current
-WSD baselines, and report per-POS and per-lemma results on a frozen test split.
-No full-corpus SemCor rerun is performed by the v0.1 workflow.
+The smoke benchmark uses a tiny synthetic fixture and is only a wiring test.
+The real-corpus workflow is
+`.github/workflows/wise-n-semcor-adaptive-sampling-v01.yml`. It downloads the
+pinned SemCor and OEWN inputs once, parses the corpus once, and reuses the
+in-memory document splits and WordNet graph across every seed and budget. Only
+aggregate results are uploaded. This experiment tests sample efficiency for
+SemCor word-sense selection, not open-domain sentence comprehension.
