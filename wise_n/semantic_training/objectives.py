@@ -20,6 +20,7 @@ OBJECTIVE_KINDS = frozenset({
     "lexical_retrieval",
     "sense_discrimination",
     "morphological_analysis",
+    "linguistic_structure",
     "lexical_relation",
     "contextual_substitution",
     "semantic_scale_ordering",
@@ -327,5 +328,53 @@ def build_curated_semantic_examples(
             confidence=item.confidence,
             metadata=_metadata(reviewer=item.reviewer),
             payload=item,
+        ))
+    return tuple(built)
+
+
+
+def build_ud_linguistic_examples(
+    sentences: Sequence[ConlluSentence],
+    *,
+    source: str,
+    source_revision: str,
+    split: str = "train",
+    source_ref_prefix: str = "ud-en",
+) -> tuple[SemanticTrainingExample, ...]:
+    """Create sentence-level tasks for the v1.7 POS, syntax and argument learner.
+
+    The payload is the annotated CoNLL-U sentence, not a generated parse. The
+    v1.7 learner consumes its gold FORM/LEMMA/UPOS/HEAD/DEPREL evidence.
+    """
+    if not source.strip() or not source_revision.strip():
+        raise ValueError("source and source_revision are required for provenance")
+    if split not in _SPLITS:
+        raise ValueError("split must be train, dev, or test")
+    built: list[SemanticTrainingExample] = []
+    for sentence_index, sentence in enumerate(sentences):
+        if not sentence.tokens:
+            continue
+        source_ref = f"{source_ref_prefix}/{sentence_index}"
+        dependency_count = sum(token.head > 0 for token in sentence.tokens)
+        built.append(SemanticTrainingExample(
+            example_id=_stable_id(
+                "linguistic_structure", source, source_ref,
+                str(len(sentence.tokens)),
+            ),
+            objective="linguistic_structure",
+            input_text=(
+                f"annotated UD sentence; tokens={len(sentence.tokens)}; "
+                f"dependency_edges={dependency_count}"
+            ),
+            target="annotated_linguistic_structure",
+            candidates=(),
+            source=source,
+            source_ref=f"{source_revision}:{source_ref}",
+            split=split,
+            metadata=_metadata(
+                token_count=len(sentence.tokens),
+                dependency_edges=dependency_count,
+            ),
+            payload=sentence,
         ))
     return tuple(built)
