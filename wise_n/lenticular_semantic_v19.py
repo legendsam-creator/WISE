@@ -125,6 +125,11 @@ class LenticularCase:
         ids = tuple(item.participant_id for item in self.participants)
         if ids[0] == ids[1]:
             raise ValueError("case participants must be distinct")
+        predicate_ids = {view.predicate_id for view in self.views}
+        if len(predicate_ids) > 1:
+            raise ValueError(
+                "a case can contain competing views for only one predicate anchor"
+            )
         seen: set[str] = set()
         for view in self.views:
             if view.view_id in seen:
@@ -135,8 +140,8 @@ class LenticularCase:
             for atom in view.evidence:
                 if atom.document_id and atom.document_id != self.document_id:
                     raise ValueError("view evidence cannot come from another document")
-        # Deliberately do not deduplicate by predicate, roles, or signature:
-        # independently supported interpretations remain separately inspectable.
+        # Distinct views of one predicate remain separate. Different predicate
+        # anchors are separate cases because they may express coexisting facts.
 
 
 @dataclass(frozen=True)
@@ -465,7 +470,7 @@ def build_lenticular_cases(prepared_sentences: Sequence[object]) -> tuple[Lentic
             )
             args_by_head[argument.head_index][selected].append(argument)
 
-        views_by_pair: dict[tuple[int, int], list[InterpretationView]] = defaultdict(list)
+        views_by_frame: dict[tuple[int, int, str], list[InterpretationView]] = defaultdict(list)
         for head_index, by_participant in args_by_head.items():
             head_token = tokens.get(head_index)
             if head_token is None:
@@ -483,6 +488,9 @@ def build_lenticular_cases(prepared_sentences: Sequence[object]) -> tuple[Lentic
             predicate_lemma = _normal(predicate_token.lemma or predicate_token.surface)
             if not predicate_lemma:
                 continue
+            predicate_id = (
+                f"{record.document_id}:{record.sentence_id}:predicate:{head_index}"
+            )
 
             participant_indices = sorted(by_participant)
             for left_index in participant_indices:
@@ -560,13 +568,10 @@ def build_lenticular_cases(prepared_sentences: Sequence[object]) -> tuple[Lentic
                             view_id = hashlib.sha256(
                                 json.dumps(material, sort_keys=True).encode("utf-8")
                             ).hexdigest()[:20]
-                            views_by_pair[(left_index, right_index)].append(
+                            views_by_frame[(left_index, right_index, predicate_id)].append(
                                 InterpretationView(
                                     view_id=view_id,
-                                    predicate_id=(
-                                        f"{record.document_id}:{record.sentence_id}:"
-                                        f"predicate:{head_index}"
-                                    ),
+                                    predicate_id=predicate_id,
                                     predicate_lemma=predicate_lemma,
                                     participant_ids=(
                                         anchors[left_index].participant_id,
@@ -581,12 +586,29 @@ def build_lenticular_cases(prepared_sentences: Sequence[object]) -> tuple[Lentic
             for right_index, right in enumerate(anchors):
                 if left_index == right_index:
                     continue
-                views = tuple(views_by_pair.get((left_index, right_index), ()))
-                case_id = (
-                    f"{record.document_id}:{record.sentence_id}:"
-                    f"{left_index}>{right_index}"
+                frame_ids = sorted(
+                    predicate_id
+                    for source_index, target_index, predicate_id in views_by_frame
+                    if source_index == left_index and target_index == right_index
                 )
-                output.append(LenticularCase(
-                    case_id, record.document_id, (left, right), views
-                ))
+                if not frame_ids:
+                    case_id = (
+                        f"{record.document_id}:{record.sentence_id}:"
+                        f"{left_index}>{right_index}:no-frame"
+                    )
+                    output.append(LenticularCase(
+                        case_id, record.document_id, (left, right), ()
+                    ))
+                    continue
+                for predicate_id in frame_ids:
+                    views = tuple(
+                        views_by_frame[(left_index, right_index, predicate_id)]
+                    )
+                    case_id = (
+                        f"{record.document_id}:{record.sentence_id}:"
+                        f"{left_index}>{right_index}:{predicate_id}"
+                    )
+                    output.append(LenticularCase(
+                        case_id, record.document_id, (left, right), views
+                    ))
     return tuple(output)
