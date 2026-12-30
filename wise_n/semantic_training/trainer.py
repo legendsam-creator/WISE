@@ -197,16 +197,40 @@ def evaluate_word_sense_model(
         answered = 0
         correct = 0
         per_pos: dict[str, Counter[str]] = {}
+        per_pair: dict[str, Counter[str]] = {}
         for _, example in rows:
             prediction = model.predict(example, graph, method=method)
             bucket = per_pos.setdefault(example.part_of_speech, Counter())
+            pair_key = (normalize_lemma(example.lemma), example.part_of_speech)
+            pair_bucket = per_pair.setdefault(f"{pair_key[0]}/{pair_key[1]}", Counter())
             bucket["total"] += 1
+            pair_bucket["total"] += 1
             if prediction.top_synset_id is not None:
                 answered += 1
                 bucket["answered"] += 1
+                pair_bucket["answered"] += 1
                 if prediction.top_synset_id == example.gold_synset_id:
                     correct += 1
                     bucket["correct"] += 1
+                    pair_bucket["correct"] += 1
+        pair_reports = {}
+        support_buckets: dict[str, Counter[str]] = {}
+        for pair_name, counts in sorted(per_pair.items()):
+            lemma, pos = pair_name.rsplit("/", 1)
+            support = sum(model.sense_counts.get((lemma, pos), Counter()).values())
+            bucket_name = "unseen" if support == 0 else "1-2" if support <= 2 else "3-5" if support <= 5 else "6+"
+            grouped = support_buckets.setdefault(bucket_name, Counter())
+            grouped.update(counts)
+            pair_reports[pair_name] = {
+                "training_support": support,
+                "support_bucket": bucket_name,
+                "total": counts["total"],
+                "answered": counts["answered"],
+                "correct": counts["correct"],
+                "top1_accuracy": counts["correct"] / counts["total"],
+                "coverage": counts["answered"] / counts["total"],
+                "selective_accuracy": counts["correct"] / counts["answered"] if counts["answered"] else None,
+            }
         method_reports[method] = {
             "top1_accuracy": correct / total if total else 0.0,
             "coverage": answered / total if total else 0.0,
@@ -214,6 +238,17 @@ def evaluate_word_sense_model(
             "correct": correct,
             "answered": answered,
             "total": total,
+            "by_training_support": {
+                name: {
+                    "pairs": sum(1 for pair in pair_reports.values() if pair["support_bucket"] == name),
+                    "examples": counts["total"],
+                    "top1_accuracy": counts["correct"] / counts["total"] if counts["total"] else 0.0,
+                    "coverage": counts["answered"] / counts["total"] if counts["total"] else 0.0,
+                    "selective_accuracy": counts["correct"] / counts["answered"] if counts["answered"] else None,
+                }
+                for name, counts in sorted(support_buckets.items())
+            },
+            "by_lemma_pos": pair_reports,
             "by_pos": {
                 pos: {
                     "top1_accuracy": counts["correct"] / counts["total"],
