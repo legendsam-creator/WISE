@@ -4,7 +4,6 @@ on:
   push:
     branches:
       - research/v1.5-linguistic-generalisation
-      - development
   pull_request:
     branches:
       - research/v1.4-generalisation-and-logic

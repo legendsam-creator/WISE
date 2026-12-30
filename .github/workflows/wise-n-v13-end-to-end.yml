@@ -7,7 +7,6 @@ on:
   pull_request:
     branches:
       - research/v1.2-unified-semantic-architecture
-      - main
   workflow_dispatch:
 
 permissions:

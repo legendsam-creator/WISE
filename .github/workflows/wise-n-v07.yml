@@ -1,14 +1,6 @@
 name: WISE-N v0.7 structural primitive discovery
 
 on:
-  push:
-    branches:
-      - main
-      - master
-      - research/**
-      - '!research/v1.3-end-to-end-agent'
-      - '!research/v1.4-generalisation-and-logic'
-  pull_request:
   workflow_dispatch:
 
 permissions:
