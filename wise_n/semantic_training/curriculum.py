@@ -1,8 +1,13 @@
-"""Deterministic active curriculum selection for WISE semantic tasks."""
+"""Deterministic active curriculum selection for WISE semantic tasks.
+
+Gold labels must never influence query selection. Predicted sense identities are
+carried in TrainingSignal and may be used for predicted-class diversity; the
+example target and labelled payload are deliberately not read by the sampler.
+"""
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable, Iterable, Mapping
 
 from ..word_sense_v16 import SensePrediction, WordSenseExample
@@ -12,35 +17,36 @@ from .objectives import SemanticTrainingExample
 
 @dataclass(frozen=True)
 class TrainingSignal:
-    """Normalised heuristic signals used to prioritise a training example.
+    """Normalised heuristic signals used to prioritise an unlabelled query.
 
-    WSD uncertainty is a relative ranking-ambiguity heuristic, not a calibrated
-    probability of error. Correctness calibration remains a separate WSD stage.
+    WSD uncertainty is relative ranking ambiguity, not a calibrated probability
+    of error. predicted_sense is a model hypothesis, never a gold annotation.
     """
 
     uncertainty: float = 0.0
     disagreement: float = 0.0
     error: float = 0.0
     novelty: float = 0.0
+    predicted_sense: str | None = None
 
     def __post_init__(self) -> None:
         for name in ("uncertainty", "disagreement", "error", "novelty"):
             value = float(getattr(self, name))
             if not 0.0 <= value <= 1.0:
                 raise ValueError(f"{name} must be between 0 and 1")
+        if self.predicted_sense is not None and not self.predicted_sense.strip():
+            raise ValueError("predicted_sense must be a non-empty string or None")
 
 
 SensePredictor = Callable[[WordSenseExample, WordNetLexicalGraph], SensePrediction]
 
 
 def _ranking_ambiguity(prediction: SensePrediction, candidate_count: int) -> float:
-    """Estimate ambiguity from relative rank separation, never raw confidence."""
+    """Estimate ambiguity from relative top-two separation, not confidence fields."""
     ranked = prediction.ranked_synsets
     if not ranked:
         return 1.0 if candidate_count > 1 else 0.0
     if len(ranked) < 2:
-        # A single scored sense among several lexical candidates means incomplete
-        # model support, not certainty.
         return 1.0 if candidate_count > 1 else 0.0
     top_score = float(ranked[0][1])
     second_score = float(ranked[1][1])
@@ -54,7 +60,12 @@ def sense_model_signals(
     graph: WordNetLexicalGraph,
     predictors: Iterable[SensePredictor],
 ) -> dict[str, TrainingSignal]:
-    """Measure WSD ranking ambiguity and model disagreement without using labels."""
+    """Score queries using model predictions after removing gold labels.
+
+    Predictors receive a copied WordSenseExample whose gold_synset_id is an
+    empty string. This makes it impossible for a predictor using this contract
+    to inspect the target annotation accidentally.
+    """
     predictor_list = tuple(predictors)
     if not predictor_list:
         raise ValueError("at least one predictor is required")
@@ -63,16 +74,25 @@ def sense_model_signals(
         payload = item.payload
         if item.objective != "sense_discrimination" or not isinstance(payload, WordSenseExample):
             continue
-        predictions = [predictor(payload, graph) for predictor in predictor_list]
+        query = replace(payload, gold_synset_id="")
+        predictions = [predictor(query, graph) for predictor in predictor_list]
         top_labels = [
             prediction.top_synset_id
             for prediction in predictions
             if prediction.top_synset_id is not None
         ]
         disagreement = 0.0
-        if len(top_labels) > 1:
+        predicted_sense = None
+        if top_labels:
             counts = Counter(top_labels)
-            disagreement = 1.0 - max(counts.values()) / len(top_labels)
+            disagreement = (
+                1.0 - max(counts.values()) / len(top_labels)
+                if len(top_labels) > 1 else 0.0
+            )
+            predicted_sense = sorted(
+                label for label, count in counts.items()
+                if count == max(counts.values())
+            )[0]
         ambiguities = [
             _ranking_ambiguity(prediction, item.candidate_count)
             for prediction in predictions
@@ -81,18 +101,18 @@ def sense_model_signals(
         output[item.example_id] = TrainingSignal(
             uncertainty=uncertainty,
             disagreement=disagreement,
+            predicted_sense=predicted_sense,
         )
     return output
 
 
 class CurriculumSampler:
-    """Select difficult and underrepresented training examples deterministically.
+    """Select informative and underrepresented training queries without label use.
 
-    The sampler balances ambiguity, model disagreement, known errors, lexical
-    novelty, objective coverage and lemma diversity. It never selects dev/test
-    examples and does not randomise or duplicate examples. If the budget can
-    cover all remaining objectives, the sampler guarantees one selection from
-    each before allocating any repeat selections.
+    The sampler balances model uncertainty, predictor disagreement, externally
+    supplied pre-selection error indicators, lexical novelty, objective coverage,
+    lemma diversity and predicted-sense diversity. It never reads target labels
+    or payload annotations when scoring or breaking ties.
     """
 
     def __init__(
@@ -122,8 +142,6 @@ class CurriculumSampler:
     @staticmethod
     def _default_signal(item: SemanticTrainingExample) -> TrainingSignal:
         ambiguity = min(1.0, max(0, item.candidate_count - 1) / 4.0)
-        # Lower-confidence source evidence is useful to review, but never treated
-        # as a negative or silently upgraded to a gold label.
         novelty = 1.0 - item.confidence
         return TrainingSignal(uncertainty=ambiguity, novelty=novelty)
 
@@ -152,13 +170,25 @@ class CurriculumSampler:
         provided = signals or {}
         objective_totals = Counter(item.objective for item in pool)
         max_objective_size = max(objective_totals.values(), default=1)
+
+        # Diversity uses only predicted_sense supplied by a predictor. Never use
+        # item.target here: it is the gold annotation in this data model.
+        predicted_targets = {
+            item.example_id: provided.get(
+                item.example_id, self._default_signal(item)
+            ).predicted_sense
+            for item in pool
+        }
         target_totals = Counter(
-            (item.objective, item.lemma_key, item.target) for item in pool
+            (item.objective, item.lemma_key, predicted_targets[item.example_id])
+            for item in pool
+            if predicted_targets[item.example_id] is not None
         )
         target_group_max: dict[tuple[str, str], int] = {}
-        for (objective, lemma_key, _target), count in target_totals.items():
+        for (objective, lemma_key, _predicted), count in target_totals.items():
             group = (objective, lemma_key)
             target_group_max[group] = max(target_group_max.get(group, 0), count)
+
         selected_objectives: Counter[str] = Counter()
         selected_lemmas: Counter[str] = Counter()
         selected_targets: Counter[tuple[str, str, str]] = Counter()
@@ -173,8 +203,6 @@ class CurriculumSampler:
                 for item in remaining.values()
                 if selected_objectives[item.objective] == 0
             }
-            # Preserve objective coverage whenever there is enough budget to do
-            # so. When budget is smaller than category count, score all examples.
             if unseen_objectives and remaining_slots >= len(unseen_objectives):
                 eligible = {
                     example_id: item for example_id, item in remaining.items()
@@ -189,18 +217,23 @@ class CurriculumSampler:
                 objective_scarcity = 1.0 / (1.0 + selected_objectives[item.objective])
                 if max_objective_size > 1:
                     objective_scarcity *= (
-                        0.5 + 0.5 * (1.0 - objective_totals[item.objective] / max_objective_size)
+                        0.5 + 0.5 * (
+                            1.0 - objective_totals[item.objective] / max_objective_size
+                        )
                     )
                 lemma_key = item.lemma_key
                 lemma_diversity = (
                     1.0 / (1.0 + selected_lemmas[lemma_key])
                     if lemma_key != "/" else 1.0
                 )
-                target_key = (item.objective, lemma_key, item.target)
-                target_max = target_group_max[(item.objective, lemma_key)]
-                target_rarity = 1.0 - target_totals[target_key] / target_max
-                target_coverage = 1.0 / (1.0 + selected_targets[target_key])
-                target_diversity = 0.5 * target_rarity + 0.5 * target_coverage
+                predicted = predicted_targets[example_id]
+                target_diversity = 0.0
+                if predicted is not None:
+                    target_key = (item.objective, lemma_key, predicted)
+                    target_max = target_group_max.get((item.objective, lemma_key), 1)
+                    target_rarity = 1.0 - target_totals[target_key] / target_max
+                    target_coverage = 1.0 / (1.0 + selected_targets[target_key])
+                    target_diversity = 0.5 * target_rarity + 0.5 * target_coverage
                 score = (
                     uw * signal.uncertainty
                     + dw * signal.disagreement
@@ -211,13 +244,14 @@ class CurriculumSampler:
                     + tw * target_diversity
                 )
                 ranked.append((score, example_id, item))
-            # Stable identifier is the deterministic tie-break; no RNG state.
             ranked.sort(key=lambda row: (-row[0], row[1]))
             _, chosen_id, chosen = ranked[0]
             selected.append(chosen)
             del remaining[chosen_id]
             selected_objectives[chosen.objective] += 1
-            selected_targets[(chosen.objective, chosen.lemma_key, chosen.target)] += 1
+            predicted = predicted_targets[chosen_id]
+            if predicted is not None:
+                selected_targets[(chosen.objective, chosen.lemma_key, predicted)] += 1
             if chosen.lemma_key != "/":
                 selected_lemmas[chosen.lemma_key] += 1
         return tuple(selected)
