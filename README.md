@@ -334,7 +334,11 @@ budgets. It parses SemCor and WordNet once per CI run, ranks active batches in
 one pass, and caps the shared query pool at 4,000 stable-hash selected real
 training examples. Query predictions have gold labels removed and the complete
 held-out development/test splits remain intact; the frozen test split is used
-only at preregistered budgets.
+only at preregistered budgets. On the completed three-seed test, the current
+adaptive policy did not beat random for contextual-NB top-1 accuracy at the
+primary budget: 16.741% versus 16.876%. It increased prediction coverage but
+reduced selective accuracy. The result is documented as a negative finding,
+not as an adaptive-sampling improvement.
 
 See [the semantic-training design and evaluation contract](docs/WISE-N-semantic-training-curriculum-v0.1.md)
-and [the real SemCor adaptive-sampling protocol](docs/WISE-N-semcor-adaptive-sampling-v0.1.md).
+and [the real SemCor adaptive-sampling protocol and results](docs/WISE-N-semcor-adaptive-sampling-v0.1.md).
