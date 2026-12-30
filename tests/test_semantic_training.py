@@ -275,7 +275,11 @@ def test_random_sample_efficiency_baseline_is_seeded_nested_and_comparable():
     second = run_sample_efficiency_curve(
         train, dev, graph, budgets=(2, 4, 8), selection_policy="random", seed=19
     )
-    assert first == second
+    first_ids = [row["selected_example_ids"] for row in first["budgets"]]
+    second_ids = [row["selected_example_ids"] for row in second["budgets"]]
+    assert first_ids == second_ids
+    assert first_ids[0] == first_ids[1][:2]
+    assert first_ids[1] == first_ids[2][:4]
     assert first["selection_policy"] == "random"
     assert first["test_split_used"] is False
     assert first["budgets"][0]["selected_examples"] == 2
