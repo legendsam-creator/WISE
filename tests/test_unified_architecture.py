@@ -28,6 +28,7 @@ def contextual_rows():
         "type:tree": ["tree", "trees", "oak", "oaks", "cedar", "cedars"],
         "type:device": ["device", "devices", "machine"],
         "type:guardian": ["guardian", "guardians", "sentinel", "sentinels"],
+        "type:tower": ["tower", "towers", "spire", "spires"],
         "rel:connected_to": ["connected", "touching", "linked", "joined", "snarled"],
         "rel:protected_by": ["protected", "guarded", "shielding", "shielded", "defending"],
         "rel:adjacent_to": ["adjacent", "beside", "neighboring"],
