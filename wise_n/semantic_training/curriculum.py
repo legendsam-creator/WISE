@@ -104,6 +104,7 @@ class CurriculumSampler:
         novelty_weight: float = 0.10,
         objective_balance_weight: float = 0.06,
         lemma_diversity_weight: float = 0.10,
+        target_diversity_weight: float = 0.18,
     ) -> None:
         weights = (
             uncertainty_weight,
@@ -112,6 +113,7 @@ class CurriculumSampler:
             novelty_weight,
             objective_balance_weight,
             lemma_diversity_weight,
+            target_diversity_weight,
         )
         if any(value < 0.0 for value in weights) or sum(weights) <= 0.0:
             raise ValueError("curriculum weights must be non-negative and not all zero")
@@ -150,11 +152,19 @@ class CurriculumSampler:
         provided = signals or {}
         objective_totals = Counter(item.objective for item in pool)
         max_objective_size = max(objective_totals.values(), default=1)
+        target_totals = Counter(
+            (item.objective, item.lemma_key, item.target) for item in pool
+        )
+        target_group_max: dict[tuple[str, str], int] = {}
+        for (objective, lemma_key, _target), count in target_totals.items():
+            group = (objective, lemma_key)
+            target_group_max[group] = max(target_group_max.get(group, 0), count)
         selected_objectives: Counter[str] = Counter()
         selected_lemmas: Counter[str] = Counter()
+        selected_targets: Counter[tuple[str, str, str]] = Counter()
         remaining = {item.example_id: item for item in pool}
         selected: list[SemanticTrainingExample] = []
-        uw, dw, ew, nw, ow, lw = self.weights
+        uw, dw, ew, nw, ow, lw, tw = self.weights
 
         while remaining and len(selected) < limit:
             remaining_slots = limit - len(selected)
@@ -186,6 +196,11 @@ class CurriculumSampler:
                     1.0 / (1.0 + selected_lemmas[lemma_key])
                     if lemma_key != "/" else 1.0
                 )
+                target_key = (item.objective, lemma_key, item.target)
+                target_max = target_group_max[(item.objective, lemma_key)]
+                target_rarity = 1.0 - target_totals[target_key] / target_max
+                target_coverage = 1.0 / (1.0 + selected_targets[target_key])
+                target_diversity = 0.5 * target_rarity + 0.5 * target_coverage
                 score = (
                     uw * signal.uncertainty
                     + dw * signal.disagreement
@@ -193,6 +208,7 @@ class CurriculumSampler:
                     + nw * signal.novelty
                     + ow * objective_scarcity
                     + lw * lemma_diversity
+                    + tw * target_diversity
                 )
                 ranked.append((score, example_id, item))
             # Stable identifier is the deterministic tie-break; no RNG state.
@@ -201,6 +217,7 @@ class CurriculumSampler:
             selected.append(chosen)
             del remaining[chosen_id]
             selected_objectives[chosen.objective] += 1
+            selected_targets[(chosen.objective, chosen.lemma_key, chosen.target)] += 1
             if chosen.lemma_key != "/":
                 selected_lemmas[chosen.lemma_key] += 1
         return tuple(selected)
