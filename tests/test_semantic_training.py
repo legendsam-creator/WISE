@@ -26,7 +26,7 @@ from wise_n.semantic_training import (
     compare_sample_efficiency,
     sense_model_signals,
 )
-from wise_n.semantic_training.trainer import _select_active_batch
+from wise_n.semantic_training.trainer import _expected_information_gain, _select_active_batch
 from wise_n.word_sense_v16 import (
     SensePrediction,
     SparseSenseDisambiguator,
@@ -666,3 +666,23 @@ def test_greedy_batch_selection_diminishes_duplicate_pair_and_context_evidence()
     assert trace[1]["pair_support_before"] == 1
     assert trace[1]["context_feature_coverage"] > trace[0]["context_feature_coverage"]
     assert trace[1]["sense_evidence_deficit"] < trace[0]["sense_evidence_deficit"]
+
+
+def test_expected_information_gain_is_label_free_and_bounded():
+    graph = _graph()
+    training_rows = _semcor_items("train", 10)
+    items = build_word_sense_training_examples(training_rows, graph)
+    model = SparseSenseDisambiguator()
+    model.fit([item.payload for item in items[:8]], graph)
+    query = items[8]
+    signal = TrainingSignal(predicted_sense="finance")
+    value = _expected_information_gain(query, signal, model, graph)
+    relabelled = replace(
+        query,
+        target="river" if query.target == "finance" else "finance",
+    )
+    relabelled_value = _expected_information_gain(
+        relabelled, signal, model, graph
+    )
+    assert 0.0 <= value <= 1.0
+    assert relabelled_value == pytest.approx(value)
