@@ -314,9 +314,9 @@ A separate research branch adds evidence-backed training objectives and
 curriculum selection for existing WISE learners. It adapts SemCor word-sense
 annotations, OEWN 2026 lexical inventories and typed relations, and UD English
 morphology/linguistic-structure annotations. A deterministic curriculum sampler
-prioritises relative ranking ambiguity, model disagreement, errors, lexical
-novelty, objective coverage, target-sense diversity and lemma diversity. Its sample-efficiency evaluator
-compares adaptive selection with matched-size random subsets across fixed seeds.
+prioritises relative ranking ambiguity, model disagreement, lexical novelty,
+objective coverage, predicted-sense diversity and lemma diversity. The sampler
+does not inspect gold labels when selecting the next training examples.
 
 The trainer connects to the existing sparse WSD learner, suffixal morphology
 learner, and v1.7 linguistic-transfer learner. Development/test document
@@ -327,7 +327,12 @@ Contextual substitutions, graded semantic scales and compositional meaning
 require reviewed labels; they are not inferred from WordNet synonyms,
 hypernym-depth, or generated pseudo-gold labels. This branch does not add a
 game UI, pretrained language model, or external LLM. Its initial CI validates
-unit/regression behaviour and a synthetic smoke benchmark, not real-corpus
-performance.
+unit/regression behaviour and a synthetic smoke benchmark. A separate
+document-held-out SemCor workflow now compares iterative model-guided querying
+against random subsets with the same initial bootstrap and fixed training
+budgets. It parses SemCor and WordNet once per CI run; query predictions have
+gold labels removed and the frozen test split is used only at preregistered
+budgets.
 
-See [the semantic-training design and evaluation contract](docs/WISE-N-semantic-training-curriculum-v0.1.md).
+See [the semantic-training design and evaluation contract](docs/WISE-N-semantic-training-curriculum-v0.1.md)
+and [the real SemCor adaptive-sampling protocol](docs/WISE-N-semcor-adaptive-sampling-v0.1.md).
