@@ -501,8 +501,9 @@ def compare_adaptive_to_random_on_semcor(
 
     The train documents alone supply selectable labels. Development metrics are
     reported at every budget. The frozen test split is evaluated only at the
-    predeclared primary and full-data checkpoints; it is never used to select
-    examples, tune thresholds or choose the budget.
+    predeclared primary and full-query-pool checkpoints; the query pool may be
+    a deterministic cap of the complete SemCor training split. Test documents
+    are never used to select examples, tune thresholds or choose the budget.
     """
     all_train_rows = _sense_payloads(tuple(train_examples), required_split="train")
     dev_items = tuple(development_examples)
