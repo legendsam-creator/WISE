@@ -156,6 +156,8 @@ def test_two_step_composition_is_learned_validated_and_kept_as_hypothesis():
     assert proposal.patterns
     validation = learner.validate(proposal, composition_split("validation"))
     assert validation.accepted
+    assert proposal.to_dict()["training_metrics"]["accuracy"] == 1.0
+    assert validation.to_dict()["metrics"]["accuracy"] == 1.0
     promoted = learner.promote(proposal, validation)
     metrics = learner.evaluate_heldout(promoted, composition_split("heldout"))
     assert (metrics.accuracy, metrics.precision, metrics.recall) == (1.0, 1.0, 1.0)
@@ -208,6 +210,17 @@ def test_two_edge_paths_require_two_premise_evidence_references():
         RelationPath(
             "p", "s", "m", "t", "assigned_to", "located_at",
             source, middle, target, ("only-one",),
+        )
+
+
+def test_relation_path_profile_ids_must_match_path_endpoints():
+    source = profile("source", "employee", "person")
+    middle = profile("middle", "team", "team")
+    target = profile("target", "office", "facility")
+    with pytest.raises(ValueError, match="source profile ID"):
+        RelationPath(
+            "p", "wrong-source", "middle", "target", "assigned_to", "located_at",
+            source, middle, target, ("premise-a", "premise-b"),
         )
 
 

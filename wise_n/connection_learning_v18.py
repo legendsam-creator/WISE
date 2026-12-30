@@ -499,6 +499,12 @@ class RelationPath:
             self, "evidence_ids",
             tuple(_text(item, "path evidence ID") for item in self.evidence_ids),
         )
+        if self.source.concept_id != self.source_id:
+            raise ValueError("path source profile ID must match source_id")
+        if self.middle.concept_id != self.middle_id:
+            raise ValueError("path middle profile ID must match middle_id")
+        if self.target.concept_id != self.target_id:
+            raise ValueError("path target profile ID must match target_id")
 
 
 @dataclass(frozen=True)
@@ -558,6 +564,16 @@ class CompositionProposal:
     fingerprint: str
     training_document_ids: tuple[str, ...]
 
+    def to_dict(self) -> dict:
+        return {
+            "schema": CONNECTION_LEARNING_SCHEMA,
+            "output_relation": self.output_relation,
+            "patterns": [item.to_dict() for item in self.patterns],
+            "training_metrics": self.training_metrics.to_dict(),
+            "fingerprint": self.fingerprint,
+            "training_document_count": len(self.training_document_ids),
+        }
+
 
 @dataclass(frozen=True)
 class CompositionValidation:
@@ -566,6 +582,15 @@ class CompositionValidation:
     accepted: bool
     reason: str
     validation_document_ids: tuple[str, ...]
+
+    def to_dict(self) -> dict:
+        return {
+            "proposal_fingerprint": self.proposal_fingerprint,
+            "metrics": self.metrics.to_dict(),
+            "accepted": self.accepted,
+            "reason": self.reason,
+            "validation_document_count": len(self.validation_document_ids),
+        }
 
 
 @dataclass(frozen=True)
@@ -578,6 +603,18 @@ class DerivedConnection:
     rule_support_evidence_ids: tuple[str, ...]
     validation_precision: float
     rule_fingerprint: str
+
+    def to_dict(self) -> dict:
+        return {
+            "subject_id": self.subject_id,
+            "relation": self.relation,
+            "object_id": self.object_id,
+            "disposition": self.disposition,
+            "premise_evidence_ids": list(self.premise_evidence_ids),
+            "rule_support_evidence_ids": list(self.rule_support_evidence_ids),
+            "validation_precision": self.validation_precision,
+            "rule_fingerprint": self.rule_fingerprint,
+        }
 
 
 @dataclass(frozen=True)
