@@ -68,7 +68,7 @@ Provisional automatic-selection gate: at least 90% precision at 50% or greater c
 
 ### Implemented symbolic role evidence and SemanticFrame bridge
 
-The v1.6 WSD route now normalizes participant-role relations across both sense-level and synset-level WordNet edges, including inverse `involved_*` labels. A sentence participant is mapped to its available noun synset candidates rather than requiring the surface lemma to equal one lexical relation endpoint. This preserves ambiguity: a polysemous participant can support a role link, but its contribution is conservatively discounted.
+The v1.6 WSD route now normalizes participant-role relations across both sense-level and synset-level WordNet edges, including inverse `involved_*` labels. A sentence participant is mapped to its available noun synset candidates rather than requiring the surface lemma to equal one lexical relation endpoint. Participant observations that have no matching role edge for any candidate sense are excluded from score normalization, so missing lexical links do not dilute supported evidence. The benchmark also reports development-only coverage and candidate-score discrimination counts. This preserves ambiguity: a polysemous participant can support a role link, but its contribution is conservatively discounted.
 
 The verb-frame extractor remains a bounded Penn-POS sequence heuristic. It now skips nominal complements of prepositions when selecting a likely subject head, distinguishes active subjects, passive patients and passive `by` agents, and records bounded prepositional, aspect, modality, polarity and particle cues. These are evidence hypotheses, not dependency arcs or a complete parse.
 

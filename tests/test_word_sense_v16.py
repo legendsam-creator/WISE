@@ -746,6 +746,46 @@ def test_verb_role_index_keeps_sense_level_compatibility_and_source_direction():
     assert graph._wise_verb_role_relation_stats["by_level"] == {"sense": 1}
 
 
+def test_missing_wordnet_role_link_does_not_dilute_supported_participant():
+    graph = WordNetLexicalGraph(
+        version="2026", license="CC BY 4.0",
+        entries=[
+            LexicalEntry("cook-v", "cook", "v"),
+            LexicalEntry("chef-n", "chef", "n"),
+            LexicalEntry("meal-n", "meal", "n"),
+        ],
+        senses=[
+            LexicalSense("cook-prepare", None, "cook-v", "cook", "v", "cook-prepare"),
+            LexicalSense("cook-heat", None, "cook-v", "cook", "v", "cook-heat"),
+            LexicalSense("chef-agent", None, "chef-n", "chef", "n", "chef-person"),
+            LexicalSense("meal-object", None, "meal-n", "meal", "n", "meal-food"),
+        ],
+        synsets=[
+            WordNetSynset("cook-prepare", "v", "i1", ("prepare food",), (), ()),
+            WordNetSynset("cook-heat", "v", "i2", ("apply heat",), (), ()),
+            WordNetSynset("chef-person", "n", "i3", ("a professional cook",), (), ()),
+            WordNetSynset("meal-food", "n", "i4", ("food served at a meal",), (), ()),
+        ],
+        relations=[
+            WordNetRelation("cook-prepare", "chef-agent", "agent", "sense", "sense"),
+        ],
+    )
+    example = WordSenseExample(
+        document_id="role-neutrality", genre="learned", sentence_id="role-neutrality-s1",
+        token_index=1, lemma="cook", part_of_speech="v", gold_synset_id="cook-prepare",
+        context_terms=(),
+        context_features=(
+            "vrel:subj:chef",
+            "vrel:obj:meal",
+            "vrel:voice:active_or_unknown",
+        ),
+    )
+    scores = _verb_role_relation_scores(graph, example)
+    assert scores["cook-prepare"] == 1.0
+    assert scores["cook-heat"] == 0.0
+
+
+
 def test_word_sense_prediction_maps_to_non_executable_semantic_frame():
     prediction = SensePrediction(
         "contextual_log_odds", "run", "v", "run-manage",

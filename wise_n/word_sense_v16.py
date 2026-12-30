@@ -761,11 +761,17 @@ def _verb_role_relation_index(
     return index
 
 
+
 def _verb_role_relation_scores(
     graph: WordNetLexicalGraph,
     example: WordSenseExample,
 ) -> dict[str, float]:
-    """Score verb candidates using observed noun lemmas and indexed role links."""
+    """Score verb candidates using observed noun lemmas and indexed role links.
+
+    Participants with no role link to any candidate verb sense are omitted
+    from normalization. Missing WordNet edges are unknown, not negative
+    evidence, and therefore must not dilute a link that is actually present.
+    """
     if example.part_of_speech != "v":
         return {}
 
@@ -807,18 +813,50 @@ def _verb_role_relation_scores(
         return {}
 
     role_index = _verb_role_relation_index(graph)
+    verb_sense_cache = getattr(graph, "_wise_verb_role_candidate_cache", None)
+    if verb_sense_cache is None:
+        verb_sense_cache = {}
+        setattr(graph, "_wise_verb_role_candidate_cache", verb_sense_cache)
+    candidate_senses = verb_sense_cache.get(example.lemma)
+    if candidate_senses is None:
+        candidate_senses = tuple(graph.senses_for(example.lemma, "v"))
+        verb_sense_cache[example.lemma] = candidate_senses
+    candidate_roles_by_synset = {
+        sense.synset_id: role_index.get(sense.synset_id, {})
+        for sense in candidate_senses
+    }
+
+    noun_sense_cache = getattr(graph, "_wise_verb_role_noun_cache", None)
+    if noun_sense_cache is None:
+        noun_sense_cache = {}
+        setattr(graph, "_wise_verb_role_noun_cache", noun_sense_cache)
+
     observations: list[tuple[frozenset[str], tuple[tuple[str, float], ...], float]] = []
     possible_total = 0.0
     for participant_lemma, role_options in observed:
-        noun_synsets = frozenset(
-            sense.synset_id
-            for sense in graph.senses_for(participant_lemma, "n")
-            if sense.synset_id in graph.synsets
-        )
+        noun_synsets = noun_sense_cache.get(participant_lemma)
+        if noun_synsets is None:
+            noun_synsets = frozenset(
+                sense.synset_id
+                for sense in graph.senses_for(participant_lemma, "n")
+                if sense.synset_id in graph.synsets
+            )
+            noun_sense_cache[participant_lemma] = noun_synsets
         if not noun_synsets:
             continue
-        # A relation attached to one of several senses of a participant remains
-        # usable, but a highly polysemous noun receives a conservative discount.
+
+        # A role observation is informative only if at least one candidate
+        # verb sense has a recorded link to one of the participant's possible
+        # noun synsets. Otherwise the missing edge is neutral.
+        linked = any(
+            noun_synsets.intersection(candidate_roles.get(role, ()))
+            for candidate_roles in candidate_roles_by_synset.values()
+            for role, _ in role_options
+        )
+        if not linked:
+            continue
+
+        # Preserve ambiguity without turning all noun senses into equal votes.
         ambiguity_discount = max(0.35, 1.0 / (len(noun_synsets) ** 0.5))
         observations.append((noun_synsets, role_options, ambiguity_discount))
         possible_total += max(weight for _, weight in role_options)
@@ -827,8 +865,7 @@ def _verb_role_relation_scores(
         return {}
 
     scores: dict[str, float] = {}
-    for sense in graph.senses_for(example.lemma, "v"):
-        candidate_roles = role_index.get(sense.synset_id, {})
+    for synset_id, candidate_roles in candidate_roles_by_synset.items():
         matched = 0.0
         for participant_synsets, role_options, ambiguity_discount in observations:
             best_match = max(
@@ -841,8 +878,72 @@ def _verb_role_relation_scores(
             )
             matched += best_match
         score = matched / possible_total
-        scores[sense.synset_id] = max(scores.get(sense.synset_id, 0.0), score)
+        scores[synset_id] = max(scores.get(synset_id, 0.0), score)
     return scores
+
+
+def _verb_role_relation_diagnostics(
+    graph: WordNetLexicalGraph,
+    examples: list[WordSenseExample],
+    model: "SparseSenseDisambiguator",
+) -> dict[str, Any]:
+    """Aggregate role-evidence coverage/discrimination on development examples only."""
+    stats = {
+        "development_selection_only": True,
+        "verb_examples": 0,
+        "verb_examples_with_role_features": 0,
+        "examples_with_candidate_role_match": 0,
+        "examples_with_discriminative_candidate_scores": 0,
+        "candidate_sense_scores": 0,
+        "nonzero_candidate_sense_scores": 0,
+        "mean_max_candidate_role_score": 0.0,
+        "max_candidate_role_score": 0.0,
+        "observed_role_feature_types": Counter(),
+    }
+    max_score_total = 0.0
+    for example in examples:
+        if example.part_of_speech != "v":
+            continue
+        stats["verb_examples"] += 1
+        role_features = [
+            feature for feature in set(example.context_features)
+            if feature.startswith((
+                "vrel:subj:", "vrel:patient:", "vrel:obj:",
+                "vrel:agent:", "vrel:obl:",
+            ))
+        ]
+        if not role_features:
+            continue
+        stats["verb_examples_with_role_features"] += 1
+        for feature in role_features:
+            parts = feature.split(":")
+            if len(parts) > 1:
+                stats["observed_role_feature_types"][parts[1]] += 1
+
+        scores = _verb_role_relation_scores(graph, example)
+        known = sorted(model.sense_counts.get((example.lemma, "v"), {}).keys())
+        if not known:
+            continue
+        values = [scores.get(synset_id, 0.0) for synset_id in known]
+        stats["candidate_sense_scores"] += len(values)
+        stats["nonzero_candidate_sense_scores"] += sum(value > 1e-12 for value in values)
+        maximum = max(values, default=0.0)
+        minimum = min(values, default=0.0)
+        max_score_total += maximum
+        stats["max_candidate_role_score"] = max(
+            stats["max_candidate_role_score"], maximum
+        )
+        if maximum > 1e-12:
+            stats["examples_with_candidate_role_match"] += 1
+        if maximum - minimum > 1e-9:
+            stats["examples_with_discriminative_candidate_scores"] += 1
+
+    matched_examples = stats["examples_with_candidate_role_match"]
+    stats["mean_max_candidate_role_score"] = (
+        max_score_total / matched_examples if matched_examples else 0.0
+    )
+    stats["observed_role_feature_types"] = dict(stats["observed_role_feature_types"])
+    return stats
 
 
 class SparseSenseDisambiguator:
@@ -2352,6 +2453,9 @@ def evaluate_methods(
         graph, "_wise_verb_role_relation_index"
     ):
         delattr(graph, "_wise_verb_role_relation_index")
+    role_evidence_diagnostics = _verb_role_relation_diagnostics(
+        graph, selection_dev, model
+    )
     selected = {**selected, "role_relation_weight": selected_role_relation_weight}
     timings["role_relation_dev_ablation"] = perf_counter() - role_phase_started
     role_index_stats = getattr(graph, "_wise_verb_role_relation_stats", {})
@@ -2361,6 +2465,14 @@ def evaluate_methods(
         f"indexed={role_index_stats.get('indexed_edges', 0)} "
         f"by_level={role_index_stats.get('by_level', {})} "
         f"by_direction={role_index_stats.get('by_direction', {})}",
+        flush=True,
+    )
+    print(
+        "[semcor-wsd] role evidence: "
+        f"verb_examples={role_evidence_diagnostics['verb_examples']} "
+        f"with_features={role_evidence_diagnostics['verb_examples_with_role_features']} "
+        f"matched={role_evidence_diagnostics['examples_with_candidate_role_match']} "
+        f"discriminative={role_evidence_diagnostics['examples_with_discriminative_candidate_scores']}",
         flush=True,
     )
     print(
@@ -2700,6 +2812,7 @@ def evaluate_methods(
             "semantic_policy": "direct synset gloss plus discounted one/two-hop hypernym and instance-hypernym gloss/member terms",
             "role_relation_policy": "participant noun-sense candidates matched to sense- or synset-level OEWN role links in either orientation; positive evidence only; selected by development-only ablation",
             "role_relation_index": getattr(graph, "_wise_verb_role_relation_stats", {}),
+            "role_relation_diagnostics": role_evidence_diagnostics,
         },
         "development_top1_accuracy": selected_dev_accuracy,
         "mfs_development_top1_accuracy": mfs_dev_accuracy,
