@@ -17,7 +17,8 @@
 - Candidate generation from the current OEWN 2026 lexical graph. A gold label is eligible only when it is among the lemma/POS candidates; mismatches are reported as candidate-coverage failures.
 - A most-frequent-sense (MFS) baseline.
 - The existing WordNet gloss-overlap ranker, reported as a heuristic baseline rather than a probability.
-- A transparent sparse Naive Bayes context model over lemma/POS-local bag, position and POS features. It has no embedding, pretrained checkpoint or neural parameters.
+- A transparent sparse Naive Bayes/log-odds context model over local lexical, positional, POS and skip-bigram features. It has no embedding, pretrained checkpoint or neural parameters.
+- An experimental symbolic-context scorer with a separately weighted wider sentence window, shallow POS-derived subject/object/preposition/modifier hypotheses, and candidate-specific WordNet gloss plus discounted hypernym/instance-hypernym evidence. These syntactic templates are not a full dependency parse.
 - Separate train, development and test partitions assigned by stable SHA-256 hashes of source-document IDs. Sentences from one Brown document cannot leak between partitions.
 - Confidence threshold selection on the development split only. The frozen test split is never used to select the threshold.
 - Explicit abstention when there is no candidate or no learned evidence for the lemma/POS.
@@ -34,7 +35,7 @@ The proposed WSD release gate remains at least 90% precision at 50% coverage, me
 
 - SemCor is a finite Brown Corpus sample and is not representative of all English domains, dialects, conversational speech or modern technical text.
 - This stage predicts annotated content-word senses. It does not understand complete sentences or resolve discourse/coreference.
-- The model uses local lexical context and POS, not a full syntactic parser or discourse model.
+- The model's syntactic evidence is a set of conservative POS-derived relation hypotheses, not a full syntactic parser or discourse model.
 - WordNet candidate coverage is not guaranteed for every SemCor label. Missing target synsets are reported, not silently mapped.
 - Gloss overlap is not calibrated. Sparse Naive Bayes is a baseline, not a universal or human-level disambiguator.
 - No corpus sentence text or raw dataset file is committed or uploaded.

@@ -5,6 +5,7 @@ separate. It never turns a sense prediction into executable TaskIR.
 """
 from __future__ import annotations
 
+import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 from hashlib import sha256
@@ -39,6 +40,100 @@ def penn_to_wordnet_pos(tag: str) -> str | None:
     if not isinstance(tag, str) or not tag:
         return None
     return _PENN_POS.get(tag[0].upper())
+
+
+def _penn_class(tag: str) -> str:
+    """Coarsen Penn tags for transparent shallow syntactic-frame templates."""
+    if tag.startswith(("NN", "PRP", "WP")):
+        return "N"
+    if tag.startswith("VB"):
+        return "V"
+    if tag.startswith("JJ"):
+        return "ADJ"
+    if tag.startswith("RB"):
+        return "ADV"
+    if tag in {"IN", "TO"}:
+        return "PREP"
+    if tag.startswith("DT"):
+        return "DET"
+    if tag.startswith("MD"):
+        return "AUX"
+    if tag == "RP":
+        return "PART"
+    if tag == "CC":
+        return "CONJ"
+    if tag in {".", ",", ":", ";", "!", "?"}:
+        return "PUNCT"
+    return "OTHER"
+
+
+def _syntactic_frame_features(
+    lemmas: list[str],
+    pos_tags: list[str],
+    target_index: int,
+) -> tuple[str, ...]:
+    """Emit conservative POS-derived relation hypotheses, not parser output."""
+    target_pos = penn_to_wordnet_pos(pos_tags[target_index]) or "x"
+    previous = _penn_class(pos_tags[target_index - 1]) if target_index > 0 else "BOS"
+    following = (
+        _penn_class(pos_tags[target_index + 1])
+        if target_index + 1 < len(pos_tags) else "EOS"
+    )
+    features = [f"syn:frame:{target_pos}:{previous}:{following}"]
+
+    def nearest(direction: int, accepted: set[str], maximum: int = 3):
+        for distance in range(1, maximum + 1):
+            index = target_index + direction * distance
+            if index < 0 or index >= len(lemmas):
+                break
+            category = _penn_class(pos_tags[index])
+            if category == "PUNCT":
+                break
+            if category in accepted:
+                lemma = normalize_lemma(str(lemmas[index]))
+                if lemma and lemma not in _STOP:
+                    return lemma, category
+        return None
+
+    if target_pos == "n":
+        left_prep = nearest(-1, {"PREP"}, maximum=2)
+        if left_prep:
+            features.append(f"syn:prep_object:{left_prep[0]}")
+        right_verb = nearest(1, {"V"}, maximum=3)
+        if right_verb:
+            features.append(f"syn:subject_of_verb:{right_verb[0]}")
+        left_verb = nearest(-1, {"V"}, maximum=3)
+        if left_verb:
+            features.append(f"syn:object_of_verb:{left_verb[0]}")
+        right_noun = nearest(1, {"N"}, maximum=2)
+        if right_noun:
+            features.append(f"syn:noun_compound_modifier:{right_noun[0]}")
+    elif target_pos == "v":
+        left_subject = nearest(-1, {"N"}, maximum=4)
+        right_object = nearest(1, {"N"}, maximum=4)
+        if left_subject:
+            features.append(f"syn:verb_subject:{left_subject[0]}")
+        if right_object:
+            features.append(f"syn:verb_object:{right_object[0]}")
+        left_auxiliary = nearest(-1, {"AUX", "V"}, maximum=2)
+        if left_auxiliary:
+            features.append(f"syn:verb_auxiliary:{left_auxiliary[0]}")
+        right_particle = nearest(1, {"PART"}, maximum=1)
+        if right_particle:
+            features.append(f"syn:verb_particle:{right_particle[0]}")
+    elif target_pos == "a":
+        modified_noun = nearest(1, {"N"}, maximum=2) or nearest(-1, {"N"}, maximum=2)
+        if modified_noun:
+            features.append(f"syn:adjective_noun:{modified_noun[0]}")
+        left_copula = nearest(-1, {"V"}, maximum=2)
+        if left_copula and left_copula[0] in {"be", "become", "seem", "feel", "look"}:
+            features.append(f"syn:adjective_predicate:{left_copula[0]}")
+    elif target_pos == "r":
+        modified = nearest(1, {"V", "ADJ"}, maximum=2) or nearest(-1, {"V", "ADJ"}, maximum=2)
+        if modified:
+            features.append(f"syn:adverb_modifier:{modified[1]}:{modified[0]}")
+
+    return tuple(features)
 
 
 def _context_for_token(
@@ -87,6 +182,24 @@ def _context_for_token(
         features.append(f"XLR:{left_near[1]}|{right_near[1]}")
         if left_near[2] is not None and right_near[2] is not None:
             features.append(f"XPOS:{left_near[2]}|{right_near[2]}")
+
+    # Keep a separate, lower-priority context band outside the original local
+    # window. Baseline scoring ignores it unless development selects a weight.
+    for index in range(
+        max(0, target_index - max(window, 10)),
+        min(len(lemmas), target_index + max(window, 10) + 1),
+    ):
+        if index == target_index or abs(index - target_index) <= window:
+            continue
+        lemma = normalize_lemma(lemmas[index])
+        if not lemma or lemma in _STOP or not any(char.isalpha() for char in lemma):
+            continue
+        side = "L" if index < target_index else "R"
+        distance = abs(index - target_index)
+        features.append(f"wide:{side}{distance}:{lemma}")
+        features.append(f"wide:w:{lemma}")
+
+    features.extend(_syntactic_frame_features(lemmas, pos_tags, target_index))
     return tuple(terms), tuple(features)
 
 
@@ -235,6 +348,92 @@ class SensePrediction:
     status: str
 
 
+def _wordnet_synset_context_terms(
+    graph: WordNetLexicalGraph,
+    synset_id: str,
+) -> frozenset[str]:
+    """Return cached definition/example/member terms for one WordNet synset."""
+    cache = getattr(graph, "_wise_symbolic_synset_terms_cache", None)
+    if cache is None:
+        cache = {}
+        setattr(graph, "_wise_symbolic_synset_terms_cache", cache)
+    if synset_id in cache:
+        return cache[synset_id]
+
+    synset = graph.synsets.get(synset_id)
+    if synset is None:
+        return frozenset()
+    description = " ".join(synset.definitions + synset.examples).casefold()
+    terms = {
+        token for token in re.findall(r"[^\W_]+", description, flags=re.UNICODE)
+        if token not in _STOP
+    }
+    for entry_id in synset.member_entry_ids:
+        entry = graph.entries.get(entry_id)
+        if entry is not None:
+            terms.update(
+                token for token in normalize_lemma(entry.lemma).split()
+                if token not in _STOP
+            )
+    result = frozenset(terms)
+    if len(cache) < 32_768:
+        cache[synset_id] = result
+    return result
+
+
+def _symbolic_semantic_scores(
+    graph: WordNetLexicalGraph,
+    example: WordSenseExample,
+) -> dict[str, float]:
+    """Score candidates with direct gloss and discounted hypernym evidence."""
+    context_terms = set(example.context_terms)
+    context_terms.update(
+        feature[len("wide:w:"):]
+        for feature in example.context_features
+        if feature.startswith("wide:w:")
+    )
+    if not context_terms:
+        return {}
+
+    related_cache = getattr(graph, "_wise_symbolic_related_synsets_cache", None)
+    if related_cache is None:
+        related_cache = {}
+        setattr(graph, "_wise_symbolic_related_synsets_cache", related_cache)
+
+    scores: dict[str, float] = {}
+    denominator = max(1, len(context_terms))
+    for sense in graph.senses_for(example.lemma, example.part_of_speech):
+        direct_terms = _wordnet_synset_context_terms(graph, sense.synset_id)
+        direct_score = len(context_terms & direct_terms) / denominator
+
+        related = related_cache.get(sense.sense_id)
+        if related is None:
+            related_rows = []
+            for relation in ("hypernym", "instance_hypernym"):
+                related_rows.extend(
+                    (item.synset_id, depth)
+                    for item, depth in graph.related_synsets(
+                        sense.sense_id, relation=relation, max_hops=2
+                    )
+                )
+            related = tuple(sorted(set(related_rows)))
+            if len(related_cache) < 32_768:
+                related_cache[sense.sense_id] = related
+
+        nearest_hypernym = 0.0
+        nearest_second_hop = 0.0
+        for related_id, depth in related:
+            related_terms = _wordnet_synset_context_terms(graph, related_id)
+            overlap = len(context_terms & related_terms) / denominator
+            if depth == 1:
+                nearest_hypernym = max(nearest_hypernym, overlap)
+            elif depth == 2:
+                nearest_second_hop = max(nearest_second_hop, overlap)
+        semantic_score = direct_score + 0.35 * nearest_hypernym + 0.15 * nearest_second_hop
+        scores[sense.synset_id] = max(scores.get(sense.synset_id, 0.0), semantic_score)
+    return scores
+
+
 class SparseSenseDisambiguator:
     """Per-lemma sparse Naive Bayes with an explicit MFS baseline.
 
@@ -344,6 +543,9 @@ class SparseSenseDisambiguator:
         word_weight: float = 0.65,
         position_weight: float = 1.25,
         pos_weight: float = 0.75,
+        wide_context_weight: float = 0.0,
+        syntactic_weight: float = 0.0,
+        semantic_weight: float = 0.0,
     ) -> SensePrediction:
         candidates = candidate_synset_ids(graph, example.lemma, example.part_of_speech)
         if not candidates:
@@ -394,11 +596,18 @@ class SparseSenseDisambiguator:
             if (
                 prior_weight < 0.0
                 or context_scale < 0.0
-                or min(word_weight, position_weight, pos_weight) < 0.0
+                or min(
+                    word_weight, position_weight, pos_weight,
+                    wide_context_weight, syntactic_weight, semantic_weight,
+                ) < 0.0
             ):
                 raise ValueError("log-odds weights must be non-negative")
             global_counts = self.global_document_feature_counts.get(key, Counter())
             global_total = self.global_document_totals.get(key, total_senses)
+            semantic_scores = (
+                _symbolic_semantic_scores(graph, example)
+                if semantic_weight > 0.0 else {}
+            )
             scored: list[tuple[str, float]] = []
             for synset_id in known:
                 feature_key = (example.lemma, example.part_of_speech, synset_id)
@@ -414,7 +623,11 @@ class SparseSenseDisambiguator:
                 context_score = 0.0
                 context_weight_total = 0.0
                 for feature in set(example.context_features):
-                    if feature.startswith("w:"):
+                    if feature.startswith("syn:"):
+                        weight = syntactic_weight
+                    elif feature.startswith("wide:"):
+                        weight = wide_context_weight
+                    elif feature.startswith("w:"):
                         weight = word_weight
                     elif feature.startswith(("p:", "LPOSPAIR:", "RPOSPAIR:", "XPOS:")):
                         weight = pos_weight
@@ -451,7 +664,9 @@ class SparseSenseDisambiguator:
                 )
                 scored.append((
                     synset_id,
-                    prior_weight * prior + context_scale * normalized_context,
+                    prior_weight * prior
+                    + context_scale * normalized_context
+                    + semantic_weight * semantic_scores.get(synset_id, 0.0),
                 ))
             ranked = self._softmax(scored)
             if not ranked:
@@ -1503,17 +1718,23 @@ def evaluate_methods(
             "word_weight": 0.65,
             "position_weight": 1.25,
             "pos_weight": 0.75,
+            "wide_context_weight": wide_context_weight,
+            "syntactic_weight": syntactic_weight,
+            "semantic_weight": semantic_weight,
         }
         for feature_alpha in (0.25, 1.0)
         for prior_weight in (0.75, 1.25)
-        for context_scale in (0.01, 0.03, 0.1, 0.3, 1.0)
+        for context_scale in (0.03, 0.3)
+        for wide_context_weight in (0.0, 0.5)
+        for syntactic_weight in (0.0, 0.75)
+        for semantic_weight in (0.0, 0.75, 1.5)
     ]
     selection_trials: list[dict[str, Any]] = []
     selected: dict[str, Any] | None = None
     selected_rank: tuple[float, float] | None = None
     phase_started = perf_counter()
     print(
-        f"[semcor-wsd] tuning {len(configurations)} log-odds configurations "
+        f"[semcor-wsd] tuning {len(configurations)} symbolic-context scoring configurations "
         f"on {len(selection_dev)} selection-partition examples",
         flush=True,
     )
@@ -1860,8 +2081,15 @@ def evaluate_methods(
     timings["full_development_diagnostics"] = perf_counter() - phase_started
 
     selection_summary = {
-        "method": "contextual_log_odds",
+        "method": "contextual_log_odds_with_symbolic_context",
         "parameters": selected,
+        "prediction_evidence": {
+            "wide_context": selected["wide_context_weight"],
+            "shallow_syntactic_templates": selected["syntactic_weight"],
+            "wordnet_gloss_and_hypernym_context": selected["semantic_weight"],
+            "syntax_policy": "POS-derived relation hypotheses; not full dependency parses",
+            "semantic_policy": "direct synset gloss plus discounted one/two-hop hypernym and instance-hypernym gloss/member terms",
+        },
         "development_top1_accuracy": selected_dev_accuracy,
         "mfs_development_top1_accuracy": mfs_dev_accuracy,
         "beats_mfs_on_development": selected_dev_accuracy > mfs_dev_accuracy + 1e-12,

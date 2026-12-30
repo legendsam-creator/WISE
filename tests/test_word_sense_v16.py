@@ -411,3 +411,79 @@ def test_dev_threshold_uses_only_validation_predictions_and_enforces_minimum_sup
     assert calibration["target_met"]
     assert calibration["threshold"] == 0.95
     assert calibration["precision"] == (140 / 150)
+
+def test_wsd_context_extractor_adds_wider_context_and_shallow_syntax_features():
+    lemmas = ["cash", "the", "bank", "approved", "loan", "after", "the", "meeting", "with", "the", "reserve"]
+    tags = ["NN", "DT", "NN", "VBD", "NN", "IN", "DT", "NN", "IN", "DT", "NN"]
+    terms, features = _context_for_token(lemmas, tags, target_index=2, window=2)
+
+    assert "syn:subject_of_verb:approved" in features
+    assert "wide:w:meeting" in features
+    assert any(feature.startswith("wide:R") for feature in features)
+    assert "meeting" not in terms
+
+
+def test_wordnet_gloss_and_hypernym_context_can_change_candidate_prediction():
+    graph = _graph()
+    train = [
+        _example(f"finance-{index}", "press_reportage", "finance", [], [])
+        for index in range(6)
+    ] + [
+        _example(f"river-{index}", "fiction_general", "river", [], [])
+        for index in range(2)
+    ]
+    model = SparseSenseDisambiguator()
+    model.fit(train, graph)
+    sample = _example("heldout-river", "learned", "river", [], ["land", "river"])
+
+    mfs = model.predict(sample, graph, method="mfs")
+    symbolic = model.predict(
+        sample,
+        graph,
+        method="contextual_log_odds",
+        feature_alpha=0.25,
+        prior_weight=0.2,
+        context_scale=0.0,
+        semantic_weight=3.0,
+    )
+
+    assert mfs.top_synset_id == "finance"
+    assert symbolic.top_synset_id == "river"
+
+
+def test_learned_shallow_syntactic_evidence_can_override_mfs():
+    graph = _graph()
+    train = [
+        _example(
+            f"finance-{index}", "press_reportage", "finance",
+            ["syn:subject_of_verb:approve"], [],
+        )
+        for index in range(3)
+    ] + [
+        _example(
+            f"river-{index}", "fiction_general", "river",
+            ["syn:subject_of_verb:flow"], [],
+        )
+        for index in range(7)
+    ]
+    model = SparseSenseDisambiguator()
+    model.fit(train, graph)
+    sample = _example(
+        "heldout-finance", "learned", "finance",
+        ["syn:subject_of_verb:approve"], [],
+    )
+
+    mfs = model.predict(sample, graph, method="mfs")
+    syntax = model.predict(
+        sample,
+        graph,
+        method="contextual_log_odds",
+        feature_alpha=0.25,
+        prior_weight=0.05,
+        context_scale=1.0,
+        syntactic_weight=2.0,
+    )
+
+    assert mfs.top_synset_id == "river"
+    assert syntax.top_synset_id == "finance"
+
