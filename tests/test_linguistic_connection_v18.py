@@ -366,3 +366,27 @@ def test_multiword_mention_uses_nominal_head_for_predicate_role_grounding():
     assert prepared.mentions[1].aligned.head_index == 5
     assert "argument_role:nsubj" in prepared.mentions[0].profile.categories
     assert "argument_role:obj" in prepared.mentions[1].profile.categories
+
+
+def test_bounded_role_contexts_keep_predicate_and_cue_evidence_with_argument_pairs():
+    from wise_n.linguistic_connection_v18 import _bounded_role_contexts
+
+    contexts = _bounded_role_contexts((
+        "argpair:nsubj_obj",
+        "argpair:nsubj_obl",
+        "syntax:svo",
+        "marker:with",
+        "predicate:evaluate",
+        "cue:called",
+        "cue:for",
+        "distance:near",
+    ))
+
+    assert "argpair:nsubj_obj" in contexts
+    assert "syntax:svo" in contexts
+    assert "marker:with" in contexts
+    assert "predicate:evaluate" in contexts
+    assert "cue:called" in contexts
+    assert "cue:for" in contexts
+    assert "distance:near" not in contexts
+    assert len(contexts) <= 7
