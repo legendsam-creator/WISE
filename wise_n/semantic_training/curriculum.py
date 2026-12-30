@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass
-from math import log
 from typing import Callable, Iterable, Mapping
 
 from ..word_sense_v16 import SensePrediction, WordSenseExample
@@ -13,7 +12,11 @@ from .objectives import SemanticTrainingExample
 
 @dataclass(frozen=True)
 class TrainingSignal:
-    """Normalised, model-derived signals used to prioritise an example."""
+    """Normalised heuristic signals used to prioritise a training example.
+
+    WSD uncertainty is a relative ranking-ambiguity heuristic, not a calibrated
+    probability of error. Correctness calibration remains a separate WSD stage.
+    """
 
     uncertainty: float = 0.0
     disagreement: float = 0.0
@@ -30,12 +33,28 @@ class TrainingSignal:
 SensePredictor = Callable[[WordSenseExample, WordNetLexicalGraph], SensePrediction]
 
 
+def _ranking_ambiguity(prediction: SensePrediction, candidate_count: int) -> float:
+    """Estimate ambiguity from relative rank separation, never raw confidence."""
+    ranked = prediction.ranked_synsets
+    if not ranked:
+        return 1.0 if candidate_count > 1 else 0.0
+    if len(ranked) < 2:
+        # A single scored sense among several lexical candidates means incomplete
+        # model support, not certainty.
+        return 1.0 if candidate_count > 1 else 0.0
+    top_score = float(ranked[0][1])
+    second_score = float(ranked[1][1])
+    separation = max(0.0, top_score - second_score)
+    relative_separation = separation / max(1.0, abs(top_score))
+    return max(0.0, min(1.0, 1.0 - relative_separation))
+
+
 def sense_model_signals(
     examples: Iterable[SemanticTrainingExample],
     graph: WordNetLexicalGraph,
     predictors: Iterable[SensePredictor],
 ) -> dict[str, TrainingSignal]:
-    """Measure WSD-model uncertainty and disagreement without consulting gold labels."""
+    """Measure WSD ranking ambiguity and model disagreement without using labels."""
     predictor_list = tuple(predictors)
     if not predictor_list:
         raise ValueError("at least one predictor is required")
@@ -54,20 +73,14 @@ def sense_model_signals(
         if len(top_labels) > 1:
             counts = Counter(top_labels)
             disagreement = 1.0 - max(counts.values()) / len(top_labels)
-
-        confidences = [
-            prediction.confidence
+        ambiguities = [
+            _ranking_ambiguity(prediction, item.candidate_count)
             for prediction in predictions
-            if prediction.confidence is not None
         ]
-        if confidences:
-            uncertainty = sum(1.0 - float(value) for value in confidences) / len(confidences)
-        else:
-            uncertainty = min(1.0, max(0, item.candidate_count - 1) / 4.0)
+        uncertainty = sum(ambiguities) / len(ambiguities)
         output[item.example_id] = TrainingSignal(
-            uncertainty=max(0.0, min(1.0, uncertainty)),
+            uncertainty=uncertainty,
             disagreement=disagreement,
-            novelty=0.0,
         )
     return output
 
@@ -75,9 +88,11 @@ def sense_model_signals(
 class CurriculumSampler:
     """Select difficult and underrepresented training examples deterministically.
 
-    The sampler balances uncertainty, model disagreement, known errors, lexical
+    The sampler balances ambiguity, model disagreement, known errors, lexical
     novelty, objective coverage and lemma diversity. It never selects dev/test
-    examples and does not randomise or duplicate examples.
+    examples and does not randomise or duplicate examples. If the budget can
+    cover all remaining objectives, the sampler guarantees one selection from
+    each before allocating any repeat selections.
     """
 
     def __init__(
@@ -104,11 +119,11 @@ class CurriculumSampler:
 
     @staticmethod
     def _default_signal(item: SemanticTrainingExample) -> TrainingSignal:
-        uncertainty = min(1.0, max(0, item.candidate_count - 1) / 4.0)
+        ambiguity = min(1.0, max(0, item.candidate_count - 1) / 4.0)
         # Lower-confidence source evidence is useful to review, but never treated
         # as a negative or silently upgraded to a gold label.
         novelty = 1.0 - item.confidence
-        return TrainingSignal(uncertainty=uncertainty, novelty=novelty)
+        return TrainingSignal(uncertainty=ambiguity, novelty=novelty)
 
     def select(
         self,
@@ -134,7 +149,6 @@ class CurriculumSampler:
 
         provided = signals or {}
         objective_totals = Counter(item.objective for item in pool)
-        lemma_totals = Counter(item.lemma_key for item in pool if item.lemma_key != "/")
         max_objective_size = max(objective_totals.values(), default=1)
         selected_objectives: Counter[str] = Counter()
         selected_lemmas: Counter[str] = Counter()
@@ -143,8 +157,24 @@ class CurriculumSampler:
         uw, dw, ew, nw, ow, lw = self.weights
 
         while remaining and len(selected) < limit:
+            remaining_slots = limit - len(selected)
+            unseen_objectives = {
+                item.objective
+                for item in remaining.values()
+                if selected_objectives[item.objective] == 0
+            }
+            # Preserve objective coverage whenever there is enough budget to do
+            # so. When budget is smaller than category count, score all examples.
+            if unseen_objectives and remaining_slots >= len(unseen_objectives):
+                eligible = {
+                    example_id: item for example_id, item in remaining.items()
+                    if item.objective in unseen_objectives
+                }
+            else:
+                eligible = remaining
+
             ranked: list[tuple[float, str, SemanticTrainingExample]] = []
-            for example_id, item in remaining.items():
+            for example_id, item in eligible.items():
                 signal = provided.get(example_id, self._default_signal(item))
                 objective_scarcity = 1.0 / (1.0 + selected_objectives[item.objective])
                 if max_objective_size > 1:
