@@ -481,6 +481,7 @@ def choose_precision_threshold(
     # Sweep confidence groups from highest to lowest once. A threshold accepts
     # the complete group at that score, so tied scores are never split.
     best: dict[str, Any] | None = None
+    best_effort: dict[str, Any] | None = None
     accepted = 0
     correct = 0
     index = 0
@@ -493,15 +494,25 @@ def choose_precision_threshold(
         if accepted < required_predictions:
             continue
         precision = correct / accepted
+        candidate = {
+            "threshold": threshold,
+            "accepted": accepted,
+            "precision": precision,
+            "coverage": accepted / len(examples) if examples else 0.0,
+        }
+        if (
+            best_effort is None
+            or precision > best_effort["precision"] + 1e-12
+            or (
+                abs(precision - best_effort["precision"]) <= 1e-12
+                and accepted > best_effort["accepted"]
+            )
+        ):
+            best_effort = candidate
         if precision + 1e-12 < target_precision:
             continue
         if best is None or accepted > best["accepted"]:
-            best = {
-                "threshold": threshold,
-                "accepted": accepted,
-                "precision": precision,
-                "coverage": accepted / len(examples) if examples else 0.0,
-            }
+            best = candidate
     if best is None:
         return {
             "target_precision": target_precision,
@@ -512,6 +523,10 @@ def choose_precision_threshold(
             "accepted": 0,
             "precision": None,
             "coverage": 0.0,
+            "best_precision_at_required_coverage": (
+                best_effort["precision"] if best_effort is not None else None
+            ),
+            "best_effort": best_effort,
             "target_met": False,
         }
     return {
@@ -520,6 +535,10 @@ def choose_precision_threshold(
         "minimum_coverage": minimum_coverage,
         "required_predictions": required_predictions,
         **best,
+        "best_precision_at_required_coverage": (
+            best_effort["precision"] if best_effort is not None else None
+        ),
+        "best_effort": best_effort,
         "target_met": True,
     }
 
@@ -655,11 +674,25 @@ def _top_level_metrics(
     }
 
 
-def _development_calibration_partition(example: WordSenseExample) -> int:
-    """Stable document-level fold: 60% selection, 20% calibrator fit, 20% threshold."""
-    key = f"{example.genre}/{example.document_id}"
-    digest = sha256(("WISE-SemCor-Cal-v1:" + key).encode("utf-8")).digest()
-    return int.from_bytes(digest[:4], "big") % 5
+def _development_calibration_folds(
+    examples: list[WordSenseExample],
+) -> dict[tuple[str, str], int]:
+    """Assign stable, genre-stratified source-document folds."""
+    documents_by_genre: dict[str, set[str]] = defaultdict(set)
+    for example in examples:
+        documents_by_genre[example.genre].add(example.document_id)
+
+    assignments: dict[tuple[str, str], int] = {}
+    for genre, documents in documents_by_genre.items():
+        ordered = sorted(
+            documents,
+            key=lambda document_id: sha256(
+                ("WISE-SemCor-Cal-v2:" + genre + "/" + document_id).encode("utf-8")
+            ).digest(),
+        )
+        for index, document_id in enumerate(ordered):
+            assignments[(genre, document_id)] = index % 4
+    return assignments
 
 
 _QUALITY_FEATURE_NAMES = (
@@ -677,6 +710,15 @@ _QUALITY_FEATURE_NAMES = (
     "context_seen_in_training_fraction",
     "context_seen_for_predicted_sense_fraction",
     "log_candidate_sense_count",
+    "mfs_agrees_with_nb",
+    "all_three_models_agree",
+    "context_agrees_with_mfs_only",
+    "context_agrees_with_nb_only",
+    "context_probability_when_all_agree",
+    "mfs_probability_when_context_agrees",
+    "nb_probability_when_context_agrees",
+    "predicted_sense_share_when_all_agree",
+    "context_margin_when_all_agree",
 )
 
 
@@ -706,6 +748,13 @@ def _prediction_quality_features(
     nb_agreement = float(
         top_id is not None and top_id == nb_prediction.top_synset_id
     )
+    mfs_nb_agreement = float(
+        mfs_prediction.top_synset_id is not None
+        and mfs_prediction.top_synset_id == nb_prediction.top_synset_id
+    )
+    all_three_agree = float(mfs_agreement and nb_agreement)
+    context_mfs_only = float(mfs_agreement and not nb_agreement)
+    context_nb_only = float(nb_agreement and not mfs_agreement)
 
     counts = model.sense_counts.get(example.lemma_key, Counter())
     lemma_total = sum(counts.values())
@@ -742,6 +791,15 @@ def _prediction_quality_features(
         known_features / context_count if context_count else 0.0,
         top_sense_features / known_features if known_features else 0.0,
         log(1.0 + len(ranked)),
+        mfs_nb_agreement,
+        all_three_agree,
+        context_mfs_only,
+        context_nb_only,
+        top_probability * all_three_agree,
+        mfs_probability * mfs_agreement,
+        nb_probability * nb_agreement,
+        top_share * all_three_agree,
+        probability_margin * all_three_agree,
     )
 
 
@@ -909,11 +967,12 @@ def evaluate_methods(
         "calibrator_fit": [],
         "threshold_validation": [],
     }
+    document_folds = _development_calibration_folds(dev)
     for example in dev:
-        fold = _development_calibration_partition(example)
+        fold = document_folds[(example.genre, example.document_id)]
         name = (
             "selection" if fold == 0
-            else "calibrator_fit" if fold in (1, 2, 3)
+            else "calibrator_fit" if fold in (1, 2)
             else "threshold_validation"
         )
         partitions[name].append(example)
@@ -1077,6 +1136,7 @@ def evaluate_methods(
             "threshold_validation_examples": len(threshold_dev),
             "threshold_validation_documents": document_count(threshold_dev),
             "document_disjoint": True,
+            "fold_scheme": "four_folds_stratified_within_genre; roles=25% selection, 50% calibrator fit, 25% threshold validation",
             "test_examples_used": 0,
             "test_documents_used": 0,
         },
