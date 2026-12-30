@@ -310,8 +310,37 @@ def test_argument_reasoning_learns_predicate_specific_preposition_attachment():
     assert learned[0].source == "ud_verb_frame_plus_order"
 
     negative = analyzer.analyze("Deliver packages in cabinets.")
-    assert not any(
-        item.relation == "obl" and item.marker == "in"
-        for item in negative.arguments
-    )
+    unsupported = [
+        item for item in negative.arguments
+        if item.relation == "obl" and item.marker == "in"
+    ]
+    assert unsupported
+    assert learned[0].confidence > unsupported[0].confidence
     assert analyzer.summary()["learned_verb_oblique_marker_observations"] >= 4
+
+
+
+def test_wordnet_unique_pos_fallback_recovers_unseen_predicate_and_participant():
+    graph = WordNetLexicalGraph(
+        version="2026",
+        license="CC BY 4.0",
+        entries=[
+            LexicalEntry("calibrate-v", "calibrate", "v"),
+            LexicalEntry("transponder-n", "transponder", "n"),
+        ],
+        senses=[
+            LexicalSense("calibrate-sense", None, "calibrate-v", "calibrate", "v", "calibrate-synset"),
+            LexicalSense("transponder-sense", None, "transponder-n", "transponder", "n", "transponder-synset"),
+        ],
+        synsets=[
+            WordNetSynset("calibrate-synset", "v", "i1", ("to adjust an instrument for accuracy",), (), ("calibrate-v",)),
+            WordNetSynset("transponder-synset", "n", "i2", ("a device that receives and transmits signals",), (), ("transponder-n",)),
+        ],
+        relations=[],
+    )
+    analyzer = EnglishLinguisticTransfer(graph=graph).fit(_training_sentences())
+    result = analyzer.analyze("Mechanics calibrate transponder.")
+    by_surface = {token.surface.casefold(): token for token in result.tokens}
+    assert by_surface["calibrate"].upos == "VERB"
+    assert by_surface["transponder"].upos == "NOUN"
+    assert {item.relation for item in result.arguments} >= {"nsubj", "obj"}

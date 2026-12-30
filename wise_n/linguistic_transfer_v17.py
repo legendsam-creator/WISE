@@ -95,6 +95,12 @@ class LinguisticTransferAnalysis:
 
     @staticmethod
     def feature_family(feature: str) -> str:
+        if feature.startswith((
+            "reason_predicate_concept_",
+            "reason_argument_concept_",
+            "reason_semantic_frame_",
+        )):
+            return "semantic_argument_composition"
         if feature.startswith("reason_"):
             return "argument_reasoning"
         if feature.startswith(("lemma_", "morph_", "upos_", "upos_pair_")):
@@ -239,6 +245,18 @@ class EnglishLinguisticTransfer:
             return "ADJ", 0.42
         if form.endswith(("ing", "ed")):
             return "VERB", 0.38
+        if self.graph is not None:
+            wordnet_pos_to_upos = {
+                "n": "NOUN", "v": "VERB", "a": "ADJ", "s": "ADJ", "r": "ADV",
+            }
+            lexical_pos = {
+                sense.part_of_speech
+                for sense in self.graph.senses_for(lemma)
+                if sense.part_of_speech in wordnet_pos_to_upos
+            }
+            if len(lexical_pos) == 1:
+                tag = wordnet_pos_to_upos[next(iter(lexical_pos))]
+                return tag, 0.52
         return "X", 0.0
 
     def _edge_confidence(
@@ -344,16 +362,6 @@ class EnglishLinguisticTransfer:
                 marker_support = self.verb_oblique_marker_counts.get(
                     (verb_lemma, normalize_lemma(prep.lemma)), 0
                 )
-                nominal_between = any(
-                    candidate.upos in nominal
-                    for candidate in tokens[verb.index + 1:prep.index]
-                )
-                # When a direct object intervenes, require training evidence
-                # for this verb–preposition combination to avoid attaching an
-                # NP-internal modifier to the verb.
-                if nominal_between and marker_support < 2:
-                    continue
-
                 confidence, source = self._edge_confidence(
                     verb.upos, target.upos, "obl", "right", 0.28
                 )

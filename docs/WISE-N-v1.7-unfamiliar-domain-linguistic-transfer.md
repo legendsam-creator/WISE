@@ -136,3 +136,14 @@ report field `acceptance_criteria.adoption_gate_met` is authoritative.
   historical-etymology evidence.
 - Linguistic evidence cannot become an executable action without WISE's existing
   validation and authorization gates.
+
+
+### Follow-up experiment: predicate valency and POS fallback
+
+The next benchmark revision retains possible oblique arguments while using
+predicate–adposition evidence as a confidence adjustment, rather than a hard
+rejection rule. It also adds a conservative Open English WordNet POS fallback
+for lexemes with a single supported part of speech. Semantic argument-composition
+features are ablated separately from generic predicate-frame features, and the
+held-out UD report includes aggregate distance/POS error diagnostics. Adoption
+thresholds remain unchanged.

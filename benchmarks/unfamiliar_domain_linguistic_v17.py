@@ -19,11 +19,15 @@ FEATURE_VARIANTS = {
     "morphology_pos": frozenset({"morphology_pos"}),
     "argument_structure": frozenset({"argument_structure"}),
     "argument_reasoning": frozenset({"argument_reasoning"}),
+    "semantic_argument_composition": frozenset({"semantic_argument_composition"}),
+    "argument_reasoning_with_semantics": frozenset({
+        "argument_reasoning", "semantic_argument_composition",
+    }),
     "semantic_roles": frozenset({"semantic_roles"}),
     "lexical_semantics": frozenset({"lexical_semantics"}),
     "all_linguistic": frozenset({
         "morphology_pos", "argument_structure", "argument_reasoning",
-        "semantic_roles", "lexical_semantics",
+        "semantic_argument_composition", "semantic_roles", "lexical_semantics",
     }),
 }
 
@@ -271,6 +275,19 @@ def _linguistic_quality_metrics(analyzer: EnglishLinguisticTransfer, sentences) 
     aligned = total_tokens = pos_covered = pos_correct = 0
     gold_arguments: set[tuple[int, int, str]] = set()
     predicted_arguments: set[tuple[int, int, str]] = set()
+    gold_edges_by_distance: Counter[str] = Counter()
+    gold_edges_with_unknown_predicate_pos = 0
+    gold_edges_with_non_nominal_participant_pos = 0
+
+    def distance_bucket(distance: int) -> str:
+        if distance <= 2:
+            return "adjacent_1_2"
+        if distance <= 5:
+            return "near_3_5"
+        if distance <= 8:
+            return "far_6_8"
+        return "beyond_8"
+
     for sentence in sentences:
         forms = [token.form for token in sentence.tokens]
         analysis = analyzer.analyze(" ".join(forms))
@@ -296,6 +313,13 @@ def _linguistic_quality_metrics(analyzer: EnglishLinguisticTransfer, sentences) 
             if sentence.tokens[head].upos != "VERB":
                 continue
             gold_arguments.add((head, child_index, relation))
+            gold_edges_by_distance[distance_bucket(abs(head - child_index))] += 1
+            gold_edges_with_unknown_predicate_pos += int(
+                analysis.tokens[head].upos != "VERB"
+            )
+            gold_edges_with_non_nominal_participant_pos += int(
+                analysis.tokens[child_index].upos not in {"NOUN", "PROPN", "PRON"}
+            )
         for item in analysis.arguments:
             predicted_arguments.add((
                 item.head_index, item.child_index, item.relation.split(":", 1)[0]
@@ -307,6 +331,10 @@ def _linguistic_quality_metrics(analyzer: EnglishLinguisticTransfer, sentences) 
     precision = tp / (tp + fp) if tp + fp else 0.0
     recall = tp / (tp + fn) if tp + fn else 0.0
     f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
+    false_negative_by_distance: Counter[str] = Counter(
+        distance_bucket(abs(head - child))
+        for head, child, _relation in gold_arguments - predicted_arguments
+    )
     per_relation = {}
     for relation in ("nsubj", "obj", "obl"):
         gold = {item for item in gold_arguments if item[2] == relation}
@@ -334,6 +362,12 @@ def _linguistic_quality_metrics(analyzer: EnglishLinguisticTransfer, sentences) 
             "true_positive": tp, "false_positive": fp, "false_negative": fn,
             "precision": precision, "recall": recall, "f1": f1,
             "per_relation": per_relation,
+        },
+        "argument_error_diagnostics": {
+            "gold_edges_by_distance": dict(sorted(gold_edges_by_distance.items())),
+            "false_negative_edges_by_distance": dict(sorted(false_negative_by_distance.items())),
+            "gold_edges_with_unrecognized_predicate_POS": gold_edges_with_unknown_predicate_pos,
+            "gold_edges_with_non_nominal_participant_POS": gold_edges_with_non_nominal_participant_pos,
         },
     }
 
