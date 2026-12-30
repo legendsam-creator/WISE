@@ -5,7 +5,9 @@ import json
 from wise_n.linguistic_analysis_v15 import ConlluSentence, ConlluToken
 from wise_n.linguistic_connection_v18 import (
     DocumentAwareEntityTypeLearner,
+    GroundingDiagnostics,
     MultiSourceMentionGrounder,
+    _participant_learning_profile,
     SciERMention,
     SciERRecord,
     SciERRelation,
@@ -14,7 +16,12 @@ from wise_n.linguistic_connection_v18 import (
     load_scier_jsonl,
     prepare_records,
 )
-from wise_n.linguistic_transfer_v17 import EnglishLinguisticTransfer
+from wise_n.linguistic_transfer_v17 import (
+    ArgumentHypothesis,
+    EnglishLinguisticTransfer,
+    LinguisticTransferAnalysis,
+    TransferToken,
+)
 
 
 def _training_sentence() -> ConlluSentence:
@@ -212,3 +219,83 @@ def test_training_composition_negative_sampling_is_deterministic():
         assert [item.path.path_id for item in first[label]] == [
             item.path.path_id for item in second[label]
         ]
+
+
+def test_argument_hypotheses_ground_roles_to_aligned_participants_and_pair_context():
+    train = _type_training_records()
+    typer = DocumentAwareEntityTypeLearner().fit(train)
+    grounder = MultiSourceMentionGrounder(typer)
+    sentence = "model uses dataset"
+    analysis = LinguisticTransferAnalysis(
+        schema="WISE.LinguisticTransfer.v1",
+        text=sentence,
+        tokens=(
+            TransferToken(0, "model", "model", "NOUN", 0, 5, "singular", 1.0, 1.0),
+            TransferToken(1, "uses", "use", "VERB", 6, 10, "third_person_singular", 1.0, 1.0),
+            TransferToken(2, "dataset", "dataset", "NOUN", 11, 18, "singular", 1.0, 1.0),
+        ),
+        arguments=(
+            ArgumentHypothesis(1, 0, "nsubj", 0.90, "test_dependency"),
+            ArgumentHypothesis(1, 2, "obj", 0.90, "test_dependency"),
+        ),
+        features=(),
+        morphology_coverage=1.0,
+        pos_coverage=1.0,
+        semantic_grounding_coverage=0.0,
+    )
+
+    class FixedAnalyzer:
+        def analyze(self, text):
+            assert text == sentence
+            return analysis
+
+    record = SciERRecord(
+        "argument-grounding-doc", "argument-grounding-sentence", sentence,
+        (
+            SciERMention("model", "Method", "argument-grounding:m0"),
+            SciERMention("dataset", "Dataset", "argument-grounding:m1"),
+        ),
+        (SciERRelation(
+            "model", "Used-For", "dataset", "argument-grounding:r0"
+        ),),
+    )
+    diagnostics = GroundingDiagnostics()
+    prepared = prepare_records(
+        [record], FixedAnalyzer(), grounder,
+        exclude_current_document=False, diagnostics=diagnostics,
+    )
+    subject, object = prepared[0].mentions
+    assert "argument_role:nsubj" in subject.profile.categories
+    assert "argument_role:obj" in object.profile.categories
+    assert "argpair:nsubj_obj" in prepared[0].pair_context[(0, 1)]
+    assert diagnostics.mentions_with_argument_roles == 2
+    assert diagnostics.gold_relations == 1
+    assert diagnostics.gold_relations_with_argument_pair_alignment == 1
+    assert diagnostics.to_dict()["gold_relation_argument_pair_alignment_coverage"] == 1.0
+
+
+def test_role_learning_projection_removes_morphology_and_bounds_category_vocabulary():
+    from wise_n.connection_learning_v18 import ConceptProfile
+
+    rich = ConceptProfile(
+        "projection-1", "research methods",
+        frozenset({
+            "entity_type:method", "argument_role:nsubj", "argument_role:obj",
+            "syntax:nominal", "morphology:number_plural",
+            "morphology:verbform_gerund", "morphology:case_accusative",
+        }),
+        ("train_fitted_entity_type_lexicon", "wise_ud_pos", "wise_morphology"),
+    )
+    projected = _participant_learning_profile(rich, include_argument_roles=True)
+    assert projected.categories == frozenset({
+        "entity_type:method", "argument_role:nsubj", "argument_role:obj"
+    })
+    composition = _participant_learning_profile(rich, include_argument_roles=False)
+    assert composition.categories == frozenset({"entity_type:method"})
+
+    unknown = ConceptProfile(
+        "projection-unknown", "new method", frozenset({"syntax:nominal"})
+    )
+    assert _participant_learning_profile(unknown).categories == frozenset({
+        "participant:untyped_nominal"
+    })

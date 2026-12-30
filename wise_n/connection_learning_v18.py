@@ -138,6 +138,18 @@ class EvaluationMetrics:
         )
         return (positive_recall + negative_recall) / 2.0
 
+    @property
+    def prediction_coverage(self) -> float:
+        return (
+            (self.true_positive + self.false_positive) / self.examples
+            if self.examples else 0.0
+        )
+
+    @property
+    def false_acceptance_rate(self) -> float:
+        negatives = self.true_negative + self.false_positive
+        return self.false_positive / negatives if negatives else 0.0
+
     def to_dict(self) -> dict:
         return {
             "true_positive": self.true_positive,
@@ -148,6 +160,8 @@ class EvaluationMetrics:
             "recall": self.recall,
             "accuracy": self.accuracy,
             "balanced_accuracy": self.balanced_accuracy,
+            "prediction_coverage": self.prediction_coverage,
+            "false_acceptance_rate": self.false_acceptance_rate,
             "examples": self.examples,
         }
 
@@ -194,16 +208,30 @@ def _pattern_sort_key(pattern):
     ))
 
 
-def _greedy_cover(candidates: dict, positive_indexes: set[int], max_patterns: int):
+def _greedy_cover(
+    candidates: dict,
+    positive_indexes: set[int],
+    max_patterns: int,
+    *,
+    allow_partial: bool = False,
+):
+    """Select a bounded, deterministic high-coverage subset of safe patterns.
+
+    Partial coverage is preferable to either exploding the rule set or
+    manufacturing broad categories to force a perfect training fit. The
+    independent validation gates decide whether the bounded proposal is useful.
+    """
     uncovered = set(positive_indexes)
     selected = []
-    while uncovered:
+    while uncovered and len(selected) < max_patterns:
         ranked = []
         for pattern, covered in candidates.items():
             gain = len(uncovered.intersection(covered))
             if gain:
                 ranked.append((-gain, -len(covered), _pattern_sort_key(pattern), pattern, covered))
         if not ranked:
+            if allow_partial:
+                break
             raise ValueError(
                 "no evidence-backed category patterns cover all positive examples; "
                 "supply better-grounded categories or more examples"
@@ -212,8 +240,10 @@ def _greedy_cover(candidates: dict, positive_indexes: set[int], max_patterns: in
         pattern, covered = ranked[0][3], ranked[0][4]
         selected.append(pattern)
         uncovered.difference_update(covered)
-        if len(selected) > max_patterns:
-            raise ValueError("learned rule exceeds the configured pattern limit")
+    if uncovered and not allow_partial:
+        raise ValueError("learned rule exceeds the configured pattern limit")
+    if not selected:
+        raise ValueError("no evidence-backed category patterns passed support and negative screening")
     return tuple(sorted(selected, key=_pattern_sort_key))
 
 
@@ -224,12 +254,15 @@ class ConnectionProposal:
     training_metrics: EvaluationMetrics
     fingerprint: str
     training_document_ids: tuple[str, ...]
+    candidate_pattern_count: int = 0
 
     def to_dict(self) -> dict:
         return {
             "schema": CONNECTION_LEARNING_SCHEMA,
             "relation": self.relation,
             "patterns": [item.to_dict() for item in self.patterns],
+            "candidate_pattern_count": self.candidate_pattern_count,
+            "selected_pattern_count": len(self.patterns),
             "training_metrics": self.training_metrics.to_dict(),
             "fingerprint": self.fingerprint,
             "training_document_count": len(self.training_document_ids),
@@ -333,6 +366,8 @@ class ConnectionPatternLearner:
         max_patterns: int = 8,
         min_validation_precision: float = 0.90,
         min_validation_recall: float = 0.70,
+        min_validation_coverage: float = 0.01,
+        max_validation_false_acceptance_rate: float = 0.02,
     ) -> None:
         if min_pattern_support_documents < 2:
             raise ValueError("min_pattern_support_documents must be at least two")
@@ -342,10 +377,16 @@ class ConnectionPatternLearner:
             raise ValueError("min_validation_precision must be between zero and one")
         if not 0.0 <= min_validation_recall <= 1.0:
             raise ValueError("min_validation_recall must be between zero and one")
+        if not 0.0 <= min_validation_coverage <= 1.0:
+            raise ValueError("min_validation_coverage must be between zero and one")
+        if not 0.0 <= max_validation_false_acceptance_rate <= 1.0:
+            raise ValueError("max_validation_false_acceptance_rate must be between zero and one")
         self.min_pattern_support_documents = min_pattern_support_documents
         self.max_patterns = max_patterns
         self.min_validation_precision = min_validation_precision
         self.min_validation_recall = min_validation_recall
+        self.min_validation_coverage = min_validation_coverage
+        self.max_validation_false_acceptance_rate = max_validation_false_acceptance_rate
         self._issued_certificates: set[str] = set()
 
     @staticmethod
@@ -405,19 +446,21 @@ class ConnectionPatternLearner:
             )
             candidates[pattern] = covered
 
-        patterns = _greedy_cover(candidates, set(positives), self.max_patterns)
+        patterns = _greedy_cover(
+            candidates, set(positives), self.max_patterns, allow_partial=True
+        )
         train_metrics = _metrics([
             (item.positive, self._matches(
                 patterns, item.subject, item.object, item.context_categories
             ))
             for item in training
         ])
-        if train_metrics.false_positive or train_metrics.false_negative:
-            raise AssertionError("induced role patterns do not fit their training labels")
+        if train_metrics.false_positive:
+            raise AssertionError("negative screening allowed a training false positive")
         fingerprint = self._fingerprint(normalized_relation, patterns)
         return ConnectionProposal(
             normalized_relation, patterns, train_metrics, fingerprint,
-            _document_ids(training),
+            _document_ids(training), len(candidates),
         )
 
     def validate(
@@ -443,11 +486,13 @@ class ConnectionPatternLearner:
             and metrics.true_negative > 0
             and metrics.precision >= self.min_validation_precision
             and metrics.recall >= self.min_validation_recall
+            and metrics.prediction_coverage >= self.min_validation_coverage
+            and metrics.false_acceptance_rate <= self.max_validation_false_acceptance_rate
         )
         reason = (
-            "validated: role patterns meet precision and recall thresholds"
+            "validated: role patterns meet precision, recall, coverage, and false-acceptance gates"
             if accepted else
-            "rejected: held-out validation did not meet precision, recall, and counterexample gates"
+            "rejected: held-out validation did not meet precision, recall, coverage, and false-acceptance gates"
         )
         report = ConnectionValidation(
             proposal.fingerprint, metrics, accepted, reason, validation_documents
@@ -595,12 +640,15 @@ class CompositionProposal:
     training_metrics: EvaluationMetrics
     fingerprint: str
     training_document_ids: tuple[str, ...]
+    candidate_pattern_count: int = 0
 
     def to_dict(self) -> dict:
         return {
             "schema": CONNECTION_LEARNING_SCHEMA,
             "output_relation": self.output_relation,
             "patterns": [item.to_dict() for item in self.patterns],
+            "candidate_pattern_count": self.candidate_pattern_count,
+            "selected_pattern_count": len(self.patterns),
             "training_metrics": self.training_metrics.to_dict(),
             "fingerprint": self.fingerprint,
             "training_document_count": len(self.training_document_ids),
@@ -695,6 +743,8 @@ class RelationCompositionLearner:
         max_patterns: int = 8,
         min_validation_precision: float = 0.90,
         min_validation_recall: float = 0.70,
+        min_validation_coverage: float = 0.01,
+        max_validation_false_acceptance_rate: float = 0.02,
     ) -> None:
         if min_pattern_support_documents < 2 or max_patterns < 1:
             raise ValueError("composition search bounds are invalid")
@@ -702,10 +752,16 @@ class RelationCompositionLearner:
             raise ValueError("min_validation_precision must be between zero and one")
         if not 0.0 <= min_validation_recall <= 1.0:
             raise ValueError("min_validation_recall must be between zero and one")
+        if not 0.0 <= min_validation_coverage <= 1.0:
+            raise ValueError("min_validation_coverage must be between zero and one")
+        if not 0.0 <= max_validation_false_acceptance_rate <= 1.0:
+            raise ValueError("max_validation_false_acceptance_rate must be between zero and one")
         self.min_pattern_support_documents = min_pattern_support_documents
         self.max_patterns = max_patterns
         self.min_validation_precision = min_validation_precision
         self.min_validation_recall = min_validation_recall
+        self.min_validation_coverage = min_validation_coverage
+        self.max_validation_false_acceptance_rate = max_validation_false_acceptance_rate
         self._issued_certificates: set[str] = set()
 
     @staticmethod
@@ -771,16 +827,19 @@ class RelationCompositionLearner:
             )
             candidates[pattern] = covered
 
-        patterns = _greedy_cover(candidates, positive_indexes, self.max_patterns)
+        patterns = _greedy_cover(
+            candidates, positive_indexes, self.max_patterns, allow_partial=True
+        )
         metrics = _metrics([
             (item.positive, self._matches(patterns, item.path))
             for item in training
         ])
-        if metrics.false_positive or metrics.false_negative:
-            raise AssertionError("induced composition patterns do not fit training labels")
+        if metrics.false_positive:
+            raise AssertionError("negative screening allowed a composition training false positive")
         fingerprint = self._fingerprint(relation, patterns)
         return CompositionProposal(
-            relation, patterns, metrics, fingerprint, _document_ids(training)
+            relation, patterns, metrics, fingerprint, _document_ids(training),
+            len(candidates),
         )
 
     def validate(
@@ -804,11 +863,13 @@ class RelationCompositionLearner:
             and metrics.true_negative > 0
             and metrics.precision >= self.min_validation_precision
             and metrics.recall >= self.min_validation_recall
+            and metrics.prediction_coverage >= self.min_validation_coverage
+            and metrics.false_acceptance_rate <= self.max_validation_false_acceptance_rate
         )
         reason = (
-            "validated: composition meets precision and recall thresholds"
+            "validated: composition meets precision, recall, coverage, and false-acceptance gates"
             if accepted else
-            "rejected: composition validation did not meet precision/recall/counterexample gates"
+            "rejected: composition validation did not meet precision, recall, coverage, and false-acceptance gates"
         )
         report = CompositionValidation(
             proposal.fingerprint, metrics, accepted, reason, documents

@@ -108,6 +108,9 @@ class GroundingDiagnostics:
     profiles_with_multiple_sources: int = 0
     arguments_aligned_to_mentions: int = 0
     dependency_argument_hypotheses: int = 0
+    mentions_with_argument_roles: int = 0
+    gold_relations: int = 0
+    gold_relations_with_argument_pair_alignment: int = 0
 
     def to_dict(self) -> dict:
         sources = {
@@ -134,6 +137,17 @@ class GroundingDiagnostics:
             "argument_to_entity_alignment_coverage": (
                 self.arguments_aligned_to_mentions / self.dependency_argument_hypotheses
                 if self.dependency_argument_hypotheses else 0.0
+            ),
+            "mentions_with_argument_roles": self.mentions_with_argument_roles,
+            "argument_role_assignment_coverage": (
+                self.mentions_with_argument_roles / self.aligned_mentions
+                if self.aligned_mentions else 0.0
+            ),
+            "gold_relations": self.gold_relations,
+            "gold_relations_with_argument_pair_alignment": self.gold_relations_with_argument_pair_alignment,
+            "gold_relation_argument_pair_alignment_coverage": (
+                self.gold_relations_with_argument_pair_alignment / self.gold_relations
+                if self.gold_relations else 0.0
             ),
             "evidence_sources": sources,
         }
@@ -442,6 +456,57 @@ class MultiSourceMentionGrounder:
         )
 
 
+
+def _participant_learning_profile(
+    profile: ConceptProfile, *, include_argument_roles: bool = True
+) -> ConceptProfile:
+    """Project rich mention evidence onto a compact, stable role vocabulary.
+
+    Inflectional morphology and raw lexical cues remain available as grounding
+    diagnostics but are excluded from participant-type pattern generation.
+    """
+    entity_types = sorted(
+        category for category in profile.categories
+        if category.startswith("entity_type:")
+    )
+    roles = sorted(
+        (category for category in profile.categories
+         if category.startswith("argument_role:")),
+        key=lambda value: (
+            {"nsubj": 0, "obj": 1, "obl": 2}.get(value.split(":", 1)[1], 9),
+            value,
+        ),
+    ) if include_argument_roles else []
+    selected = set(entity_types[:1]) | set(roles[:3])
+    if not selected:
+        selected.add(
+            "participant:untyped_nominal"
+            if "syntax:nominal" in profile.categories
+            else "participant:unresolved"
+        )
+    return ConceptProfile(
+        profile.concept_id, profile.label, frozenset(selected), profile.provenance
+    )
+
+
+def _bounded_role_contexts(context_categories: Sequence[str]) -> tuple[str, ...]:
+    """Keep finite grammatical argument-pair evidence for role induction."""
+    argument_pairs = sorted(
+        item for item in context_categories if item.startswith("argpair:")
+    )
+    if argument_pairs:
+        return tuple(argument_pairs[:3])
+    syntax = sorted(item for item in context_categories if item in {
+        "syntax:svo", "syntax:subject_oblique", "syntax:reverse_svo",
+    })
+    markers = sorted(item for item in context_categories if item in {
+        "marker:for", "marker:with", "marker:by", "marker:as",
+        "marker:from", "marker:to", "marker:into", "marker:on",
+        "marker:in", "marker:of", "marker:at",
+    })
+    return tuple((syntax[:2] + markers[:1])[:3])
+
+
 def _context_for_pair(
     first: AlignedMention,
     second: AlignedMention,
@@ -468,6 +533,23 @@ def _context_for_pair(
     for argument in analysis.arguments:
         arguments_by_head[argument.head_index].append(argument)
     for head_index, arguments in arguments_by_head.items():
+        first_arguments = [
+            item for item in arguments if item.child_index in first_set
+        ]
+        second_arguments = [
+            item for item in arguments if item.child_index in second_set
+        ]
+        for first_argument in first_arguments:
+            for second_argument in second_arguments:
+                if first_argument.child_index == second_argument.child_index:
+                    continue
+                context.add(
+                    f"argpair:{first_argument.relation}_{second_argument.relation}"
+                )
+                if first_argument.marker:
+                    context.add(f"marker:{normalize_lemma(first_argument.marker)}")
+                if second_argument.marker:
+                    context.add(f"marker:{normalize_lemma(second_argument.marker)}")
         subject_roles = [
             item for item in arguments
             if item.child_index in first_set and item.relation == "nsubj"
@@ -563,6 +645,46 @@ def prepare_records(
                 relation.evidence_id,
             ))
 
+        # Attach grammatical roles to the exact entity mention occurrence.
+        # Prefer a dependency child that is the mention head; otherwise allow
+        # token-span overlap for multiword mentions.
+        role_categories: list[set[str]] = [set() for _ in compact_mentions]
+        for argument in analysis.arguments:
+            if argument.confidence < 0.42:
+                continue
+            exact_heads = [
+                index for index, mention in enumerate(compact_mentions)
+                if mention.aligned.head_index == argument.child_index
+            ]
+            matches = exact_heads or [
+                index for index, mention in enumerate(compact_mentions)
+                if argument.child_index in mention.aligned.token_indices
+            ]
+            if matches:
+                selected = min(
+                    matches,
+                    key=lambda index: (
+                        len(compact_mentions[index].aligned.token_indices), index
+                    ),
+                )
+                role_categories[selected].add(
+                    f"argument_role:{argument.relation}"
+                )
+        for index, roles in enumerate(role_categories):
+            if roles:
+                mention = compact_mentions[index]
+                compact_mentions[index] = PreparedMention(
+                    mention.aligned,
+                    ConceptProfile(
+                        mention.profile.concept_id,
+                        mention.profile.label,
+                        frozenset(mention.profile.categories | roles),
+                        tuple(sorted(set(mention.profile.provenance) | {
+                            "wise_argument_structure"
+                        })),
+                    ),
+                )
+
         valid_mentions = tuple(compact_mentions)
         pair_context: dict[tuple[int, int], tuple[str, ...]] = {}
         for left_index, left in enumerate(valid_mentions):
@@ -581,6 +703,15 @@ def prepare_records(
             }
             diagnostics.arguments_aligned_to_mentions += sum(
                 item.child_index in token_to_mention for item in analysis.arguments
+            )
+            diagnostics.mentions_with_argument_roles += sum(bool(item) for item in role_categories)
+            diagnostics.gold_relations += len(relation_indices)
+            diagnostics.gold_relations_with_argument_pair_alignment += sum(
+                any(
+                    context.startswith("argpair:")
+                    for context in pair_context.get((left, right), ())
+                )
+                for left, _relation, right, _evidence_id in relation_indices
             )
         prepared.append(PreparedSentence(
             record, analysis, valid_mentions, tuple(relation_indices), pair_context
@@ -612,8 +743,12 @@ def build_relation_examples(
             gold[(left, right)].add(normalized)
             evidence[(left, right, normalized)] = evidence_id
         for (left, right), relations in gold.items():
-            subject = sentence.mentions[left].profile
-            object = sentence.mentions[right].profile
+            subject = _participant_learning_profile(
+                sentence.mentions[left].profile, include_argument_roles=True
+            )
+            object = _participant_learning_profile(
+                sentence.mentions[right].profile, include_argument_roles=True
+            )
             for relation in relations:
                 if relation in rows_by_relation:
                     positive_category_signatures[relation].add(
@@ -623,7 +758,9 @@ def build_relation_examples(
                         relation, subject, object, True,
                         sentence.record.document_id,
                         evidence[(left, right, relation)],
-                        frozenset(sentence.pair_context[(left, right)]),
+                        frozenset(_bounded_role_contexts(
+                            sentence.pair_context[(left, right)]
+                        )),
                     ))
         for relation in labels:
             for left in range(len(sentence.mentions)):
@@ -632,15 +769,21 @@ def build_relation_examples(
                         continue
                     negative_candidates[relation].append(ConnectionExample(
                         relation,
-                        sentence.mentions[left].profile,
-                        sentence.mentions[right].profile,
+                        _participant_learning_profile(
+                            sentence.mentions[left].profile, include_argument_roles=True
+                        ),
+                        _participant_learning_profile(
+                            sentence.mentions[right].profile, include_argument_roles=True
+                        ),
                         False,
                         sentence.record.document_id,
                         (
                             f"{sentence.record.document_id}:{sentence.record.sentence_id}:"
                             f"negative:{left}:{right}:{relation}"
                         ),
-                        frozenset(sentence.pair_context[(left, right)]),
+                        frozenset(_bounded_role_contexts(
+                            sentence.pair_context[(left, right)]
+                        )),
                     ))
 
     if not training:
@@ -710,7 +853,9 @@ def build_composition_examples(
             if not key:
                 continue
             current = doc["profiles"].get(key)
-            profile = mention.profile
+            profile = _participant_learning_profile(
+                mention.profile, include_argument_roles=False
+            )
             canonical_id = f"{sentence.record.document_id}:{key}"
             if current is None:
                 doc["profiles"][key] = ConceptProfile(

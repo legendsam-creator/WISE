@@ -283,6 +283,8 @@ def _relation_stage(
                 max_patterns=32,
                 min_validation_precision=min_validation_precision,
                 min_validation_recall=min_validation_recall,
+                min_validation_coverage=0.01,
+                max_validation_false_acceptance_rate=0.02,
             )
             try:
                 proposal = learner.propose(relation, train)
@@ -456,6 +458,8 @@ def _composition_stage(
                 max_patterns=32,
                 min_validation_precision=min_validation_precision,
                 min_validation_recall=min_validation_recall,
+                min_validation_coverage=0.01,
+                max_validation_false_acceptance_rate=0.02,
             )
             try:
                 proposal = learner.propose(relation, train)
@@ -711,6 +715,13 @@ def run(
             "relation_labels_seen_in_training": list(relation_labels),
             "minimum_validation_precision": min_validation_precision,
             "minimum_validation_recall": min_validation_recall,
+            "minimum_validation_prediction_coverage": 0.01,
+            "maximum_validation_false_acceptance_rate": 0.02,
+            "proposal_search": (
+                "compact entity-type and argument-role categories; at most 32 selected "
+                "patterns per relation; partial training coverage is allowed and "
+                "document-disjoint validation gates determine promotion"
+            ),
         },
         "grounding": {
             name: diagnostics[name].to_dict() for name in diagnostics

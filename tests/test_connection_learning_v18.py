@@ -285,3 +285,78 @@ def test_relation_learner_can_require_linguistic_context_when_entity_types_are_i
     )
     assert positive.supported
     assert not negative.supported
+
+
+def test_relation_learner_bounds_pattern_count_and_reports_partial_training_coverage():
+    examples = []
+    for index in range(2):
+        examples.append(ConnectionExample(
+            "supports",
+            profile(f"train-a-s-{index}", f"source a {index}", "type_a"),
+            profile(f"train-a-o-{index}", f"target a {index}", "type_b"),
+            True, f"positive-a-{index}", f"positive-a-evidence-{index}",
+        ))
+        examples.append(ConnectionExample(
+            "supports",
+            profile(f"train-b-s-{index}", f"source b {index}", "type_c"),
+            profile(f"train-b-o-{index}", f"target b {index}", "type_d"),
+            True, f"positive-b-{index}", f"positive-b-evidence-{index}",
+        ))
+    examples.extend([
+        ConnectionExample(
+            "supports", profile("negative-s-1", "animal", "animal"),
+            profile("negative-o-1", "tool", "tool"), False,
+            "negative-doc-1", "negative-evidence-1",
+        ),
+        ConnectionExample(
+            "supports", profile("negative-s-2", "vehicle", "vehicle"),
+            profile("negative-o-2", "place", "place"), False,
+            "negative-doc-2", "negative-evidence-2",
+        ),
+    ])
+    learner = ConnectionPatternLearner(max_patterns=1)
+    proposal = learner.propose("supports", examples)
+    assert len(proposal.patterns) == 1
+    assert proposal.candidate_pattern_count >= 2
+    assert proposal.training_metrics.false_positive == 0
+    assert proposal.training_metrics.false_negative > 0
+    assert proposal.training_metrics.recall == 0.5
+
+
+def test_connection_validation_rejects_insufficient_prediction_coverage():
+    learner = ConnectionPatternLearner(
+        min_validation_precision=0.9,
+        min_validation_recall=0.7,
+        min_validation_coverage=0.75,
+        max_validation_false_acceptance_rate=0.02,
+    )
+    proposal = learner.propose("maintains", relation_split("train"))
+    validation = learner.validate(proposal, relation_split("validation"))
+    assert validation.metrics.precision == 1.0
+    assert validation.metrics.recall == 1.0
+    assert validation.metrics.prediction_coverage == 0.5
+    assert validation.metrics.false_acceptance_rate == 0.0
+    assert not validation.accepted
+    assert "coverage" in validation.reason
+
+
+def test_connection_validation_rejects_false_acceptance_even_when_precision_gate_passes():
+    learner = ConnectionPatternLearner(
+        min_validation_precision=0.5,
+        min_validation_recall=0.5,
+        min_validation_coverage=0.01,
+        max_validation_false_acceptance_rate=0.10,
+    )
+    proposal = learner.propose("maintains", relation_split("train"))
+    validation_examples = relation_split("validation")
+    validation_examples.append(ConnectionExample(
+        "maintains",
+        profile("hard-negative-source", "new person", "person", "worker"),
+        profile("hard-negative-target", "new machine", "equipment", "machine"),
+        False, "validation-hard-negative-document", "validation-hard-negative-evidence",
+    ))
+    validation = learner.validate(proposal, validation_examples)
+    assert validation.metrics.precision >= 0.5
+    assert validation.metrics.false_acceptance_rate > 0.10
+    assert not validation.accepted
+    assert "false-acceptance" in validation.reason
