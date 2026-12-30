@@ -1,0 +1,153 @@
+from __future__ import annotations
+
+from wise_n.word_sense_v16 import (
+    SparseSenseDisambiguator,
+    WordSenseExample,
+    choose_precision_threshold,
+    document_split,
+    examples_from_semcor_document,
+    penn_to_wordnet_pos,
+    split_examples_by_document,
+)
+from wise_n.wordnet_semantics_v15 import (
+    LexicalEntry,
+    LexicalSense,
+    WordNetLexicalGraph,
+    WordNetSynset,
+)
+
+
+def _graph():
+    return WordNetLexicalGraph(
+        version="2026",
+        license="CC BY 4.0",
+        entries=[
+            LexicalEntry("bank-n", "bank", "n"),
+            LexicalEntry("depository-n", "depository", "n"),
+        ],
+        senses=[
+            LexicalSense("bank-finance", None, "bank-n", "bank", "n", "finance"),
+            LexicalSense("bank-river", None, "bank-n", "bank", "n", "river"),
+            LexicalSense("depository-sense", None, "depository-n", "depository", "n", "finance"),
+        ],
+        synsets=[
+            WordNetSynset("finance", "n", "i1", ("financial institution",), (), ()),
+            WordNetSynset("river", "n", "i2", ("land beside a river",), (), ()),
+        ],
+        relations=[],
+    )
+
+
+def _example(doc, genre, gold, features, terms):
+    return WordSenseExample(
+        document_id=doc,
+        genre=genre,
+        sentence_id=doc + "-s1",
+        token_index=1,
+        lemma="bank",
+        part_of_speech="n",
+        gold_synset_id=gold,
+        context_terms=tuple(terms),
+        context_features=tuple(features),
+    )
+
+
+def test_penn_tags_map_only_supported_content_pos():
+    assert penn_to_wordnet_pos("NNP") == "n"
+    assert penn_to_wordnet_pos("VBD") == "v"
+    assert penn_to_wordnet_pos("JJS") == "a"
+    assert penn_to_wordnet_pos("RB") == "r"
+    assert penn_to_wordnet_pos("IN") is None
+    assert penn_to_wordnet_pos("") is None
+
+
+def test_semcor_teanga_annotations_are_read_as_sparse_zero_based_indices():
+    document = {
+        "_meta": {"text": {"type": "characters"}},
+        "sentence-a": {
+            "text": "The bank approved the loan beside the river.",
+            "tokens": [[0, 3], [4, 8], [9, 17], [18, 21], [22, 26], [27, 33], [34, 37], [38, 43]],
+            "lemmas": ["the", "bank", "approve", "the", "loan", "beside", "the", "river"],
+            "pos": ["DT", "NN", "VBD", "DT", "NN", "IN", "DT", "NN"],
+            "oewn_key": [[1, "finance"], [2, "approve"], [4, "loan"], [7, "river"]],
+        },
+    }
+    examples, stats = examples_from_semcor_document(
+        document, document_id="br-a01", genre="press_reportage"
+    )
+    assert len(examples) == 4
+    bank = examples[0]
+    assert bank.lemma == "bank"
+    assert bank.part_of_speech == "n"
+    assert bank.gold_synset_id == "finance"
+    assert "river" in bank.context_terms
+    assert "w:river" in bank.context_features
+    assert stats["annotations"] == 4
+
+
+def test_document_splits_are_stable_and_do_not_split_one_source_document():
+    examples = [
+        _example("br-a01", "press_reportage", "finance", ["w:deposit"], ["deposit"]),
+        _example("br-a01", "press_reportage", "finance", ["w:money"], ["money"]),
+        _example("br-a02", "fiction_general", "river", ["w:water"], ["water"]),
+    ]
+    first = split_examples_by_document(examples)
+    second = split_examples_by_document(examples)
+    assert first == second
+    assignment = {
+        (document, genre): document_split(document, genre)
+        for document, genre in [("br-a01", "press_reportage"), ("br-a02", "fiction_general")]
+    }
+    for name, rows in first.items():
+        assert all(assignment[(row.document_id, row.genre)] == name for row in rows)
+
+
+def test_sparse_context_model_uses_context_and_returns_only_wordnet_candidates():
+    graph = _graph()
+    train = [
+        _example(f"finance-{i}", "press_reportage", "finance", ["w:deposit", "w:loan"], ["deposit", "loan"])
+        for i in range(5)
+    ] + [
+        _example(f"river-{i}", "fiction_general", "river", ["w:water", "w:shore"], ["water", "shore"])
+        for i in range(3)
+    ]
+    model = SparseSenseDisambiguator()
+    model.fit(train, graph)
+
+    finance = _example("new-finance", "learned", "finance", ["w:deposit", "w:loan"], ["deposit", "loan"])
+    river = _example("new-river", "learned", "river", ["w:water", "w:shore"], ["water", "shore"])
+    finance_prediction = model.predict(finance, graph, method="contextual_nb")
+    river_prediction = model.predict(river, graph, method="contextual_nb")
+    assert finance_prediction.top_synset_id == "finance"
+    assert river_prediction.top_synset_id == "river"
+    assert {item[0] for item in finance_prediction.ranked_synsets} <= {"finance", "river"}
+
+
+def test_model_abstains_when_no_training_candidates_exist():
+    graph = _graph()
+    model = SparseSenseDisambiguator()
+    sample = _example("unseen", "humor", "finance", ["w:cash"], ["cash"])
+    prediction = model.predict(sample, graph, method="contextual_nb")
+    assert prediction.top_synset_id is None
+    assert prediction.status == "no_training_examples"
+
+
+def test_dev_threshold_uses_only_validation_predictions_and_enforces_minimum_support():
+    examples = [
+        _example(f"dev-{index}", "press_reportage", "finance", [], [])
+        for index in range(200)
+    ]
+    predictions = []
+    for index in range(200):
+        correct = index < 140 if index < 150 else index < 170
+        confidence = 0.95 if index < 150 else 0.55
+        predictions.append(type("Prediction", (), {
+            "top_synset_id": "finance" if correct else "river",
+            "confidence": confidence,
+        })())
+    calibration = choose_precision_threshold(
+        examples, predictions, target_precision=0.90, min_predictions=100
+    )
+    assert calibration["target_met"]
+    assert calibration["threshold"] == 0.95
+    assert calibration["precision"] == (140 / 150)

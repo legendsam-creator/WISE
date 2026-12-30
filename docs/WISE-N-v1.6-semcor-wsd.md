@@ -1,0 +1,51 @@
+# WISE-N v1.6-B — SemCor contextual word-sense-selection prototype
+
+**Status:** initial non-neural WSD prototype; the held-out CI report determines whether the current model meets its proposed acceptance threshold. This is not a claim of reliable word-sense selection across all English.
+
+## Source and license
+
+- Corpus: [Global WordNet SemCor](https://github.com/globalwordnet/semcor), a reannotated SemCor fork aligned to current Open English WordNet releases.
+- Pinned repository revision: `8512d600358e22e383a777d22872b42f4487bcaf`.
+- Format: Teanga YAML, one file per Brown Corpus source document; `oewn_key` is a sparse list of zero-based token-index / OEWN synset-ID pairs.
+- Corpus license notice: CC BY 4.0 for the reannotation, with underlying Princeton WordNet license terms. Attribute both Princeton WordNet/SemCor contributors and the Open English WordNet team.
+- The source says the text is a subset of the Brown Corpus. Do not treat the annotation license as blanket permission to redistribute all source text. CI processes the pinned corpus transiently and uploads aggregate metrics only.
+
+## Implemented baseline
+
+`wise_n/word_sense_v16.py` implements:
+- Penn Treebank POS to OEWN POS mapping for nouns, verbs, adjectives and adverbs.
+- Candidate generation from the current OEWN 2026 lexical graph. A gold label is eligible only when it is among the lemma/POS candidates; mismatches are reported as candidate-coverage failures.
+- A most-frequent-sense (MFS) baseline.
+- The existing WordNet gloss-overlap ranker, reported as a heuristic baseline rather than a probability.
+- A transparent sparse Naive Bayes context model over lemma/POS-local bag, position and POS features. It has no embedding, pretrained checkpoint or neural parameters.
+- Separate train, development and test partitions assigned by stable SHA-256 hashes of source-document IDs. Sentences from one Brown document cannot leak between partitions.
+- Confidence threshold selection on the development split only. The frozen test split is never used to select the threshold.
+- Explicit abstention when there is no candidate or no learned evidence for the lemma/POS.
+
+The output prediction is a lexical result only. It is not executable TaskIR and does not authorize an action.
+
+## Metrics
+
+The report includes document and annotation counts, target-synset candidate coverage, seen/unseen lemma/POS counts, top-1 accuracy, macro-F1, mean reciprocal rank, POS/genre slices, expected calibration error, and selective precision/coverage after development-only threshold selection.
+
+The proposed WSD release gate remains at least 90% precision at 50% coverage, measured on held-out data. It is reported honestly as met or not met; the CI integrity test does not force an artificially high score. A result below the gate means the prototype remains research-only.
+
+## Limitations
+
+- SemCor is a finite Brown Corpus sample and is not representative of all English domains, dialects, conversational speech or modern technical text.
+- This stage predicts annotated content-word senses. It does not understand complete sentences or resolve discourse/coreference.
+- The model uses local lexical context and POS, not a full syntactic parser or discourse model.
+- WordNet candidate coverage is not guaranteed for every SemCor label. Missing target synsets are reported, not silently mapped.
+- Gloss overlap is not calibrated. Sparse Naive Bayes is a baseline, not a universal or human-level disambiguator.
+- No corpus sentence text or raw dataset file is committed or uploaded.
+
+## Reproduction
+
+Install the ordinary WISE requirements and `requirements-wsd.txt`, then run:
+
+```bash
+python -m benchmarks.semcor_wsd_v16 \
+  --semcor-root /path/to/semcor/data \
+  --wordnet /path/to/english-wordnet-2026.xml.gz \
+  --output results/wise_v16_semcor_wsd_report.json
+```

@@ -1,6 +1,6 @@
 # WISE-N v1.6 research plan — open-domain English, word senses and etymology
 
-**Status:** research plan only. None of the v1.6 capabilities below is implemented or validated yet.
+**Status:** research program. The first v1.6-B SemCor word-sense-selection prototype and document-held-out CI harness are implemented on `development`; its measured results and acceptance-gate status are produced by Actions. The parser, discourse/meaning graph and etymology layers remain research objectives.
 
 ## 1. What “unrestricted English understanding” can and cannot mean
 
@@ -146,3 +146,11 @@ A release claim must name the benchmark version, number of examples, source/genr
 - Do not bundle third-party text or databases just because a parsing tool is MIT-licensed.
 - Preserve the v1.5 non-neural route and backward-compatible TaskIR. Any future model-based comparison must be separate, pinned, optional and explicitly approved.
 - Report failed experiments, errors, memory, runtime, coverage and abstention. Do not adjust thresholds after observing the final test set.
+
+### First v1.6-B implementation on the development branch
+
+The initial non-neural prototype is in `wise_n/word_sense_v16.py` and `benchmarks/semcor_wsd_v16.py`. It uses the reannotated Global WordNet SemCor `oewn_key` layer aligned to OEWN synset IDs. Source documents are split deterministically into train/development/test partitions before fitting; all sentences from one Brown source document remain in one partition.
+
+It compares most-frequent-sense, the existing gloss-overlap ranking, and a sparse contextual Naive Bayes scorer over local lemma/POS features. Confidence thresholds are chosen on development documents only, then applied unchanged to the held-out test documents. The report includes candidate coverage, top-1 accuracy, MRR, macro-F1, POS/genre slices, calibration, and selective precision/coverage. The model can abstain when it lacks a trained candidate.
+
+This is an initial WSD research baseline, not reliable universal sense selection. SemCor text is fetched transiently in CI, and only aggregate metrics are uploaded; its CC BY 4.0 reannotation notice and underlying Princeton WordNet license are preserved, while source-text redistribution rights remain a separate review item.

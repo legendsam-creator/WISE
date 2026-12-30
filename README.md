@@ -288,3 +288,7 @@ The WordNet audit verifies the pinned 2026 XML asset by SHA-256 and does not com
 ## WISE-N v1.6 research direction — open-domain English
 
 The next research stage is specified in [the v1.6 open-English research plan](docs/WISE-N-v1.6-open-english-research-plan.md). It separates open-domain meaning analysis, contextual word-sense selection, real parsing and evidence-backed etymology. These are planned capabilities, not current validated features. The plan preserves WISE's non-neural default and requires independent evaluation, provenance and abstention before execution.
+
+## WISE-N v1.6-B — SemCor word-sense-selection prototype
+
+The `development` branch now contains an initial non-neural contextual WSD prototype. It compares most-frequent-sense, WordNet gloss overlap and sparse contextual Naive Bayes using document-held-out SemCor annotations aligned to Open English WordNet 2026. Confidence thresholds are selected on the development split, not the held-out test split. The CI job uploads aggregate metrics only; the corpus text is not committed or distributed by WISE. See [the v1.6-B evaluation protocol](docs/WISE-N-v1.6-semcor-wsd.md). This stage does not establish universal or human-level word-sense selection.

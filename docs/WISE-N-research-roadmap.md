@@ -66,3 +66,7 @@ Release gates:
 The next stage targets open-domain English generalisation, context-sensitive word-sense selection and source-backed etymology. It does not claim that literal unrestricted understanding can be proven by a finite benchmark. Work is split into independent syntax, sense-selection, compositional-meaning and historical-lexicon gates.
 
 See [the v1.6 open-English research plan](WISE-N-v1.6-open-english-research-plan.md) for architecture, candidate datasets, data-rights checks, metrics and acceptance thresholds. This is a research plan, not a statement that v1.6 capabilities already exist.
+
+### v1.6-B — initial contextual word-sense-selection prototype
+
+The development branch now includes a non-neural SemCor-based WSD prototype. It compares MFS, WordNet gloss overlap and sparse contextual Naive Bayes on source-document-held-out splits. Confidence selection uses development documents only; the test split is frozen. The CI report records candidate coverage, accuracy, ranking, calibration and selective risk/coverage. This is a research baseline, not yet a reliable all-English disambiguator.
