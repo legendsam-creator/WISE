@@ -194,6 +194,10 @@ class MorphemeRuleLearner:
     def fit_sentences(self, sentences: Sequence[ConlluSentence]) -> "MorphemeRuleLearner":
         for sentence in sentences:
             for token in sentence.tokens:
+                if not _WORD_RE.fullmatch(token.form.casefold()):
+                    continue
+                if not _WORD_RE.fullmatch(token.lemma.casefold()):
+                    continue
                 self.observe(token.form, token.lemma, token.features)
         return self
 
@@ -465,11 +469,15 @@ class EnglishLinguisticAnalyzer:
             predicted = self.morphology.predict(normalized)
             if self.lexicon is not None:
                 decision, selected_lemma = self.lexicon.resolve_with_lemma(normalized, text)
-                if decision.label is not None and selected_lemma is not None:
-                    predicted = next(
-                        (item for item in candidates if item.lemma == selected_lemma),
-                        predicted,
-                    )
+                if decision.label is not None:
+                    if selected_lemma is None:
+                        # Exact lexical forms are not also re-annotated as inflections.
+                        predicted = None
+                    else:
+                        predicted = next(
+                            (item for item in candidates if item.lemma == selected_lemma),
+                            predicted,
+                        )
             if predicted is None:
                 lemma = normalized if not candidates else None
                 confidence = 1.0 if not candidates else 0.0
@@ -511,8 +519,10 @@ class MorphologyAwareLexicon:
     def resolve_with_lemma(
         self, surface: str, context: str = ""
     ) -> tuple[LexicalDecision, str | None]:
+        normalized = surface.strip().casefold()
+        exact_entries = getattr(self.lexicon, "_label_counts", {})
         direct = self.lexicon.resolve(surface, context)
-        if direct.label is not None:
+        if normalized in exact_entries and direct.label is not None:
             return direct, None
         candidates = self.morphology.candidates(surface)
         resolved: dict[str, tuple[LexicalDecision, MorphologyCandidate]] = {}
@@ -531,8 +541,9 @@ class MorphologyAwareLexicon:
         if len(resolved) > 1:
             confidence = max(item[0].confidence for item in resolved.values())
             return LexicalDecision(None, confidence, "ambiguous_morphology"), None
-        if candidates and direct.status == "unknown":
-            return LexicalDecision(None, 0.0, "unresolved_morphology"), None
+        if candidates:
+            if direct.label is not None or direct.status == "unknown":
+                return LexicalDecision(None, direct.confidence, "unresolved_morphology"), None
         return direct, None
 
     def resolve(self, surface: str, context: str = "") -> LexicalDecision:
