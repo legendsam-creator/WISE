@@ -37,14 +37,14 @@ def _build_split(records, analyzer, grounder, *, exclude_current_document):
         exclude_current_document=exclude_current_document,
     )
     cases = []
-    lookup = {}
+    lookup = defaultdict(list)
     gold_pairs = []
     for sentence in prepared:
         sentence_cases = build_lenticular_cases((sentence,))
         for case in sentence_cases:
             left_key, right_key = case.participants[0].participant_id, case.participants[1].participant_id
             prefix = (sentence.record.document_id, sentence.record.sentence_id)
-            lookup[prefix + (left_key, right_key)] = case
+            lookup[prefix + (left_key, right_key)].append(case)
             cases.append(case)
         for left, relation, right, evidence_id in sentence.relation_indices:
             left_key = sentence.mentions[left].profile.concept_id
@@ -58,14 +58,31 @@ def _build_split(records, analyzer, grounder, *, exclude_current_document):
                 evidence_id,
                 sentence,
             ))
-    return {"prepared": prepared, "cases": tuple(cases), "lookup": lookup, "gold_pairs": tuple(gold_pairs)}
+    return {
+        "prepared": prepared,
+        "cases": tuple(cases),
+        "lookup": {key: tuple(value) for key, value in lookup.items()},
+        "gold_pairs": tuple(gold_pairs),
+    }
 
 
 def _split_metrics(split, learned_signatures, *, name):
     cases = split["cases"]
-    view_counts = [len(case.views) for case in cases]
-    pairs_with_views = sum(count > 0 for count in view_counts)
-    multi_view_pairs = sum(count > 1 for count in view_counts)
+    pair_cases = tuple(split["lookup"].values())
+    pair_view_counts = [
+        sum(len(case.views) for case in cases_for_pair)
+        for cases_for_pair in pair_cases
+    ]
+    pairs_with_views = sum(
+        any(case.views for case in cases_for_pair)
+        for cases_for_pair in pair_cases
+    )
+    # A pair is multi-view only when one predicate frame has alternatives;
+    # separate predicates are potentially coexisting facts, not ambiguity.
+    multi_view_pairs = sum(
+        any(len(case.views) > 1 for case in cases_for_pair)
+        for cases_for_pair in pair_cases
+    )
     gold_with_view = 0
     gold_with_multiple_views = 0
     gold_with_supported_signature = 0
@@ -76,15 +93,20 @@ def _split_metrics(split, learned_signatures, *, name):
         "pairs_with_training_supported_signature": 0,
     })
     for document_id, sentence_id, left_id, right_id, relation, _evidence_id, _sentence in split["gold_pairs"]:
-        case = split["lookup"].get((document_id, sentence_id, left_id, right_id))
-        if case is None:
+        pair_cases_for_gold = split["lookup"].get(
+            (document_id, sentence_id, left_id, right_id), ()
+        )
+        if not pair_cases_for_gold:
             continue
+        views = tuple(
+            view for case in pair_cases_for_gold for view in case.views
+        )
         per_relation[relation]["gold_relation_pairs"] += 1
-        has_view = bool(case.views)
-        has_multiple = len(case.views) > 1
+        has_view = bool(views)
+        has_multiple = any(len(case.views) > 1 for case in pair_cases_for_gold)
         supported = any(
             view.signature_key in learned_signatures.get(relation, set())
-            for view in case.views
+            for view in views
         )
         gold_with_view += int(has_view)
         gold_with_multiple_views += int(has_multiple)
@@ -103,13 +125,15 @@ def _split_metrics(split, learned_signatures, *, name):
         )
     return {
         "split": name,
-        "directed_participant_pairs": len(cases),
+        "directed_participant_pairs": len(pair_cases),
         "pairs_with_any_view": pairs_with_views,
-        "pairs_with_any_view_coverage": pairs_with_views / len(cases) if cases else 0.0,
+        "pairs_with_any_view_coverage": pairs_with_views / len(pair_cases) if pair_cases else 0.0,
         "pairs_with_multiple_views": multi_view_pairs,
-        "multiple_view_rate": multi_view_pairs / len(cases) if cases else 0.0,
-        "total_candidate_views": sum(view_counts),
-        "maximum_views_for_one_pair": max(view_counts, default=0),
+        "multiple_view_rate": multi_view_pairs / len(pair_cases) if pair_cases else 0.0,
+        "total_candidate_views": sum(pair_view_counts),
+        "maximum_views_for_one_predicate_frame": max(
+            (len(case.views) for case in cases), default=0
+        ),
         "gold_relation_pairs": gold_count,
         "gold_pairs_with_any_view": gold_with_view,
         "gold_pair_view_coverage": gold_with_view / gold_count if gold_count else 0.0,
