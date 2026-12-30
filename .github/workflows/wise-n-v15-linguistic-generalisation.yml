@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: wise-n-v15-baseline-${{ github.ref }}
+  group: wise-n-v15-baseline-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
 jobs:
