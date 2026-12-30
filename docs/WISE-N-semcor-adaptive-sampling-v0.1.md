@@ -19,6 +19,12 @@ sentence understanding or general English competence.
   or individual sense annotation.
 - Only training documents are selectable. The active selector does not inspect
   labels for examples still in the unlabelled pool.
+- Examples whose lemma/POS has no OEWN candidate set remain in the dataset and
+  coverage denominator, but cannot be queried by this WSD learner. Examples
+  with a non-empty candidate set but a gold sense absent from that set remain
+  in the selectable pool and are counted as learner candidate misses after
+  their labels are revealed. This distinction is based on the inventory, not
+  on filtering by gold labels.
 - Development metrics are reported at each fixed learning-curve budget.
 - The primary frozen-test checkpoint is fixed at 10% of eligible training
   annotations before the run. A second full-training checkpoint provides a
