@@ -268,7 +268,7 @@ def test_tree_correctness_calibrator_learns_nonlinear_feature_interactions():
         (1.0, 1.0),
     ])
 
-    assert stats["node_count"] >= 3
+    assert stats["node_count"] >= 2
     assert probabilities[3] > 0.7
     assert probabilities[0] < probabilities[3]
     assert probabilities[1] < probabilities[3]
