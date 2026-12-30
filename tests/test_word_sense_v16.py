@@ -746,6 +746,42 @@ def test_verb_role_index_keeps_sense_level_compatibility_and_source_direction():
     assert graph._wise_verb_role_relation_stats["by_level"] == {"sense": 1}
 
 
+def test_verb_role_matching_uses_discounted_one_hop_noun_hypernyms():
+    graph = WordNetLexicalGraph(
+        version="2026", license="CC BY 4.0",
+        entries=[
+            LexicalEntry("cook-v", "cook", "v"),
+            LexicalEntry("chef-n", "chef", "n"),
+            LexicalEntry("professional-n", "professional", "n"),
+        ],
+        senses=[
+            LexicalSense("cook-prepare", None, "cook-v", "cook", "v", "cook-prepare"),
+            LexicalSense("cook-heat", None, "cook-v", "cook", "v", "cook-heat"),
+            LexicalSense("chef-person", None, "chef-n", "chef", "n", "chef-person"),
+            LexicalSense("professional-person", None, "professional-n", "professional", "n", "professional-person"),
+        ],
+        synsets=[
+            WordNetSynset("cook-prepare", "v", "i1", ("prepare food",), (), ()),
+            WordNetSynset("cook-heat", "v", "i2", ("apply heat",), (), ()),
+            WordNetSynset("chef-person", "n", "i3", ("a professional cook",), (), ()),
+            WordNetSynset("professional-person", "n", "i4", ("a trained person",), (), ()),
+        ],
+        relations=[
+            WordNetRelation("cook-prepare", "professional-person", "agent", "sense", "sense"),
+            WordNetRelation("chef-person", "professional-person", "hypernym", "synset", "synset"),
+        ],
+    )
+    example = WordSenseExample(
+        document_id="hypernym-role", genre="learned", sentence_id="hypernym-role-s1",
+        token_index=1, lemma="cook", part_of_speech="v", gold_synset_id="cook-prepare",
+        context_terms=(), context_features=("vrel:subj:chef", "vrel:voice:active_or_unknown"),
+    )
+    scores = _verb_role_relation_scores(graph, example)
+    assert 0.0 < scores["cook-prepare"] < 1.0
+    assert scores["cook-heat"] == 0.0
+
+
+
 def test_missing_wordnet_role_link_does_not_dilute_supported_participant():
     graph = WordNetLexicalGraph(
         version="2026", license="CC BY 4.0",
@@ -796,7 +832,7 @@ def test_word_sense_prediction_maps_to_non_executable_semantic_frame():
         prediction,
         source="wise-n-wsd",
         calibrated_confidence=0.94,
-        accepted=True,
+        acceptance_threshold=0.90,
         surface="runs",
         start=4,
         end=8,
@@ -805,6 +841,7 @@ def test_word_sense_prediction_maps_to_non_executable_semantic_frame():
     assert frame.executable is False
     assert frame.confidence == 0.94
     assert frame.task["accepted"] is True
+    assert frame.task["acceptance_threshold"] == 0.90
     assert frame.task["ranked_synsets"][0]["synset_id"] == "run-manage"
     assert frame.evidence[0].label == "word_sense:run:run-manage"
     restored = SemanticFrame.from_dict(frame.to_dict())
@@ -822,7 +859,7 @@ def test_unaccepted_word_sense_remains_unresolved_and_unexecutable():
         prediction,
         source="wise-n-wsd",
         calibrated_confidence=0.72,
-        accepted=False,
+        acceptance_threshold=0.80,
         surface="bank",
         start=10,
         end=14,
@@ -830,7 +867,7 @@ def test_unaccepted_word_sense_remains_unresolved_and_unexecutable():
     assert frame.executable is False
     assert frame.confidence == 0.0
     assert not frame.evidence
-    assert frame.unresolved[0].reason == "not_accepted_by_calibrated_wsd_gate"
+    assert frame.unresolved[0].reason == "below_calibrated_acceptance_threshold"
 
 
 def test_word_sense_frame_rejects_uncalibrated_acceptance_and_unsorted_candidates():
@@ -839,12 +876,22 @@ def test_word_sense_frame_rejects_uncalibrated_acceptance_and_unsorted_candidate
         (("bank-finance", 0.7), ("bank-river", 0.3)),
         0.7, "ranked_candidates",
     )
-    try:
-        SemanticFrame.from_word_sense_prediction(prediction, "wise-n-wsd", accepted=True)
-    except ValueError as error:
-        assert "calibrated_confidence" in str(error)
-    else:
-        raise AssertionError("uncalibrated WSD acceptance was not rejected")
+    frame_without_threshold = SemanticFrame.from_word_sense_prediction(
+        prediction,
+        "wise-n-wsd",
+        calibrated_confidence=0.99,
+    )
+    assert frame_without_threshold.task["accepted"] is False
+    assert frame_without_threshold.executable is False
+
+    below_threshold = SemanticFrame.from_word_sense_prediction(
+        prediction,
+        "wise-n-wsd",
+        calibrated_confidence=0.89,
+        acceptance_threshold=0.90,
+    )
+    assert below_threshold.task["accepted"] is False
+    assert below_threshold.executable is False
 
     invalid_task = {
         "schema": WORD_SENSE_PREDICTION_SCHEMA,
@@ -857,15 +904,19 @@ def test_word_sense_frame_rejects_uncalibrated_acceptance_and_unsorted_candidate
             {"synset_id": "bank-river", "score": 0.7},
         ],
         "status": "ranked_candidates",
-        "accepted": False,
-        "calibrated_confidence": None,
+        "accepted": True,
+        "calibrated_confidence": 0.95,
+        "acceptance_threshold": None,
     }
     try:
         SemanticFrame(task=invalid_task, source="test", confidence=0.0)
     except ValueError as error:
-        assert "descending score" in str(error)
+        assert (
+            "acceptance threshold" in str(error)
+            or "descending score" in str(error)
+        )
     else:
-        raise AssertionError("unordered word-sense ranking was accepted")
+        raise AssertionError("invalid word-sense acceptance or ranking was accepted")
 
 
 def test_batched_pos_correctness_probabilities_matches_full_batch():

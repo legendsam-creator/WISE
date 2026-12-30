@@ -762,18 +762,14 @@ def _verb_role_relation_index(
 
 
 
-def _verb_role_relation_scores(
+
+def _verb_role_relation_score_details(
     graph: WordNetLexicalGraph,
     example: WordSenseExample,
-) -> dict[str, float]:
-    """Score verb candidates using observed noun lemmas and indexed role links.
-
-    Participants with no role link to any candidate verb sense are omitted
-    from normalization. Missing WordNet edges are unknown, not negative
-    evidence, and therefore must not dilute a link that is actually present.
-    """
+) -> tuple[dict[str, float], dict[str, bool]]:
+    """Score verbs with direct participant senses and discounted one-hop hypernyms."""
     if example.part_of_speech != "v":
-        return {}
+        return {}, {"direct_match": False, "hypernym_match": False}
 
     passive = "vrel:voice:passive" in example.context_features
     observed: dict[tuple[str, tuple[tuple[str, float], ...]], None] = {}
@@ -810,7 +806,7 @@ def _verb_role_relation_scores(
                 add_observation(participant_lemma, (("source", 0.80),))
 
     if not observed:
-        return {}
+        return {}, {"direct_match": False, "hypernym_match": False}
 
     role_index = _verb_role_relation_index(graph)
     verb_sense_cache = getattr(graph, "_wise_verb_role_candidate_cache", None)
@@ -831,76 +827,142 @@ def _verb_role_relation_scores(
         noun_sense_cache = {}
         setattr(graph, "_wise_verb_role_noun_cache", noun_sense_cache)
 
-    observations: list[tuple[frozenset[str], tuple[tuple[str, float], ...], float]] = []
+    # Map each observed noun to direct synsets (weight 1.0) and one-hop
+    # hypernyms (weight 0.35). No multi-hop expansion is performed.
+    observations: list[
+        tuple[dict[str, float], tuple[tuple[str, float], ...], float]
+    ] = []
     possible_total = 0.0
     for participant_lemma, role_options in observed:
-        noun_synsets = noun_sense_cache.get(participant_lemma)
-        if noun_synsets is None:
-            noun_synsets = frozenset(
-                sense.synset_id
-                for sense in graph.senses_for(participant_lemma, "n")
-                if sense.synset_id in graph.synsets
-            )
-            noun_sense_cache[participant_lemma] = noun_synsets
-        if not noun_synsets:
+        cached = noun_sense_cache.get(participant_lemma)
+        if cached is None:
+            participant_weights: dict[str, float] = {}
+            direct_synsets: set[str] = set()
+            for sense in graph.senses_for(participant_lemma, "n"):
+                if sense.synset_id not in graph.synsets:
+                    continue
+                direct_synsets.add(sense.synset_id)
+                participant_weights[sense.synset_id] = 1.0
+                for related, depth in graph.related_synsets(
+                    sense.sense_id, relation="hypernym", max_hops=1
+                ):
+                    if related.part_of_speech == "n":
+                        participant_weights[related.synset_id] = max(
+                            participant_weights.get(related.synset_id, 0.0),
+                            0.35 if depth == 1 else 0.20,
+                        )
+            cached = (participant_weights, len(direct_synsets))
+            noun_sense_cache[participant_lemma] = cached
+
+        participant_weights, direct_sense_count = cached
+        if not participant_weights:
             continue
 
-        # A role observation is informative only if at least one candidate
-        # verb sense has a recorded link to one of the participant's possible
-        # noun synsets. Otherwise the missing edge is neutral.
+        # A missing role edge is neutral. Keep an observation only if at least
+        # one candidate verb sense links to one of its direct/hypernym concepts.
         linked = any(
-            noun_synsets.intersection(candidate_roles.get(role, ()))
+            participant_weights.keys() & candidate_roles.get(role, set())
             for candidate_roles in candidate_roles_by_synset.values()
             for role, _ in role_options
         )
         if not linked:
             continue
 
-        # Preserve ambiguity without turning all noun senses into equal votes.
-        ambiguity_discount = max(0.35, 1.0 / (len(noun_synsets) ** 0.5))
-        observations.append((noun_synsets, role_options, ambiguity_discount))
+        ambiguity_discount = max(
+            0.35, 1.0 / (max(1, direct_sense_count) ** 0.5)
+        )
+        observations.append((participant_weights, role_options, ambiguity_discount))
         possible_total += max(weight for _, weight in role_options)
 
     if not observations or possible_total <= 0.0:
-        return {}
+        return {}, {"direct_match": False, "hypernym_match": False}
 
     scores: dict[str, float] = {}
+    direct_match = False
+    hypernym_match = False
     for synset_id, candidate_roles in candidate_roles_by_synset.items():
         matched = 0.0
-        for participant_synsets, role_options, ambiguity_discount in observations:
-            best_match = max(
-                (
-                    weight * ambiguity_discount
-                    for role, weight in role_options
-                    if participant_synsets.intersection(candidate_roles.get(role, ()))
-                ),
-                default=0.0,
-            )
-            matched += best_match
+        for participant_weights, role_options, ambiguity_discount in observations:
+            best_match = 0.0
+            for role, role_weight in role_options:
+                linked_participants = participant_weights.keys() & candidate_roles.get(role, set())
+                for participant_synset in linked_participants:
+                    support_weight = participant_weights[participant_synset]
+                    best_match = max(best_match, role_weight * support_weight)
+                    if support_weight >= 0.999:
+                        direct_match = True
+                    else:
+                        hypernym_match = True
+            matched += best_match * ambiguity_discount
         score = matched / possible_total
         scores[synset_id] = max(scores.get(synset_id, 0.0), score)
-    return scores
+
+    return scores, {
+        "direct_match": direct_match,
+        "hypernym_match": hypernym_match,
+    }
+
+
+def _verb_role_relation_scores(
+    graph: WordNetLexicalGraph,
+    example: WordSenseExample,
+) -> dict[str, float]:
+    """Compatibility wrapper returning only candidate role scores."""
+    return _verb_role_relation_score_details(graph, example)[0]
+
+
+
+def _mean_reciprocal_rank(
+    examples: list[WordSenseExample],
+    predictions: list[SensePrediction],
+) -> float | None:
+    if len(examples) != len(predictions):
+        raise ValueError("examples and predictions must have equal length")
+    reciprocal_total = 0.0
+    answered = 0
+    for example, prediction in zip(examples, predictions):
+        if prediction.top_synset_id is None:
+            continue
+        answered += 1
+        for rank, (synset_id, _) in enumerate(prediction.ranked_synsets, start=1):
+            if synset_id == example.gold_synset_id:
+                reciprocal_total += 1.0 / rank
+                break
+    return reciprocal_total / answered if answered else None
 
 
 def _verb_role_relation_diagnostics(
     graph: WordNetLexicalGraph,
     examples: list[WordSenseExample],
     model: "SparseSenseDisambiguator",
+    base_parameters: dict[str, Any],
 ) -> dict[str, Any]:
-    """Aggregate role-evidence coverage/discrimination on development examples only."""
+    """Measure role coverage and ranking effects on development examples only."""
     stats = {
         "development_selection_only": True,
         "verb_examples": 0,
         "verb_examples_with_role_features": 0,
         "examples_with_candidate_role_match": 0,
+        "examples_with_direct_role_match": 0,
+        "examples_with_hypernym_role_match": 0,
         "examples_with_discriminative_candidate_scores": 0,
         "candidate_sense_scores": 0,
         "nonzero_candidate_sense_scores": 0,
+        "examples_with_role_weighted_top1_change": 0,
+        "top1_changes_to_gold": 0,
+        "top1_changes_from_gold": 0,
+        "ranking_examples_evaluated": 0,
+        "base_mean_reciprocal_rank": 0.0,
+        "role_mean_reciprocal_rank": 0.0,
+        "mean_role_mrr_delta": 0.0,
         "mean_max_candidate_role_score": 0.0,
         "max_candidate_role_score": 0.0,
         "observed_role_feature_types": Counter(),
     }
     max_score_total = 0.0
+    base_rr_total = 0.0
+    role_rr_total = 0.0
+
     for example in examples:
         if example.part_of_speech != "v":
             continue
@@ -920,7 +982,12 @@ def _verb_role_relation_diagnostics(
             if len(parts) > 1:
                 stats["observed_role_feature_types"][parts[1]] += 1
 
-        scores = _verb_role_relation_scores(graph, example)
+        scores, match_modes = _verb_role_relation_score_details(graph, example)
+        if match_modes["direct_match"]:
+            stats["examples_with_direct_role_match"] += 1
+        if match_modes["hypernym_match"]:
+            stats["examples_with_hypernym_role_match"] += 1
+
         known = sorted(model.sense_counts.get((example.lemma, "v"), {}).keys())
         if not known:
             continue
@@ -935,13 +1002,56 @@ def _verb_role_relation_diagnostics(
         )
         if maximum > 1e-12:
             stats["examples_with_candidate_role_match"] += 1
-        if maximum - minimum > 1e-9:
-            stats["examples_with_discriminative_candidate_scores"] += 1
+        if maximum - minimum <= 1e-9:
+            continue
+
+        stats["examples_with_discriminative_candidate_scores"] += 1
+        base_prediction = model.predict(
+            example,
+            graph,
+            method="contextual_log_odds",
+            **{**base_parameters, "role_relation_weight": 0.0},
+        )
+        role_prediction = model.predict(
+            example,
+            graph,
+            method="contextual_log_odds",
+            **{**base_parameters, "role_relation_weight": 1.0},
+        )
+        base_rank = next((
+            rank for rank, (synset_id, _) in enumerate(base_prediction.ranked_synsets, start=1)
+            if synset_id == example.gold_synset_id
+        ), None)
+        role_rank = next((
+            rank for rank, (synset_id, _) in enumerate(role_prediction.ranked_synsets, start=1)
+            if synset_id == example.gold_synset_id
+        ), None)
+        base_rr = 1.0 / base_rank if base_rank is not None else 0.0
+        role_rr = 1.0 / role_rank if role_rank is not None else 0.0
+        base_rr_total += base_rr
+        role_rr_total += role_rr
+        stats["ranking_examples_evaluated"] += 1
+
+        if base_prediction.top_synset_id != role_prediction.top_synset_id:
+            stats["examples_with_role_weighted_top1_change"] += 1
+            base_correct = base_prediction.top_synset_id == example.gold_synset_id
+            role_correct = role_prediction.top_synset_id == example.gold_synset_id
+            if role_correct and not base_correct:
+                stats["top1_changes_to_gold"] += 1
+            elif base_correct and not role_correct:
+                stats["top1_changes_from_gold"] += 1
 
     matched_examples = stats["examples_with_candidate_role_match"]
     stats["mean_max_candidate_role_score"] = (
         max_score_total / matched_examples if matched_examples else 0.0
     )
+    ranking_examples = stats["ranking_examples_evaluated"]
+    if ranking_examples:
+        stats["base_mean_reciprocal_rank"] = base_rr_total / ranking_examples
+        stats["role_mean_reciprocal_rank"] = role_rr_total / ranking_examples
+        stats["mean_role_mrr_delta"] = (
+            role_rr_total - base_rr_total
+        ) / ranking_examples
     stats["observed_role_feature_types"] = dict(stats["observed_role_feature_types"])
     return stats
 
@@ -2354,6 +2464,9 @@ def evaluate_methods(
         selection_trials.append({
             "parameters": dict(parameters),
             "development_top1_accuracy": accuracy,
+            "development_mrr": mrr,
+            "development_mrr_change_vs_base": mrr - base_mrr,
+            "development_verb_mrr": verb_mrr,
             "development_verb_top1_accuracy": verb_accuracy,
             "development_macro_pos_accuracy": macro_pos_accuracy,
             "development_beats_mfs": beats_mfs,
@@ -2388,6 +2501,19 @@ def evaluate_methods(
         selection_dev, base_role_predictions, graph, model.training_keys
     )
     base_accuracy = base_role_metrics["top1_accuracy"] or 0.0
+    base_mrr = base_role_metrics.get("mean_reciprocal_rank") or 0.0
+    base_verb_examples = [
+        example for example in selection_dev
+        if example.part_of_speech == "v"
+    ]
+    base_verb_predictions = [
+        prediction for example, prediction in zip(selection_dev, base_role_predictions)
+        if example.part_of_speech == "v"
+    ]
+    base_verb_mrr = _mean_reciprocal_rank(
+        base_verb_examples, base_verb_predictions
+    ) or 0.0
+    del base_verb_examples, base_verb_predictions
     base_verb_accuracy = (
         base_role_metrics.get("by_pos", {}).get("v", {}).get("top1_accuracy") or 0.0
     )
@@ -2400,11 +2526,14 @@ def evaluate_methods(
     selected_role_relation_weight = 0.0
     selected_role_rank = (
         float(base_accuracy > mfs_selection_accuracy + 1e-12),
+        float(base_mrr), float(base_verb_mrr),
         float(base_verb_accuracy), float(base_macro_pos), float(base_accuracy),
     )
     role_relation_trials.append({
         "weight": 0.0,
         "development_top1_accuracy": base_accuracy,
+        "development_mrr": base_mrr,
+        "development_verb_mrr": base_verb_mrr,
         "development_verb_top1_accuracy": base_verb_accuracy,
         "development_macro_pos_accuracy": base_macro_pos,
         "beats_mfs": base_accuracy > mfs_selection_accuracy + 1e-12,
@@ -2422,6 +2551,17 @@ def evaluate_methods(
             selection_dev, role_predictions, graph, model.training_keys
         )
         accuracy = role_metrics["top1_accuracy"] or 0.0
+        mrr = role_metrics.get("mean_reciprocal_rank") or 0.0
+        verb_examples = [
+            example for example in selection_dev
+            if example.part_of_speech == "v"
+        ]
+        verb_predictions = [
+            prediction for example, prediction in zip(selection_dev, role_predictions)
+            if example.part_of_speech == "v"
+        ]
+        verb_mrr = _mean_reciprocal_rank(verb_examples, verb_predictions) or 0.0
+        del verb_examples, verb_predictions
         verb_accuracy = (
             role_metrics.get("by_pos", {}).get("v", {}).get("top1_accuracy") or 0.0
         )
@@ -2433,8 +2573,8 @@ def evaluate_methods(
         beats_mfs = accuracy > mfs_selection_accuracy + 1e-12
         non_degrading = accuracy + 1e-12 >= base_accuracy
         rank = (
-            float(beats_mfs and non_degrading), float(verb_accuracy),
-            float(macro_pos_accuracy), float(accuracy),
+            float(beats_mfs and non_degrading), float(mrr), float(verb_mrr),
+            float(verb_accuracy), float(macro_pos_accuracy), float(accuracy),
         )
         role_relation_trials.append({
             "weight": role_weight,
@@ -2454,7 +2594,7 @@ def evaluate_methods(
     ):
         delattr(graph, "_wise_verb_role_relation_index")
     role_evidence_diagnostics = _verb_role_relation_diagnostics(
-        graph, selection_dev, model
+        graph, selection_dev, model, selected
     )
     selected = {**selected, "role_relation_weight": selected_role_relation_weight}
     timings["role_relation_dev_ablation"] = perf_counter() - role_phase_started

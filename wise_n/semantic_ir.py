@@ -256,9 +256,18 @@ def validate_task(task: dict[str, Any]) -> None:
             raise ValueError("word_sense.accepted must be boolean")
         calibrated = task.get("calibrated_confidence")
         if calibrated is not None:
-            _confidence(calibrated, "word_sense.calibrated_confidence")
-        if accepted and (top_synset_id is None or calibrated is None):
-            raise ValueError("an accepted word-sense prediction requires a candidate and calibrated confidence")
+            calibrated = _confidence(calibrated, "word_sense.calibrated_confidence")
+        threshold = task.get("acceptance_threshold")
+        if threshold is not None:
+            threshold = _confidence(threshold, "word_sense.acceptance_threshold")
+        if accepted and (
+            top_synset_id is None or calibrated is None or threshold is None
+            or calibrated + 1e-12 < threshold
+        ):
+            raise ValueError(
+                "an accepted word-sense prediction requires a candidate and "
+                "calibrated confidence meeting an explicit acceptance threshold"
+            )
         return
 
     if schema == INTENT_CLASSIFICATION_SCHEMA:
@@ -394,6 +403,7 @@ class SemanticFrame:
         )
 
 
+
     @classmethod
     def from_word_sense_prediction(
         cls,
@@ -401,16 +411,16 @@ class SemanticFrame:
         source: str,
         *,
         calibrated_confidence: float | None = None,
-        accepted: bool = False,
+        acceptance_threshold: float | None = None,
         surface: str | None = None,
         start: int | None = None,
         end: int | None = None,
     ) -> "SemanticFrame":
-        """Adapt WSD output without allowing a sense prediction to authorize execution.
+        """Adapt WSD output using an explicit calibrated selective-acceptance threshold.
 
-        ``accepted`` must be supplied by the caller only after its calibrated
-        selective-acceptance gate has passed. Raw model confidence is retained
-        only as candidate ranking data, never promoted to frame confidence.
+        The adapter derives acceptance from calibrated confidence and threshold.
+        Raw candidate scores are never treated as calibrated confidence, and a
+        WSD prediction remains non-executable regardless of acceptance.
         """
         raw_ranked = getattr(prediction, "ranked_synsets", None)
         if not isinstance(raw_ranked, (tuple, list)):
@@ -421,14 +431,21 @@ class SemanticFrame:
                 raise ValueError("each ranked_synsets item must be a (synset_id, score) pair")
             ranked.append({"synset_id": str(item[0]), "score": float(item[1])})
 
-        if not isinstance(accepted, bool):
-            raise ValueError("accepted must be boolean")
         calibrated = (
             None if calibrated_confidence is None
             else _confidence(calibrated_confidence, "calibrated_confidence")
         )
-        if accepted and calibrated is None:
-            raise ValueError("accepted WSD predictions require calibrated_confidence")
+        threshold = (
+            None if acceptance_threshold is None
+            else _confidence(acceptance_threshold, "acceptance_threshold")
+        )
+        top_synset_id = getattr(prediction, "top_synset_id", None)
+        accepted = (
+            top_synset_id is not None
+            and calibrated is not None
+            and threshold is not None
+            and calibrated + 1e-12 >= threshold
+        )
 
         span_values = (surface, start, end)
         if any(value is not None for value in span_values) and not all(
@@ -441,7 +458,6 @@ class SemanticFrame:
             if not isinstance(start, int) or not isinstance(end, int) or start < 0 or end < start:
                 raise ValueError("WSD surface span must satisfy 0 <= start <= end")
             lemma = str(getattr(prediction, "lemma", ""))
-            top_synset_id = getattr(prediction, "top_synset_id", None)
             if accepted and top_synset_id is not None:
                 evidence = (SemanticEvidence(
                     surface=surface,
@@ -452,11 +468,12 @@ class SemanticFrame:
                     source=source,
                 ),)
             else:
-                reason = (
-                    "no_candidate_sense"
-                    if top_synset_id is None
-                    else "not_accepted_by_calibrated_wsd_gate"
-                )
+                if top_synset_id is None:
+                    reason = "no_candidate_sense"
+                elif calibrated is None or threshold is None:
+                    reason = "no_calibrated_acceptance_threshold"
+                else:
+                    reason = "below_calibrated_acceptance_threshold"
                 unresolved = (UnresolvedEvidence(
                     surface=surface,
                     start=start,
@@ -470,11 +487,12 @@ class SemanticFrame:
             "lemma": getattr(prediction, "lemma", None),
             "part_of_speech": getattr(prediction, "part_of_speech", None),
             "method": getattr(prediction, "method", None),
-            "top_synset_id": getattr(prediction, "top_synset_id", None),
+            "top_synset_id": top_synset_id,
             "ranked_synsets": ranked,
             "status": getattr(prediction, "status", None),
             "accepted": accepted,
             "calibrated_confidence": calibrated,
+            "acceptance_threshold": threshold,
         }
         return cls(
             task=task,
