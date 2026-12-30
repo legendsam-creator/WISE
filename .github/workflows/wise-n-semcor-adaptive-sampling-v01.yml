@@ -1,6 +1,20 @@
 name: WISE real SemCor adaptive-versus-random sample efficiency
 
 on:
+  push:
+    branches:
+      - research/semantic-training-curriculum-v0.1
+    paths:
+      - ".github/workflows/wise-n-semcor-adaptive-sampling-v01.yml"
+      - "wise_n/semantic_training/**"
+      - "wise_n/word_sense_v16.py"
+      - "wise_n/wordnet_semantics_v15.py"
+      - "benchmarks/semcor_wsd_v16.py"
+      - "benchmarks/semcor_adaptive_sampling_v01.py"
+      - "tests/test_semantic_training.py"
+      - "requirements.txt"
+      - "requirements-wsd.txt"
+      - "docs/WISE-N-expected-learning-value-repeat-evidence-v0.4.md"
   pull_request:
     branches:
       - development
@@ -66,18 +80,23 @@ jobs:
           SOURCE="https://github.com/globalwordnet/english-wordnet/releases/download/2026-edition/english-wordnet-2026.xml.gz"
           curl --fail --location --retry 3 --silent --show-error "$SOURCE" -o /tmp/wise-wordnet/english-wordnet-2026.xml.gz
           echo "4be64823834af267cb311995bcd46fca7a64f1c7d5b5f21c3fd747f78b861c5c  /tmp/wise-wordnet/english-wordnet-2026.xml.gz" | sha256sum --check --strict
-      - name: Parse SemCor and WordNet once, then run all adaptive and random budgets
+      - name: Parse SemCor and WordNet once, compare focused learning-value policies
         run: |
           set -euo pipefail
           ulimit -v 2097152
           python -m benchmarks.semcor_adaptive_sampling_v01 \
             --semcor-root /tmp/semcor/data \
             --wordnet /tmp/wise-wordnet/english-wordnet-2026.xml.gz \
-            --output results/wise_semcor_adaptive_sampling_v01.json
+            --output results/wise_semcor_learning_value_v04.json \
+            --policy-names evidence_aware_hybrid,expected_information_gain,controlled_repeat_information_gain \
+            --budget-values 200,400,1200 \
+            --random-seeds 11,29,47 \
+            --query-pool-limit 4000 \
+            --evaluate-all-policies-on-test
       - name: Upload aggregate metrics only
         uses: actions/upload-artifact@v4
         with:
-          name: wise-semcor-adaptive-sampling-v01-report
-          path: results/wise_semcor_adaptive_sampling_v01.json
+          name: wise-semcor-learning-value-v04-report
+          path: results/wise_semcor_learning_value_v04.json
           if-no-files-found: error
           retention-days: 90
