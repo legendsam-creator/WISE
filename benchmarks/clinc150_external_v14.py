@@ -120,11 +120,12 @@ def run(dataset_path: Path, domains_path: Path, target_unknown_far: float = 0.05
     memory = SparseLabelMemory(min_score=0.0, min_margin=0.0).fit(train)
     majority_label, majority_count = Counter(label for _, label in train).most_common(1)[0]
 
-    # Calibrate abstention only on validation rows from domains never used for
-    # training, plus the dataset's independent out-of-scope validation set.
+    # Calibrate the unknown-request threshold only on the dedicated OOS
+    # validation split. Do not inspect held-out-domain validation utterances
+    # before the final test; this preserves a clean unseen-domain evaluation.
     unknown_validation_scores = [
         memory.predict(text).score
-        for text, _ in heldout_validation + oos_validation
+        for text, _ in oos_validation
     ]
     threshold = _choose_threshold(unknown_validation_scores, target_unknown_far)
 
@@ -150,7 +151,7 @@ def run(dataset_path: Path, domains_path: Path, target_unknown_far: float = 0.05
             "name": "CLINC150",
             "pinned_repository_commit": DATASET_COMMIT,
             "source": DATASET_SOURCE,
-            "license": "CC BY 4.0",
+            "license": "CC BY 3.0",
             "total_train_examples": len(train_all),
             "model_training_examples": len(train),
             "seen_validation_examples": len(seen_validation),
@@ -167,7 +168,7 @@ def run(dataset_path: Path, domains_path: Path, target_unknown_far: float = 0.05
             "learner": "SparseLabelMemory v2",
             "pretrained_model": False,
             "neural_parameters": 0,
-            "threshold_calibrated_on": "held-out-domain validation plus OOS validation only",
+            "threshold_calibrated_on": "dedicated OOS validation split only",
             "target_unknown_false_accept_rate": target_unknown_far,
             "acceptance_threshold": threshold,
             "majority_label": majority_label,
