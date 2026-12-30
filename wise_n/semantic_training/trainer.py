@@ -722,6 +722,8 @@ def _select_active_batch(
             )
             pair_groups.setdefault(key, []).append(item.example_id)
 
+    expected_gain_cache: dict[str, float] = {}
+
     def score_candidate(item: SemanticTrainingExample) -> tuple[float, dict]:
         signal = signals.get(item.example_id, TrainingSignal())
         evidence = (
@@ -770,11 +772,15 @@ def _select_active_batch(
             "sense_evidence": sense_evidence_weight * evidence["sense_evidence_deficit"],
             "context_evidence": context_evidence_weight * evidence["context_evidence_deficit"],
             "expected_learning_value": expected_value_weight * (
-                _expected_information_gain(
-                    item, model,
-                    provisional_pair_support=planned_pair_counts.get(
+                expected_gain_cache.setdefault(
+                    item.example_id,
+                    _expected_information_gain(item, model)
+                    if model is not None and isinstance(item.payload, WordSenseExample)
+                    else 0.0,
+                ) / sqrt(
+                    1.0 + planned_pair_counts.get(
                         (normalize_lemma(item.payload.lemma), item.payload.part_of_speech), 0
-                    ),
+                    )
                 )
                 if model is not None and isinstance(item.payload, WordSenseExample) else 0.0
             ),
