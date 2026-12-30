@@ -467,4 +467,10 @@ def test_copular_nominal_frame_aligns_subject_and_prepositional_entity_arguments
     assert "argument_role:nsubj" in prepared.mentions[0].profile.categories
     assert "argument_role:obl" in prepared.mentions[1].profile.categories
     assert "argpair:nsubj_obl" in prepared.pair_context[(0, 1)]
+    assert "predicate:method" in prepared.pair_context[(0, 1)]
+    assert "cue_path:method_for" in prepared.pair_context[(0, 1)]
+    from wise_n.linguistic_connection_v18 import _bounded_role_contexts
+    assert "cue_path:method_for" in _bounded_role_contexts(
+        prepared.pair_context[(0, 1)]
+    )
     assert diagnostics.gold_relations_with_argument_pair_alignment == 1
