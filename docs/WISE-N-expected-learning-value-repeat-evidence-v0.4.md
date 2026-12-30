@@ -18,18 +18,34 @@ current predicted label distribution. The normalized reduction is a
 label-free value-of-information proxy.
 
 The estimate is deliberately described as a proxy, not a calibrated forecast
-of downstream accuracy. It is restricted to the existing sparse WSD model and
-the queried lemma/POS pair. It does not imply transfer to unfamiliar lemmas.
+of downstream accuracy. Its current posterior is calculated over the full
+WordNet candidate inventory, including senses without fitted examples, and it
+simulates one local sparse-NB update for each possible observed label. It is
+restricted to the existing sparse WSD model and the queried lemma/POS pair. It does not imply transfer to unfamiliar lemmas.
 The query's gold label is blanked before prediction and is never read by the
 acquisition scorer.
 
 The new policy is screened alongside the prior baselines. Its expected-value
 weight is explicit and the previous evidence-aware policies remain intact.
 
+## Controlled repeat intervention
+
+The experiment includes three predeclared arms:
+
+1. `evidence_aware_hybrid`: the v0.3 evidence-deficit and uncertainty baseline.
+2. `expected_information_gain`: the expected entropy-reduction score, without a repeat quota.
+3. `controlled_repeat_information_gain`: the same information-gain score, with 30% of each newly acquired batch reserved for lemma/POS pairs already represented in the fitted bootstrap model.
+
+The repeat quota is applied only to pairs already present before that acquisition batch begins. Each batch is then fitted before the next one is selected. This distinguishes a controlled revisit intervention from merely counting repeated labels that happened to occur in the query pool. Within-batch marginal value is discounted for already provisionally selected examples from the same pair.
+
+All three policies share seed-specific random bootstraps and are evaluated against the corresponding matched random arm. The three policies are predeclared and all are evaluated at the same frozen-test checkpoint; test outcomes are not used to select a policy.
+
 ## Repeat-evidence test
 
-Held-out evaluation now reports each lemma/POS pair's training support and
-groups pairs into support bands: unseen, 1-2, 3-5, and 6+ annotations.
+Held-out evaluation reports each lemma/POS pair's training support and
+groups pairs into support bands: unseen, 1-2, 3-5, and 6+ annotations. Every
+predeclared policy reports support-band metrics for both adaptive and matched
+random arms, plus the actual acquisition share for previously seen pairs.
 For every band and pair, the report separates:
 
 - top-1 accuracy across all examples;
