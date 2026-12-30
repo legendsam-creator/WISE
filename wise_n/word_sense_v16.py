@@ -1113,7 +1113,9 @@ def _top_level_metrics(
         "seen_lemma_pos_examples": sum(example.lemma_key in training_keys for example in examples),
         "unseen_lemma_pos_examples": sum(example.lemma_key not in training_keys for example in examples),
         "mean_reciprocal_rank": reciprocal_rank_total / answered if answered else None,
-        "macro_f1": _macro_f1_from_counts(\n            gold_label_counts, predicted_label_counts, true_positive_counts\n        ),
+        "macro_f1": _macro_f1_from_counts(
+            gold_label_counts, predicted_label_counts, true_positive_counts
+        ),
         "expected_calibration_error": _ece(examples, predictions),
         "by_pos": slice_metrics(pos_counts),
         "by_genre": slice_metrics(genre_counts),
