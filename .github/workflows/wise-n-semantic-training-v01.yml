@@ -12,6 +12,17 @@ on:
       - "docs/WISE-N-semantic-training-curriculum-v0.1.md"
       - "README.md"
       - "requirements.txt"
+  pull_request:
+    branches:
+      - development
+    paths:
+      - ".github/workflows/wise-n-semantic-training-v01.yml"
+      - "wise_n/semantic_training/**"
+      - "tests/test_semantic_training.py"
+      - "benchmarks/semantic_training_v01.py"
+      - "docs/WISE-N-semantic-training-curriculum-v0.1.md"
+      - "README.md"
+      - "requirements.txt"
   workflow_dispatch:
 
 permissions:
