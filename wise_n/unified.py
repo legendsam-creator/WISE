@@ -86,7 +86,7 @@ def _reference_rule_path_matches(world: Any, root_id: str, path: list[dict[str, 
 
 
 def _execute_symbolic_rule(frame: SemanticFrame, world: Any, reference: bool = False) -> list[str]:
-    if not callable(getattr(world, "nodes", None)) and not hasattr(world, "nodes"):
+    if not hasattr(world, "nodes") or not hasattr(world, "edges"):
         raise TypeError("environment must expose nodes and edges")
     matches: list[str] = []
     for node in world.nodes:

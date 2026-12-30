@@ -17,6 +17,7 @@ from wise_n.semantic_ir import SemanticFrame, SemanticEvidence, UnresolvedEviden
 from wise_n.sparse_language_v11 import SparseLabelMemory
 from wise_n.symbolic_grounding_v09 import SymbolicGrounder
 from wise_n.induction import InducedConcept, Literal
+from wise_n.robust_induction import RobustConcept
 from wise_n.primitive_discovery_v07 import PrimitiveInventory
 from wise_n.robust_induction_v06 import PathPattern, PathStep, RelationalConcept, SignedPathPredicate
 from wise_n.world import Edge, Node, World
@@ -199,10 +200,14 @@ def _symbolic_rule_world():
         nodes=(
             Node("stone-1", "stone", frozenset({"blue"})),
             Node("tree-1", "tree", frozenset({"red"})),
+            Node("guardian-1", "guardian", frozenset({"silver"})),
             Node("stone-2", "stone", frozenset({"blue"})),
             Node("stone-3", "stone", frozenset({"green"})),
         ),
-        edges=(Edge("stone-1", "connected_to", "tree-1"),),
+        edges=(
+            Edge("stone-1", "connected_to", "tree-1"),
+            Edge("tree-1", "protected_by", "guardian-1"),
+        ),
     )
 
 
@@ -226,14 +231,38 @@ def test_v04_induced_concept_uses_shared_rule_frame_and_executor():
     assert receipt.verified
 
 
+def test_v05_robust_concept_uses_same_rule_frame_and_executor():
+    concept = RobustConcept(
+        name="robust_blue_connected_stone",
+        literals=(
+            Literal.node_type("stone"),
+            Literal.node_attribute("blue"),
+            Literal.outgoing_relation("connected_to", "tree", "red"),
+        ),
+        labeled_positive_examples=5,
+        labeled_negative_examples=4,
+        training_balanced_accuracy=0.95,
+        training_coverage=0.90,
+        candidate_count=7,
+    )
+    frame = SymbolicReasoningAdapter().from_robust_concept(concept)
+    assert frame.task_schema == "WISE.SymbolicRule.v1"
+    assert frame.task["training_metrics"]["training_coverage"] == 0.90
+    assert WorldTaskExecutor().execute(frame, _symbolic_rule_world()).answer == ["stone-1"]
+
+
+
 def test_v06_multi_hop_and_negated_rules_use_shared_executor():
     concept = RelationalConcept(
-        name="unconnected_blue_stone",
+        name="unprotected_blue_stone",
         root_type="stone",
         root_attribute="blue",
         predicates=(
             SignedPathPredicate(
-                PathPattern((PathStep("connected_to", "tree", "red"),)),
+                PathPattern((
+                    PathStep("connected_to", "tree", "red"),
+                    PathStep("protected_by", "guardian", "silver"),
+                )),
                 negated=True,
             ),
         ),

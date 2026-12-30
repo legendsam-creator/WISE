@@ -37,6 +37,11 @@ The adapters normalize existing outputs without forcing every learner into the s
 | SymbolicGrounder v0.9 | SymbolicGrounderAdapter | Shared evidence records |
 | ContextualLexicon v1.0 | ContextualLexiconAdapter | Evidence plus explicit unresolved spans |
 | SparseLabelMemory v1.1 | SparseLabelMemoryAdapter | Intent or slot-classification semantic frame, selected explicitly |
+| ConceptInducer v0.4 | SymbolicReasoningAdapter | Executable bounded symbolic-rule frame |
+| NoiseRobustInducer v0.5 | SymbolicReasoningAdapter | Executable bounded rule frame with training coverage evidence |
+| RelationalConceptInducer v0.6 | SymbolicReasoningAdapter | Executable multi-hop signed-path rule frame |
+| PrimitiveInventory v0.7 | SymbolicReasoningAdapter | Non-executable structural-discovery evidence |
+| EquivalenceDiscovery v0.8 | SymbolicReasoningAdapter | Non-executable relation-equivalence evidence |
 
 The v1.1 adapter intentionally exposes intent or slot classification, not command interpretation. The classification schema is selected explicitly. A future intent-to-task mapping must be separately learned or validated before it becomes executable.
 
@@ -56,7 +61,7 @@ The executor rejects classification-only frames. A future real-world executor mu
 
 The integration tests exercise project-authored paraphrases through the same contextual-learning route and show that the symbolic and contextual routes emit the same ConceptQuery payload for shared examples. They are controlled integration fixtures, not an independently collected human-instruction evaluation. The MASSIVE v1.1 classification benchmark is a separate language-learning evaluation; it does not yet demonstrate the complete utterance-to-TaskIR-to-execution path.
 
-**Current integration boundary:** v1.2 normalizes the lexical grounding routes (v0.3, v0.9, v1.0), the v1.1 intent/slot classification route, and the ConceptQuery/world execution path. The symbolic induction and discovery modules from v0.4-v0.8 (example-driven induction, robust induction, multi-hop path induction, primitive inventory discovery and behavioral relation equivalence) still expose their own artifact types. They are not yet adapters to SemanticFrame.v1 and are an explicit next integration gate.
+**Current integration boundary:** v1.2 now normalizes the lexical routes (v0.3, v0.9, v1.0), the v1.1 intent/slot classifier, and the v0.4-v0.8 symbolic induction/discovery outputs. Induced conjunctions and signed relational paths can be executed through the shared world executor. Primitive inventories and relation-equivalence discoveries are preserved as evidence-only artifacts. The integration does not yet adapt every individual helper API or turn every discovery artifact into an executable command.
 
 This establishes interface consistency and a bounded demonstration on the existing relational-world environment. It does not demonstrate unrestricted grammar, open-domain dialogue, arbitrary operator discovery, cross-domain generality or general intelligence.
 
