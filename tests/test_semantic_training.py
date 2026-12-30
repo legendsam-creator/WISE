@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from wise_n.linguistic_analysis_v15 import MorphemeRuleLearner, parse_conllu
@@ -20,6 +22,7 @@ from wise_n.semantic_training import (
     fit_morphology_learner,
     fit_word_sense_disambiguator,
     run_sample_efficiency_curve,
+    compare_adaptive_to_random_on_semcor,
     compare_sample_efficiency,
     sense_model_signals,
 )
@@ -135,15 +138,47 @@ def test_semcor_builder_preserves_document_split_and_label_provenance():
     assert all("document_id" in item.metadata_map for item in built)
 
 
-def test_curriculum_covers_competing_senses_of_one_lemma_before_repeats():
+def test_semcor_example_ids_do_not_encode_gold_sense_labels():
+    graph = _graph()
+    source = _semcor_items("train", 1)[0]
+    alternative = replace(
+        source,
+        gold_synset_id="river" if source.gold_synset_id == "finance" else "finance",
+    )
+    first = build_word_sense_training_examples([source], graph)[0]
+    second = build_word_sense_training_examples([alternative], graph)[0]
+    assert first.example_id == second.example_id
+    assert first.target != second.target
+
+
+def test_curriculum_diversifies_predicted_senses_without_reading_gold_targets():
     graph = _graph()
     training = build_word_sense_training_examples(
         _semcor_items("train", 12), graph
     )
-    selected = CurriculumSampler().select(training, budget=2)
-    assert len(selected) == 2
+    signals = {
+        item.example_id: TrainingSignal(
+            uncertainty=0.8,
+            predicted_sense=(
+                "finance" if item.payload.context_terms[0] == "money" else "river"
+            ),
+        )
+        for item in training
+    }
+    sampler = CurriculumSampler()
+    selected = sampler.select(training, budget=2, signals=signals)
+    relabelled = tuple(
+        replace(item, target="river" if item.target == "finance" else "finance")
+        for item in training
+    )
+    selected_after_relabelling = sampler.select(
+        relabelled, budget=2, signals=signals
+    )
+    assert [item.example_id for item in selected] == [
+        item.example_id for item in selected_after_relabelling
+    ]
+    assert len({signals[item.example_id].predicted_sense for item in selected}) == 2
     assert len({item.lemma_key for item in selected}) == 1
-    assert {item.target for item in selected} == {"finance", "river"}
 
 
 def test_wordnet_builders_preserve_typed_positive_evidence_only():
@@ -216,11 +251,14 @@ def test_sense_model_signals_use_predictions_not_gold_labels():
     item = build_word_sense_training_examples([row], graph)[0]
 
     def predicts(label, top_score, second_label, second_score, raw_confidence):
-        return lambda example, lexical_graph: SensePrediction(
-            "fixture", example.lemma, example.part_of_speech, label,
-            ((label, top_score), (second_label, second_score)),
-            raw_confidence, "fixture",
-        )
+        def predict(example, lexical_graph):
+            assert example.gold_synset_id == ""
+            return SensePrediction(
+                "fixture", example.lemma, example.part_of_speech, label,
+                ((label, top_score), (second_label, second_score)),
+                raw_confidence, "fixture",
+            )
+        return predict
 
     signals = sense_model_signals(
         [item],
@@ -232,6 +270,7 @@ def test_sense_model_signals_use_predictions_not_gold_labels():
     )
     signal = signals[item.example_id]
     assert signal.disagreement == pytest.approx(0.5)
+    assert signal.predicted_sense == "finance"
     # Ranking ambiguity is 0.4 and 0.8; raw confidence values are ignored.
     assert signal.uncertainty == pytest.approx(0.6)
 
