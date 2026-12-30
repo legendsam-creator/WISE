@@ -19,6 +19,7 @@
 - The existing WordNet gloss-overlap ranker, reported as a heuristic baseline rather than a probability.
 - A transparent sparse Naive Bayes/log-odds context model over local lexical, positional, POS and skip-bigram features. It has no embedding, pretrained checkpoint or neural parameters.
 - An experimental symbolic-context scorer with a separately weighted wider sentence window, shallow POS-derived subject/object/preposition/modifier hypotheses, and candidate-specific WordNet gloss plus discounted hypernym/instance-hypernym evidence. These syntactic templates are not a full dependency parse.
+- A separate optional verb-role score matches observed subject/object/passive-agent/prepositional argument lemmas against OEWN 2026 sense-level role links (agent, undergoer, instrument, by_means_of, result, location, destination). Links are indexed once in reverse from participant-noun source sense to target verb sense. Exact argument lemmas are required; absent links contribute neutral zero evidence rather than a penalty. Its weight is ablated only on the document-held-out development selection partition and is kept at zero unless it does not reduce overall development accuracy.
 - Separate train, development and test partitions assigned by stable SHA-256 hashes of source-document IDs. Sentences from one Brown document cannot leak between partitions.
 - Confidence threshold selection on the development split only. The frozen test split is never used to select the threshold.
 - Explicit abstention when there is no candidate or no learned evidence for the lemma/POS.
@@ -31,13 +32,17 @@ The v1.5 EnglishLinguisticAnalyzer tokenises raw text with the regular-expressio
 
 The v1.6 SemCor benchmark does not invoke that analyzer or retokenise raw sentences. The corpus supplies aligned token-level lemmas and Penn POS arrays; the sparse oewn_key labels refer to those existing token indices. The benchmark's selective YAML loader reads only these fields.
 
-The v1.5 parse_conllu function reads already annotated CoNLL-U tokens, including HEAD and DEPREL, while SyntacticConstructionMemory counts observed head/POS/relation patterns. It learns an inventory from annotated dependency trees; it does not produce dependency parses. The v1.6 WSD scorer does not consume that inventory or CoNLL-U arcs. Its verb-role features are inferred from nearby lemma/POS sequences, so they remain hypotheses rather than gold or parser-generated dependencies. A real parser and a tested dependency-to-WSD adapter remain separate work.
+The v1.5 parse_conllu function reads already annotated CoNLL-U tokens, including HEAD and DEPREL, while SyntacticConstructionMemory counts observed head/POS/relation patterns. It learns an inventory from annotated dependency trees; it does not produce dependency parses. The v1.6 WSD scorer does not consume that inventory or CoNLL-U arcs. Its verb-role features are inferred from nearby lemma/POS sequences, so they remain hypotheses rather than gold or parser-generated dependencies. The bounded frame scanner records up to three nearby prepositional arguments, but does not claim syntactic attachment. A real parser and a tested dependency-to-WSD adapter remain separate work.
 
 ## Metrics
 
 The report includes document and annotation counts, target-synset candidate coverage, seen/unseen lemma/POS counts, top-1 accuracy, macro-F1, mean reciprocal rank, POS/genre slices, expected calibration error, and selective precision/coverage after development-only threshold selection.
 
 The proposed WSD release gate remains at least 90% precision at 50% coverage, measured on held-out data. It is reported honestly as met or not met; the CI integrity test does not force an artificially high score. A result below the gate means the prototype remains research-only.
+
+## Role-relation evidence boundary
+
+The role score is a small lexical lookup channel, not a learned parser or neural semantic-role labeler. It uses the noun-participant-to-verb direction of OEWN sense relations, exact normalized lemmas, and conservative preposition-to-role hypotheses. It cannot prove that a nearby noun is syntactically attached to the target verb. The ablation report records whether the channel was selected; if development evidence does not justify it, the selected weight remains zero.
 
 ## Limitations
 

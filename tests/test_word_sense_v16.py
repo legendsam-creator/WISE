@@ -15,6 +15,7 @@ from wise_n.word_sense_v16 import (
     _ece,
     SensePrediction,
     _symbolic_semantic_scores,
+    _verb_role_relation_scores,
     choose_precision_threshold,
     document_split,
     examples_from_semcor_document,
@@ -581,3 +582,86 @@ def test_ece_rejects_non_positive_bin_count():
         assert str(error) == "bins must be positive"
     else:
         raise AssertionError("expected non-positive bin count to be rejected")
+
+
+
+def test_verb_frame_builder_extracts_multiple_prepositional_arguments():
+    lemmas = ["she", "write", "with", "a", "pen", "in", "the", "office"]
+    tags = ["PRP", "VBD", "IN", "DT", "NN", "IN", "DT", "NN"]
+    _, features = _context_for_token(lemmas, tags, target_index=1, window=4)
+    assert "vrel:obl:with:pen" in features
+    assert "vrel:obl:in:office" in features
+
+
+def test_candidate_verb_role_scores_reverse_noun_to_verb_sense_links():
+    graph = WordNetLexicalGraph(
+        version="2026", license="CC BY 4.0",
+        entries=[LexicalEntry("lead-v", "lead", "v"), LexicalEntry("teacher-n", "teacher", "n")],
+        senses=[
+            LexicalSense("lead-manage", None, "lead-v", "lead", "v", "lead-manage"),
+            LexicalSense("lead-metal", None, "lead-v", "lead", "v", "lead-metal"),
+            LexicalSense("teacher-agent", None, "teacher-n", "teacher", "n", "teacher-syn"),
+        ],
+        synsets=[
+            WordNetSynset("lead-manage", "v", "i1", ("direct a team",), (), ()),
+            WordNetSynset("lead-metal", "v", "i2", ("a soft heavy metal",), (), ()),
+            WordNetSynset("teacher-syn", "n", "i3", ("a person who teaches",), (), ()),
+        ],
+        relations=[WordNetRelation("teacher-agent", "lead-manage", "agent", "sense", "sense")],
+    )
+    example = WordSenseExample(
+        document_id="heldout", genre="learned", sentence_id="heldout-s1",
+        token_index=1, lemma="lead", part_of_speech="v",
+        gold_synset_id="lead-manage", context_terms=(),
+        context_features=("vrel:subj:teacher", "vrel:voice:active_or_unknown"),
+    )
+    scores = _verb_role_relation_scores(graph, example)
+    assert scores["lead-manage"] == 1.0
+    assert scores["lead-metal"] == 0.0
+
+
+def test_candidate_role_relation_evidence_can_change_contextual_ranking():
+    graph = WordNetLexicalGraph(
+        version="2026", license="CC BY 4.0",
+        entries=[LexicalEntry("lead-v", "lead", "v"), LexicalEntry("teacher-n", "teacher", "n")],
+        senses=[
+            LexicalSense("lead-manage", None, "lead-v", "lead", "v", "lead-manage"),
+            LexicalSense("lead-metal", None, "lead-v", "lead", "v", "lead-metal"),
+            LexicalSense("teacher-agent", None, "teacher-n", "teacher", "n", "teacher-syn"),
+        ],
+        synsets=[
+            WordNetSynset("lead-manage", "v", "i1", ("direct a team",), (), ()),
+            WordNetSynset("lead-metal", "v", "i2", ("a soft heavy metal",), (), ()),
+            WordNetSynset("teacher-syn", "n", "i3", ("a person who teaches",), (), ()),
+        ],
+        relations=[WordNetRelation("teacher-agent", "lead-manage", "agent", "sense", "sense")],
+    )
+    train = [
+        WordSenseExample(
+            document_id=f"metal-{i}", genre="learned", sentence_id=f"metal-{i}-s1",
+            token_index=1, lemma="lead", part_of_speech="v", gold_synset_id="lead-metal",
+            context_terms=(), context_features=(),
+        ) for i in range(6)
+    ] + [
+        WordSenseExample(
+            document_id="manager-0", genre="learned", sentence_id="manager-0-s1",
+            token_index=1, lemma="lead", part_of_speech="v", gold_synset_id="lead-manage",
+            context_terms=(), context_features=(),
+        )
+    ]
+    model = SparseSenseDisambiguator()
+    model.fit(train, graph)
+    sample = WordSenseExample(
+        document_id="test", genre="learned", sentence_id="test-s1",
+        token_index=1, lemma="lead", part_of_speech="v", gold_synset_id="lead-manage",
+        context_terms=(), context_features=("vrel:subj:teacher", "vrel:voice:active_or_unknown"),
+    )
+    common = dict(
+        method="contextual_log_odds", feature_alpha=0.25, prior_weight=0.05,
+        context_scale=0.0, word_weight=0.0, position_weight=0.0, pos_weight=0.0,
+        wide_context_weight=0.0, syntactic_weight=0.0, semantic_weight=0.0,
+    )
+    baseline = model.predict(sample, graph, **common, role_relation_weight=0.0)
+    role_aware = model.predict(sample, graph, **common, role_relation_weight=2.0)
+    assert baseline.top_synset_id == "lead-metal"
+    assert role_aware.top_synset_id == "lead-manage"

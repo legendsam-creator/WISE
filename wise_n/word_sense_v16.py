@@ -125,33 +125,42 @@ def _verb_frame_features(
         features.append(f"syn:verb_object:{direct_object}")
         features.append(f"vrel:obj:{direct_object}")
 
-    for distance in range(1, 6):
-        prep_index = target_index + distance
-        if prep_index >= len(lemmas):
-            break
-        prep_category = _penn_class(pos_tags[prep_index])
+    # Collect a bounded number of nearby prepositional arguments; these remain
+    # POS-sequence hypotheses rather than dependency attachments.
+    scan_index = target_index + 1
+    scan_limit = min(len(lemmas), target_index + 10)
+    obliques_emitted = 0
+    while scan_index < scan_limit and obliques_emitted < 3:
+        prep_category = _penn_class(pos_tags[scan_index])
         if prep_category in {"PUNCT", "CONJ", "V"}:
             break
         if prep_category != "PREP":
+            scan_index += 1
             continue
+        prep_index = scan_index
         prep = normalize_lemma(str(lemmas[prep_index]))
         object_lemma = None
-        for offset in range(1, 4):
-            object_index = prep_index + offset
-            if object_index >= len(lemmas):
+        object_index = None
+        for offset in range(1, 5):
+            candidate_index = prep_index + offset
+            if candidate_index >= scan_limit:
                 break
-            category = _penn_class(pos_tags[object_index])
+            category = _penn_class(pos_tags[candidate_index])
             if category in {"PUNCT", "CONJ", "PREP", "V"}:
                 break
             if category == "N":
-                object_lemma = normalize_lemma(str(lemmas[object_index]))
+                object_lemma = normalize_lemma(str(lemmas[candidate_index]))
+                object_index = candidate_index
                 break
         if object_lemma:
             features.append(f"syn:verb_oblique:{prep}:{object_lemma}")
             features.append(f"vrel:obl:{prep}:{object_lemma}")
             if passive and prep == "by":
                 features.append(f"vrel:agent:{object_lemma}")
-        break
+            obliques_emitted += 1
+            scan_index = (object_index or prep_index) + 1
+        else:
+            scan_index = prep_index + 1
 
     features.append("vrel:voice:passive" if passive else "vrel:voice:active_or_unknown")
     form = (
@@ -607,6 +616,104 @@ def _symbolic_semantic_scores(
     return scores
 
 
+_ROLE_RELATION_TYPES = frozenset({
+    "agent", "undergoer", "instrument", "result",
+    "by_means_of", "location", "destination",
+})
+
+
+def _verb_role_relation_index(
+    graph: WordNetLexicalGraph,
+) -> dict[str, dict[str, frozenset[str]]]:
+    """Index participant-noun -> verb-sense role links by target verb sense."""
+    cached = getattr(graph, "_wise_verb_role_relation_index", None)
+    if cached is not None:
+        return cached
+    grouped: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
+    for edge in graph.relations:
+        if edge.level != "sense" or edge.relation not in _ROLE_RELATION_TYPES:
+            continue
+        participant = graph.senses.get(edge.source_id)
+        verb_sense = graph.senses.get(edge.target_id)
+        if participant is None or verb_sense is None:
+            continue
+        if participant.part_of_speech != "n" or verb_sense.part_of_speech != "v":
+            continue
+        lemma = normalize_lemma(participant.lemma)
+        if lemma:
+            grouped[verb_sense.sense_id][edge.relation].add(lemma)
+    index = {
+        sense_id: {
+            relation: frozenset(lemmas)
+            for relation, lemmas in relation_map.items()
+        }
+        for sense_id, relation_map in grouped.items()
+    }
+    setattr(graph, "_wise_verb_role_relation_index", index)
+    return index
+
+
+def _verb_role_relation_scores(
+    graph: WordNetLexicalGraph,
+    example: WordSenseExample,
+) -> dict[str, float]:
+    """Score candidate verbs by exact observed-participant / OEWN-role matches."""
+    if example.part_of_speech != "v":
+        return {}
+    passive = "vrel:voice:passive" in example.context_features
+    observed: dict[tuple[str, tuple[tuple[str, float], ...]], None] = {}
+
+    def add_observation(lemma: str, roles: tuple[tuple[str, float], ...]) -> None:
+        normalized = normalize_lemma(lemma)
+        if normalized and roles:
+            observed[(normalized, roles)] = None
+
+    for feature in set(example.context_features):
+        parts = feature.split(":")
+        if len(parts) < 3 or parts[0] != "vrel":
+            continue
+        kind, participant_lemma = parts[1], parts[-1]
+        if kind == "subj" and not passive:
+            add_observation(participant_lemma, (("agent", 0.75),))
+        elif kind == "agent":
+            add_observation(participant_lemma, (("agent", 1.0),))
+        elif kind == "patient":
+            add_observation(participant_lemma, (("undergoer", 1.0),))
+        elif kind == "obj":
+            add_observation(participant_lemma, (("undergoer", 0.90), ("result", 0.65)))
+        elif kind == "obl" and len(parts) >= 4:
+            prep = parts[2]
+            if prep == "with":
+                add_observation(participant_lemma, (("instrument", 0.90), ("by_means_of", 0.60)))
+            elif prep == "by" and not passive:
+                add_observation(participant_lemma, (("by_means_of", 0.75), ("instrument", 0.40)))
+            elif prep in {"in", "at", "on", "inside", "outside", "under", "near", "within"}:
+                add_observation(participant_lemma, (("location", 0.80),))
+            elif prep in {"to", "into", "onto", "toward", "towards"}:
+                add_observation(participant_lemma, (("destination", 0.80),))
+
+    if not observed:
+        return {}
+    possible_total = sum(max(weight for _, weight in roles) for _, roles in observed)
+    if possible_total <= 0.0:
+        return {}
+
+    role_index = _verb_role_relation_index(graph)
+    scores: dict[str, float] = {}
+    for sense in graph.senses_for(example.lemma, "v"):
+        candidate_roles = role_index.get(sense.sense_id, {})
+        matched = 0.0
+        for participant_lemma, role_options in observed:
+            matched += max(
+                (weight for relation, weight in role_options
+                 if participant_lemma in candidate_roles.get(relation, ())),
+                default=0.0,
+            )
+        score = matched / possible_total
+        scores[sense.synset_id] = max(scores.get(sense.synset_id, 0.0), score)
+    return scores
+
+
 class SparseSenseDisambiguator:
     """Per-lemma sparse Naive Bayes with an explicit MFS baseline.
 
@@ -719,6 +826,7 @@ class SparseSenseDisambiguator:
         wide_context_weight: float = 0.0,
         syntactic_weight: float = 0.0,
         semantic_weight: float = 0.0,
+        role_relation_weight: float = 0.0,
     ) -> SensePrediction:
         candidates = candidate_synset_ids(graph, example.lemma, example.part_of_speech)
         if not candidates:
@@ -772,6 +880,7 @@ class SparseSenseDisambiguator:
                 or min(
                     word_weight, position_weight, pos_weight,
                     wide_context_weight, syntactic_weight, semantic_weight,
+                    role_relation_weight,
                 ) < 0.0
             ):
                 raise ValueError("log-odds weights must be non-negative")
@@ -780,6 +889,10 @@ class SparseSenseDisambiguator:
             semantic_scores = (
                 _symbolic_semantic_scores(graph, example)
                 if semantic_weight > 0.0 else {}
+            )
+            role_relation_scores = (
+                _verb_role_relation_scores(graph, example)
+                if role_relation_weight > 0.0 else {}
             )
             scored: list[tuple[str, float]] = []
             for synset_id in known:
@@ -839,7 +952,8 @@ class SparseSenseDisambiguator:
                     synset_id,
                     prior_weight * prior
                     + context_scale * normalized_context
-                    + semantic_weight * semantic_scores.get(synset_id, 0.0),
+                    + semantic_weight * semantic_scores.get(synset_id, 0.0)
+                    + role_relation_weight * role_relation_scores.get(synset_id, 0.0),
                 ))
             ranked = self._softmax(scored)
             if not ranked:
@@ -2001,6 +2115,87 @@ def evaluate_methods(
         flush=True,
     )
 
+    # Ablate role evidence on the held-out development selection documents only.
+    role_relation_trials: list[dict[str, Any]] = []
+    role_phase_started = perf_counter()
+    base_role_predictions = [
+        model.predict(
+            example, graph, method="contextual_log_odds",
+            **{**selected, "role_relation_weight": 0.0},
+        )
+        for example in selection_dev
+    ]
+    base_role_metrics = _top_level_metrics(
+        selection_dev, base_role_predictions, graph, model.training_keys
+    )
+    base_accuracy = base_role_metrics["top1_accuracy"] or 0.0
+    base_verb_accuracy = (
+        base_role_metrics.get("by_pos", {}).get("v", {}).get("top1_accuracy") or 0.0
+    )
+    base_pos = [
+        row["top1_accuracy"] for row in base_role_metrics.get("by_pos", {}).values()
+        if row.get("top1_accuracy") is not None
+    ]
+    base_macro_pos = sum(base_pos) / len(base_pos) if base_pos else 0.0
+    selected_role_relation_weight = 0.0
+    selected_role_rank = (
+        float(base_accuracy > mfs_selection_accuracy + 1e-12),
+        float(base_verb_accuracy), float(base_macro_pos), float(base_accuracy),
+    )
+    role_relation_trials.append({
+        "weight": 0.0,
+        "development_top1_accuracy": base_accuracy,
+        "development_verb_top1_accuracy": base_verb_accuracy,
+        "development_macro_pos_accuracy": base_macro_pos,
+        "beats_mfs": base_accuracy > mfs_selection_accuracy + 1e-12,
+        "non_degrading_vs_base": True,
+    })
+    for role_weight in (0.5, 1.0):
+        role_predictions = [
+            model.predict(
+                example, graph, method="contextual_log_odds",
+                **{**selected, "role_relation_weight": role_weight},
+            )
+            for example in selection_dev
+        ]
+        role_metrics = _top_level_metrics(
+            selection_dev, role_predictions, graph, model.training_keys
+        )
+        accuracy = role_metrics["top1_accuracy"] or 0.0
+        verb_accuracy = (
+            role_metrics.get("by_pos", {}).get("v", {}).get("top1_accuracy") or 0.0
+        )
+        pos_accuracies = [
+            row["top1_accuracy"] for row in role_metrics.get("by_pos", {}).values()
+            if row.get("top1_accuracy") is not None
+        ]
+        macro_pos_accuracy = sum(pos_accuracies) / len(pos_accuracies) if pos_accuracies else 0.0
+        beats_mfs = accuracy > mfs_selection_accuracy + 1e-12
+        non_degrading = accuracy + 1e-12 >= base_accuracy
+        rank = (
+            float(beats_mfs and non_degrading), float(verb_accuracy),
+            float(macro_pos_accuracy), float(accuracy),
+        )
+        role_relation_trials.append({
+            "weight": role_weight,
+            "development_top1_accuracy": accuracy,
+            "development_verb_top1_accuracy": verb_accuracy,
+            "development_macro_pos_accuracy": macro_pos_accuracy,
+            "beats_mfs": beats_mfs,
+            "non_degrading_vs_base": non_degrading,
+        })
+        if beats_mfs and non_degrading and rank > selected_role_rank:
+            selected_role_rank = rank
+            selected_role_relation_weight = role_weight
+
+    selected = {**selected, "role_relation_weight": selected_role_relation_weight}
+    timings["role_relation_dev_ablation"] = perf_counter() - role_phase_started
+    print(
+        "[semcor-wsd] role-relation weight selected="
+        f"{selected_role_relation_weight:.2f} using development selection only",
+        flush=True,
+    )
+
     # Build correctness features on development documents outside the model-selection fold.
     # Each threshold-validation score will be produced by a calibrator trained on
     # other calibration documents (document-level out-of-fold calibration).
@@ -2307,14 +2502,16 @@ def evaluate_methods(
     timings["full_development_diagnostics"] = perf_counter() - phase_started
 
     selection_summary = {
-        "method": "contextual_log_odds_with_symbolic_context",
+        "method": "contextual_log_odds_with_symbolic_context_and_role_relations",
         "parameters": selected,
         "prediction_evidence": {
             "wide_context": selected["wide_context_weight"],
             "shallow_syntactic_templates": selected["syntactic_weight"],
             "wordnet_gloss_and_hypernym_context": selected["semantic_weight"],
-            "syntax_policy": "POS-derived relation hypotheses; not full dependency parses",
+            "candidate_sense_role_relations": selected["role_relation_weight"],
+            "syntax_policy": "bounded POS-derived subject/object/prepositional relation hypotheses; not full dependency parses",
             "semantic_policy": "direct synset gloss plus discounted one/two-hop hypernym and instance-hypernym gloss/member terms",
+            "role_relation_policy": "exact participant-lemma matches against incoming noun-sense-to-verb-sense OEWN role links; neutral when no link is recorded; selected by development-only ablation",
         },
         "development_top1_accuracy": selected_dev_accuracy,
         "mfs_development_top1_accuracy": mfs_dev_accuracy,
@@ -2329,6 +2526,7 @@ def evaluate_methods(
             "document-disjoint development partitions"
         ),
         "trials": selection_trials,
+        "role_relation_trials": role_relation_trials,
         "selected_using": "development_selection_partition_only",
     }
     print(
