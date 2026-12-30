@@ -24,9 +24,12 @@ _SUPPORTED_TASK_SCHEMAS = {
 
 def _confidence(value: float, field: str = "confidence") -> float:
     number = float(value)
-    if not isfinite(number) or not 0.0 <= number <= 1.0:
+    # Sparse cosine/normalization math can exceed one by a few machine epsilons.
+    # Clamp only that rounding noise; materially invalid values still fail closed.
+    tolerance = 1e-12
+    if not isfinite(number) or number < -tolerance or number > 1.0 + tolerance:
         raise ValueError(f"{field} must be a finite number between 0 and 1")
-    return number
+    return min(1.0, max(0.0, number))
 
 
 def _nonempty(value: Any, field: str) -> str:
@@ -183,6 +186,9 @@ class SemanticFrame:
     def __post_init__(self) -> None:
         copied = deepcopy(self.task)
         validate_task(copied)
+        if copied.get("schema") in {INTENT_CLASSIFICATION_SCHEMA, SLOT_CLASSIFICATION_SCHEMA}:
+            copied["score"] = _confidence(copied.get("score", 0.0), "score")
+            copied["margin"] = _confidence(copied.get("margin", 0.0), "margin")
         object.__setattr__(self, "task", copied)
         object.__setattr__(self, "source", _nonempty(self.source, "source"))
         object.__setattr__(self, "evidence", tuple(self.evidence))
