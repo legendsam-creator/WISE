@@ -27,6 +27,26 @@ def test_linguistic_quality_metrics_score_pos_and_argument_relations():
     assert metrics["argument_relation_metrics"]["per_relation"]["obj"]["gold"] == 1
 
 
+def test_linguistic_quality_metrics_count_repeated_edges_per_sentence():
+    sentence = ConlluSentence((
+        ConlluToken(1, "Mechanics", "mechanic", "NOUN", "Number=Plur", 2, "nsubj"),
+        ConlluToken(2, "repair", "repair", "VERB", "VerbForm=Fin", 0, "root"),
+        ConlluToken(3, "engines", "engine", "NOUN", "Number=Plur", 2, "obj"),
+        ConlluToken(4, ".", ".", "PUNCT", "_", 2, "punct"),
+    ))
+    analyzer = EnglishLinguisticTransfer().fit((sentence,))
+    metrics = _linguistic_quality_metrics(analyzer, (sentence, sentence))
+    arguments = metrics["argument_relation_metrics"]
+
+    # Identical token offsets in different sentences are separate observations.
+    assert arguments["gold"] == 4
+    assert arguments["predicted"] == 4
+    assert arguments["true_positive"] == 4
+    assert arguments["f1"] == 1.0
+    assert arguments["per_relation"]["nsubj"]["gold"] == 2
+    assert arguments["per_relation"]["obj"]["gold"] == 2
+
+
 def test_linguistic_quality_metrics_report_unaligned_sentences():
     sentence = ConlluSentence((
         # The analyzer splits decimal punctuation, so this UD token cannot align 1:1.
