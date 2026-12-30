@@ -210,6 +210,8 @@ def evaluate(semcor_root: Path, wordnet_path: Path) -> dict:
         "evaluation": {
             "training": metrics["training"],
             "methods": metrics["methods"],
+            "model_selection": metrics["model_selection"],
+            "acceptance_gate": metrics["acceptance_gate"],
             "workload": metrics["workload"],
         },
         "interpretation": {
