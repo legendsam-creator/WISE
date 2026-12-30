@@ -163,3 +163,24 @@ def test_known_forms_use_observed_lemmas_before_general_suffix_rules():
     assert learner.predict("series").lemma == "series"
     # Exact training evidence also preserves observed irregular mappings.
     assert learner.predict("went").lemma == "go"
+
+
+def test_productive_morphology_requires_explicit_inflection_features():
+    learner = MorphemeRuleLearner([
+        # Valid inflectional evidence remains productive.
+        ("walked", "walk", "Tense=Past"),
+        ("played", "play", "Tense=Past"),
+        ("worked", "work", "Tense=Past"),
+        # These malformed/unlicensed changes must not become rewrite rules.
+        ("for", "fo", "_"),
+        ("generation", "generat", "Gender=Neut"),
+        ("models", "model", "_"),
+    ], min_support=2, min_confidence=0.55, min_margin=0.05)
+
+    assert learner.predict("walked").lemma == "walk"
+    assert learner.predict("played").lemma == "play"
+    assert learner.predict("for") is None
+    assert learner.predict("generation") is None
+    # Unannotated surface/lemma differences are not admitted as productive
+    # morphology even when they share a plausible suffix.
+    assert all(rule.feature_family not in {"other", "unspecified"} for rule in learner.rules)
