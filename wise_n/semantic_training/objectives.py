@@ -14,7 +14,7 @@ from typing import Any, Iterable, Sequence
 
 from ..linguistic_analysis_v15 import ConlluSentence
 from ..word_sense_v16 import WordSenseExample, candidate_synset_ids, document_split
-from ..wordnet_semantics_v15 import WordNetLexicalGraph
+from ..wordnet_semantics_v15 import WordNetLexicalGraph, normalize_lemma
 
 OBJECTIVE_KINDS = frozenset({
     "lexical_retrieval",
@@ -144,7 +144,7 @@ def build_wordnet_lexical_examples(
     candidates_by_lemma: dict[tuple[str, str], set[str]] = {}
     for sense in graph.senses.values():
         candidates_by_lemma.setdefault(
-            (sense.lemma.casefold(), sense.part_of_speech), set()
+            (normalize_lemma(sense.lemma), sense.part_of_speech), set()
         ).add(sense.synset_id)
 
     built: list[SemanticTrainingExample] = []
