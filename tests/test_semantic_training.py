@@ -20,6 +20,7 @@ from wise_n.semantic_training import (
     fit_morphology_learner,
     fit_word_sense_disambiguator,
     run_sample_efficiency_curve,
+    compare_sample_efficiency,
     sense_model_signals,
 )
 from wise_n.word_sense_v16 import (
@@ -239,6 +240,32 @@ def test_learning_curve_reports_sample_efficiency_without_test_data():
     assert report["semcor_reloaded_per_budget"] is False
     assert report["wordnet_reloaded_per_budget"] is False
     assert all("contextual_nb_delta_vs_mfs" in row for row in report["budgets"])
+
+
+def test_random_sample_efficiency_baseline_is_seeded_nested_and_comparable():
+    graph = _graph()
+    train = build_word_sense_training_examples(_semcor_items("train", 12), graph)
+    dev = build_word_sense_training_examples(_semcor_items("dev", 6), graph)
+    first = run_sample_efficiency_curve(
+        train, dev, graph, budgets=(2, 4, 8), selection_policy="random", seed=19
+    )
+    second = run_sample_efficiency_curve(
+        train, dev, graph, budgets=(2, 4, 8), selection_policy="random", seed=19
+    )
+    assert first == second
+    assert first["selection_policy"] == "random"
+    assert first["test_split_used"] is False
+    assert first["budgets"][0]["selected_examples"] == 2
+    assert first["budgets"][1]["selected_examples"] == 4
+    assert first["budgets"][2]["selected_examples"] == 8
+
+    comparison = compare_sample_efficiency(
+        train, dev, graph, budgets=(2, 4), random_seeds=(3, 7)
+    )
+    assert comparison["same_training_and_development_splits"] is True
+    assert comparison["heldout_test_split_used"] is False
+    assert comparison["adaptive_curriculum"]["selection_policy"] == "curriculum"
+    assert set(comparison["random_baselines"]) == {"3", "7"}
 
 
 def test_ud_builders_feed_morphology_and_linguistic_transfer():
