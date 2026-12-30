@@ -13,12 +13,14 @@ from typing import Any, Iterable
 
 SEMANTIC_FRAME_SCHEMA = "WISE.SemanticFrame.v1"
 CONCEPT_QUERY_SCHEMA = "WISE.ConceptQuery.v1"
+LOGIC_QUERY_SCHEMA = "WISE.LogicQuery.v1"
 INTENT_CLASSIFICATION_SCHEMA = "WISE.IntentClassification.v1"
 SLOT_CLASSIFICATION_SCHEMA = "WISE.SlotClassification.v1"
 SYMBOLIC_RULE_SCHEMA = "WISE.SymbolicRule.v1"
 SYMBOLIC_DISCOVERY_SCHEMA = "WISE.SymbolicDiscovery.v1"
 _SUPPORTED_TASK_SCHEMAS = {
     CONCEPT_QUERY_SCHEMA,
+    LOGIC_QUERY_SCHEMA,
     INTENT_CLASSIFICATION_SCHEMA,
     SLOT_CLASSIFICATION_SCHEMA,
     SYMBOLIC_RULE_SCHEMA,
@@ -148,6 +150,32 @@ def validate_task(task: dict[str, Any]) -> None:
             _validate_constraint(constraint)
         return
 
+    if schema == LOGIC_QUERY_SCHEMA:
+        action = task.get("action")
+        if action not in {"count", "list", "exists", "matches"}:
+            raise ValueError("unsupported logic-query action")
+        select = task.get("select")
+        if not isinstance(select, dict):
+            raise ValueError("logic query select must be an object")
+        _nonempty(select.get("type"), "select.type")
+        _nonempty(select.get("attribute"), "select.attribute")
+        where = task.get("where")
+        if not isinstance(where, dict):
+            raise ValueError("logic query where must be an object")
+        if set(where) - {"all", "any", "none"}:
+            raise ValueError("logic query where contains unsupported groups")
+        total = 0
+        for group in ("all", "any", "none"):
+            predicates = where.get(group, [])
+            if not isinstance(predicates, list):
+                raise ValueError(f"logic query {group} group must be a list")
+            total += len(predicates)
+            for predicate in predicates:
+                _validate_constraint(predicate)
+        if total == 0:
+            raise ValueError("logic query must contain at least one predicate")
+        return
+
     if schema == SYMBOLIC_RULE_SCHEMA:
         _nonempty(task.get("name"), "rule.name")
         _nonempty(task.get("root_type"), "rule.root_type")
@@ -250,7 +278,7 @@ class SemanticFrame:
 
     @property
     def executable(self) -> bool:
-        return self.task_schema in {CONCEPT_QUERY_SCHEMA, SYMBOLIC_RULE_SCHEMA}
+        return self.task_schema in {CONCEPT_QUERY_SCHEMA, LOGIC_QUERY_SCHEMA, SYMBOLIC_RULE_SCHEMA}
 
     def to_dict(self) -> dict[str, Any]:
         return {
