@@ -8,7 +8,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from hashlib import sha256
-from math import exp, log
+from math import ceil, exp, log
 from time import perf_counter
 from typing import Any, Iterable
 
@@ -226,6 +226,12 @@ class SparseSenseDisambiguator:
         self.sense_counts: dict[tuple[str, str], Counter[str]] = defaultdict(Counter)
         self.feature_counts: dict[tuple[str, str, str], Counter[str]] = defaultdict(Counter)
         self.feature_totals: Counter[tuple[str, str, str]] = Counter()
+        # Per-example document frequencies support a complementary log-odds
+        # classifier without changing the existing multinomial NB baseline.
+        self.document_feature_counts: dict[tuple[str, str, str], Counter[str]] = defaultdict(Counter)
+        self.document_feature_totals: Counter[tuple[str, str, str]] = Counter()
+        self.global_document_feature_counts: dict[tuple[str, str], Counter[str]] = defaultdict(Counter)
+        self.global_document_totals: Counter[tuple[str, str]] = Counter()
         self.vocabularies: dict[tuple[str, str], set[str]] = defaultdict(set)
         self.training_keys: set[tuple[str, str]] = set()
         self.fit_stats: dict[str, int] = {}
@@ -248,6 +254,13 @@ class SparseSenseDisambiguator:
             feature_key = (example.lemma, example.part_of_speech, example.gold_synset_id)
             self.feature_counts[feature_key].update(example.context_features)
             self.feature_totals[feature_key] += len(example.context_features)
+            # Bernoulli/document-frequency counts prevent repeated context words
+            # in a sentence from being mistaken for independent evidence.
+            unique_features = set(example.context_features)
+            self.document_feature_counts[feature_key].update(unique_features)
+            self.document_feature_totals[feature_key] += 1
+            self.global_document_feature_counts[key].update(unique_features)
+            self.global_document_totals[key] += 1
             self.vocabularies[key].update(example.context_features)
             stats["training_annotations_used"] += 1
         stats["trained_lemma_pos_pairs"] = len(self.training_keys)
@@ -288,6 +301,11 @@ class SparseSenseDisambiguator:
         graph: WordNetLexicalGraph,
         *,
         method: str = "contextual_nb",
+        feature_alpha: float = 0.5,
+        prior_weight: float = 0.35,
+        word_weight: float = 0.65,
+        position_weight: float = 1.25,
+        pos_weight: float = 0.75,
     ) -> SensePrediction:
         candidates = candidate_synset_ids(graph, example.lemma, example.part_of_speech)
         if not candidates:
@@ -331,6 +349,68 @@ class SparseSenseDisambiguator:
                 ranked[0][0], ranked, ranked[0][1], "most_frequent_sense",
             )
 
+        if method == "contextual_log_odds":
+            if not 0.0 < feature_alpha <= 10.0:
+                raise ValueError("feature_alpha must be in (0, 10]")
+            if prior_weight < 0.0 or min(word_weight, position_weight, pos_weight) < 0.0:
+                raise ValueError("log-odds weights must be non-negative")
+            global_counts = self.global_document_feature_counts.get(key, Counter())
+            global_total = self.global_document_totals.get(key, total_senses)
+            scored: list[tuple[str, float]] = []
+            for synset_id in known:
+                feature_key = (example.lemma, example.part_of_speech, synset_id)
+                sense_counts = self.document_feature_counts.get(feature_key, Counter())
+                sense_total = self.document_feature_totals.get(
+                    feature_key, counts[synset_id]
+                )
+                other_total = max(0, global_total - sense_total)
+                prior = log(
+                    (counts[synset_id] + feature_alpha)
+                    / (total_senses + feature_alpha * len(known))
+                ) if total_senses else 0.0
+                context_score = 0.0
+                context_weight_total = 0.0
+                for feature in set(example.context_features):
+                    if feature.startswith("w:"):
+                        weight = word_weight
+                    elif feature.startswith("p:"):
+                        weight = pos_weight
+                    elif feature.startswith(("L1:", "R1:")):
+                        weight = position_weight
+                    elif feature.startswith(("L2:", "R2:")):
+                        weight = position_weight * 0.8
+                    elif feature.startswith(("L", "R")):
+                        weight = position_weight * 0.6
+                    else:
+                        weight = word_weight
+                    if weight == 0.0:
+                        continue
+                    in_count = sense_counts.get(feature, 0)
+                    all_count = global_counts.get(feature, 0)
+                    out_count = max(0, all_count - in_count)
+                    p_in = (in_count + feature_alpha) / (
+                        sense_total + 2.0 * feature_alpha
+                    )
+                    p_out = (out_count + feature_alpha) / (
+                        other_total + 2.0 * feature_alpha
+                    )
+                    context_score += weight * log(p_in / p_out)
+                    context_weight_total += weight
+                normalized_context = (
+                    context_score / max(1.0, context_weight_total ** 0.5)
+                )
+                scored.append((
+                    synset_id,
+                    prior_weight * prior + normalized_context,
+                ))
+            ranked = self._softmax(scored)
+            if not ranked:
+                return self._empty(example, method, "no_contextual_scores")
+            return SensePrediction(
+                method, example.lemma, example.part_of_speech,
+                ranked[0][0], ranked, ranked[0][1], "ranked_log_odds_senses",
+            )
+
         if method != "contextual_nb":
             raise ValueError(f"unsupported WSD method: {method!r}")
 
@@ -367,10 +447,14 @@ def choose_precision_threshold(
     *,
     target_precision: float = 0.90,
     min_predictions: int = 100,
+    minimum_coverage: float = 0.0,
 ) -> dict[str, Any]:
     """Choose a threshold on development data only, maximizing covered cases."""
     if len(examples) != len(predictions):
         raise ValueError("examples and predictions must have equal length")
+    if not 0.0 <= minimum_coverage <= 1.0:
+        raise ValueError("minimum_coverage must be between 0 and 1")
+    required_predictions = max(min_predictions, ceil(len(examples) * minimum_coverage))
     ranked = sorted(
         (
             (
@@ -395,7 +479,7 @@ def choose_precision_threshold(
             correct += ranked[index][1]
             accepted += 1
             index += 1
-        if accepted < min_predictions:
+        if accepted < required_predictions:
             continue
         precision = correct / accepted
         if precision + 1e-12 < target_precision:
@@ -411,6 +495,8 @@ def choose_precision_threshold(
         return {
             "target_precision": target_precision,
             "min_predictions": min_predictions,
+            "minimum_coverage": minimum_coverage,
+            "required_predictions": required_predictions,
             "threshold": None,
             "accepted": 0,
             "precision": None,
@@ -420,6 +506,8 @@ def choose_precision_threshold(
     return {
         "target_precision": target_precision,
         "min_predictions": min_predictions,
+        "minimum_coverage": minimum_coverage,
+        "required_predictions": required_predictions,
         **best,
         "target_met": True,
     }
@@ -563,7 +651,9 @@ def evaluate_methods(
     graph: WordNetLexicalGraph,
     *,
     target_precision: float = 0.90,
+    target_coverage: float = 0.50,
 ) -> dict[str, Any]:
+    """Tune contextual log-odds on dev, then evaluate the selected model once."""
     timings: dict[str, float] = {}
     phase_started = perf_counter()
     model = SparseSenseDisambiguator()
@@ -575,19 +665,139 @@ def evaluate_methods(
         flush=True,
     )
 
-    results: dict[str, Any] = {}
-    for method in ("mfs", "gloss_overlap", "contextual_nb"):
-        print(f"[semcor-wsd] scoring method={method}", flush=True)
-        phase_started = perf_counter()
+    # Establish the development MFS reference before any model selection.
+    phase_started = perf_counter()
+    mfs_dev_predictions = [
+        model.predict(example, graph, method="mfs") for example in dev
+    ]
+    mfs_dev_metrics = _top_level_metrics(
+        dev, mfs_dev_predictions, graph, model.training_keys
+    )
+    mfs_dev_accuracy = mfs_dev_metrics["top1_accuracy"] or 0.0
+    timings["mfs_dev_scoring"] = perf_counter() - phase_started
+
+    # Small, predeclared grid. Every configuration is judged only on the
+    # document-held-out development split; the test split is not consulted.
+    configurations = [
+        {
+            "feature_alpha": feature_alpha,
+            "prior_weight": prior_weight,
+            "word_weight": 0.65,
+            "position_weight": 1.25,
+            "pos_weight": 0.75,
+        }
+        for feature_alpha in (0.25, 0.5, 1.0)
+        for prior_weight in (0.0, 0.35, 0.75)
+    ]
+    selection_trials: list[dict[str, Any]] = []
+    selected: dict[str, Any] | None = None
+    selected_predictions: list[SensePrediction] = []
+    selected_calibration: dict[str, Any] | None = None
+    selected_rank: tuple[float, ...] | None = None
+    phase_started = perf_counter()
+    print(
+        f"[semcor-wsd] tuning {len(configurations)} log-odds configurations on development data",
+        flush=True,
+    )
+    for parameters in configurations:
         dev_predictions = [
-            model.predict(example, graph, method=method) for example in dev
+            model.predict(
+                example,
+                graph,
+                method="contextual_log_odds",
+                **parameters,
+            )
+            for example in dev
         ]
-        dev_seconds = perf_counter() - phase_started
+        dev_metrics = _top_level_metrics(
+            dev, dev_predictions, graph, model.training_keys
+        )
+        calibration = choose_precision_threshold(
+            dev,
+            dev_predictions,
+            target_precision=target_precision,
+            minimum_coverage=target_coverage,
+        )
+        accuracy = dev_metrics["top1_accuracy"] or 0.0
+        beats_mfs = accuracy > mfs_dev_accuracy + 1e-12
+        gate_met = bool(calibration["target_met"])
+        rank = (
+            float(beats_mfs and gate_met),
+            float(beats_mfs),
+            float(gate_met),
+            accuracy,
+            float(calibration.get("coverage") or 0.0),
+        )
+        selection_trials.append({
+            "parameters": dict(parameters),
+            "development_top1_accuracy": accuracy,
+            "development_beats_mfs": beats_mfs,
+            "development_selective": calibration,
+        })
+        if selected_rank is None or rank > selected_rank:
+            selected_rank = rank
+            selected = dict(parameters)
+            selected_predictions = dev_predictions
+            selected_calibration = calibration
+
+    timings["log_odds_dev_tuning"] = perf_counter() - phase_started
+    if selected is None or selected_calibration is None:
+        raise RuntimeError("contextual log-odds model selection produced no configuration")
+    selected_dev_metrics = _top_level_metrics(
+        dev, selected_predictions, graph, model.training_keys
+    )
+    selected_dev_accuracy = selected_dev_metrics["top1_accuracy"] or 0.0
+    selection_summary = {
+        "method": "contextual_log_odds",
+        "parameters": selected,
+        "development_top1_accuracy": selected_dev_accuracy,
+        "mfs_development_top1_accuracy": mfs_dev_accuracy,
+        "beats_mfs_on_development": selected_dev_accuracy > mfs_dev_accuracy + 1e-12,
+        "development_acceptance_gate": selected_calibration,
+        "selection_policy": (
+            "prefer configurations meeting both development objectives "
+            "(accuracy above MFS and 90% precision at 50% coverage), "
+            "then rank by development accuracy and selective coverage"
+        ),
+        "trials": selection_trials,
+        "selected_using": "development_split_only",
+    }
+    print(
+        "[semcor-wsd] selected contextual_log_odds: "
+        f"dev top1={selected_dev_accuracy:.4f}, MFS={mfs_dev_accuracy:.4f}, "
+        f"dev gate={selected_calibration['target_met']}",
+        flush=True,
+    )
+
+    results: dict[str, Any] = {}
+    for method in ("mfs", "gloss_overlap", "contextual_nb", "contextual_log_odds"):
+        print(f"[semcor-wsd] scoring method={method}", flush=True)
+        if method == "mfs":
+            dev_predictions = mfs_dev_predictions
+        elif method == "contextual_log_odds":
+            dev_predictions = selected_predictions
+        else:
+            phase_started = perf_counter()
+            dev_predictions = [
+                model.predict(example, graph, method=method) for example in dev
+            ]
+            timings[f"{method}_dev_scoring"] = perf_counter() - phase_started
 
         phase_started = perf_counter()
-        test_predictions = [
-            model.predict(example, graph, method=method) for example in test
-        ]
+        if method == "contextual_log_odds":
+            test_predictions = [
+                model.predict(
+                    example,
+                    graph,
+                    method=method,
+                    **selected,
+                )
+                for example in test
+            ]
+        else:
+            test_predictions = [
+                model.predict(example, graph, method=method) for example in test
+            ]
         test_seconds = perf_counter() - phase_started
 
         phase_started = perf_counter()
@@ -601,11 +811,17 @@ def evaluate_methods(
                 "status": "not_calibrated",
                 "reason": "gloss-overlap scores are heuristic ranking scores, not probabilities",
                 "target_precision": target_precision,
+                "minimum_coverage": target_coverage,
             }
+        elif method == "contextual_log_odds":
+            calibration = selected_calibration
         else:
             phase_started = perf_counter()
             calibration = choose_precision_threshold(
-                dev, dev_predictions, target_precision=target_precision
+                dev,
+                dev_predictions,
+                target_precision=target_precision,
+                minimum_coverage=target_coverage,
             )
             timings[f"{method}_threshold_selection"] = perf_counter() - phase_started
 
@@ -624,15 +840,21 @@ def evaluate_methods(
             prediction.top_synset_id == example.gold_synset_id
             for example, prediction in accepted
         )
+        selective_coverage = len(accepted) / len(test) if test else 0.0
+        selective_precision = (
+            selective_correct / len(accepted) if accepted else None
+        )
         metrics["selective"] = {
             "threshold": threshold,
             "accepted": len(accepted),
-            "coverage": len(accepted) / len(test) if test else 0.0,
-            "precision": selective_correct / len(accepted) if accepted else None,
+            "coverage": selective_coverage,
+            "precision": selective_precision,
             "target_precision": target_precision,
+            "target_coverage": target_coverage,
             "target_met_on_test": (
-                bool(accepted)
-                and selective_correct / len(accepted) >= target_precision
+                selective_precision is not None
+                and selective_precision + 1e-12 >= target_precision
+                and selective_coverage + 1e-12 >= target_coverage
             ),
             "threshold_selected_on": "development_split_only",
         }
@@ -640,19 +862,21 @@ def evaluate_methods(
             "metrics": metrics,
             "development_calibration": calibration,
         }
-        timings[f"{method}_dev_scoring"] = dev_seconds
+        if method == "contextual_log_odds":
+            results[method]["development_model_selection"] = selection_summary
         timings[f"{method}_test_scoring"] = test_seconds
         timings[f"{method}_metrics"] = metrics_seconds
         print(
             f"[semcor-wsd] method={method} done: "
-            f"dev={dev_seconds:.2f}s test={test_seconds:.2f}s "
-            f"metrics={metrics_seconds:.2f}s",
+            f"test={test_seconds:.2f}s metrics={metrics_seconds:.2f}s "
+            f"selective={selective_precision} @ {selective_coverage:.3f}",
             flush=True,
         )
 
     return {
         "training": fit_stats,
         "methods": results,
+        "model_selection": selection_summary,
         "timings_seconds": {
             key: round(value, 3) for key, value in timings.items()
         },
@@ -660,6 +884,12 @@ def evaluate_methods(
             "train_examples": len(train),
             "development_examples": len(dev),
             "test_examples": len(test),
+        },
+        "acceptance_gate": {
+            "target_precision": target_precision,
+            "target_coverage": target_coverage,
+            "test_gate_met": results["contextual_log_odds"]["metrics"]["selective"]["target_met_on_test"],
+            "development_gate_met": selected_calibration["target_met"],
         },
     }
 
