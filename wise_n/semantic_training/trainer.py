@@ -262,6 +262,8 @@ def run_sample_efficiency_curve(
 
     sampler = CurriculumSampler()
     train_items = tuple(item for item, _ in train_rows)
+    if len({item.example_id for item in train_items}) != len(train_items):
+        raise ValueError("training example IDs must be unique")
     payload_by_id = {item.example_id: payload for item, payload in train_rows}
     if selection_policy == "curriculum":
         ordered_items = sampler.select(train_items, signals=signals)
@@ -294,6 +296,7 @@ def run_sample_efficiency_curve(
         results.append({
             "requested_budget": budget,
             "selected_examples": len(selected),
+            "selected_example_ids": [item.example_id for item in selected],
             "distinct_lemmas": len({item.lemma_key for item in selected}),
             "training_annotations_used": fit_stats.get("training_annotations_used", 0),
             "fit_seconds": round(fit_seconds, 6),
