@@ -40,7 +40,7 @@ def _lexicon() -> ContextualLexicon:
         "type:runway": ["runway", "runways"],
         "rel:connected_to": ["connected", "linked", "attached"],
         "rel:monitored_by": ["monitored", "observed"],
-        "rel:maintained_by": ["serviced", "maintained_by"],
+        "rel:maintained_by": ["serviced", "maintained"],
         "rel:located_in": ["located", "housed"],
         "rel:powered_by": ["supplied", "driven"],
         "rel:inspected_by": ["inspected", "checked"],
