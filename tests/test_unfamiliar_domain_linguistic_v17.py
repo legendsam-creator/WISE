@@ -47,17 +47,17 @@ def test_linguistic_quality_metrics_count_repeated_edges_per_sentence():
     assert arguments["per_relation"]["obj"]["gold"] == 2
 
 
-def test_linguistic_quality_metrics_report_unaligned_sentences():
+def test_linguistic_quality_metrics_align_decimal_numbers():
     sentence = ConlluSentence((
-        # The analyzer splits decimal punctuation, so this UD token cannot align 1:1.
+        # Decimal strings remain one token so the annotated sentence aligns 1:1.
         ConlluToken(1, "3.5", "3.5", "NUM", "NumType=Card", 0, "root"),
     ))
     analyzer = EnglishLinguisticTransfer().fit((sentence,))
     metrics = _linguistic_quality_metrics(analyzer, (sentence,))
     assert metrics["sentences"] == 1
-    assert metrics["aligned_sentences"] == 0
-    assert metrics["sentence_alignment_coverage"] == 0.0
-    assert metrics["tokens"] == 0
+    assert metrics["aligned_sentences"] == 1
+    assert metrics["sentence_alignment_coverage"] == 1.0
+    assert metrics["tokens"] == 1
 
 
 def test_proxy_domain_rows_are_split_per_intent_without_overlap():

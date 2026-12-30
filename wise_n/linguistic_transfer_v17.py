@@ -468,7 +468,7 @@ class EnglishLinguisticTransfer:
                     adjustment = self._verb_frame_adjustment(verb.lemma, "nsubj")
                     confidence = min(0.95, confidence + adjustment)
                     if adjustment:
-                        source = "ud_verb_frame_plus_clause"
+                        source = "ud_verb_frame_plus_order"
                     if confidence >= 0.42:
                         arguments[(verb_index, subject.index, "nsubj")] = ArgumentHypothesis(
                             verb_index, subject.index, "nsubj", confidence, source
@@ -489,7 +489,7 @@ class EnglishLinguisticTransfer:
                     adjustment = self._verb_frame_adjustment(verb.lemma, "obj")
                     confidence = min(0.95, confidence + adjustment)
                     if adjustment:
-                        source = "ud_verb_frame_plus_clause"
+                        source = "ud_verb_frame_plus_order"
                     if confidence >= 0.42:
                         arguments[(verb_index, obj.index, "obj")] = ArgumentHypothesis(
                             verb_index, obj.index, "obj", confidence, source
@@ -517,7 +517,7 @@ class EnglishLinguisticTransfer:
                         confidence -= 0.05
                     confidence = min(0.95, confidence + adjustment)
                     if adjustment:
-                        source = "ud_verb_frame_plus_clause"
+                        source = "ud_verb_frame_plus_order"
                     if confidence >= 0.42:
                         arguments[(verb_index, target.index, "obl")] = ArgumentHypothesis(
                             verb_index, target.index, "obl", confidence, source, prep.lemma
