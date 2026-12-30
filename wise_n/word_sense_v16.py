@@ -67,12 +67,137 @@ def _penn_class(tag: str) -> str:
     return "OTHER"
 
 
+def _verb_frame_features(
+    lemmas: list[str],
+    pos_tags: list[str],
+    target_index: int,
+) -> tuple[str, ...]:
+    """Extract conservative verb-argument/voice cues from aligned lemma/POS tokens.
+
+    These are dependency-inspired relation hypotheses, not dependency arcs. A
+    relation is emitted only when a nearby nominal survives punctuation,
+    conjunction, preposition and competing-verb boundaries.
+    """
+    target_tag = pos_tags[target_index].upper()
+    features: list[str] = []
+
+    def nominal(direction: int, maximum: int = 6):
+        for distance in range(1, maximum + 1):
+            index = target_index + direction * distance
+            if index < 0 or index >= len(lemmas):
+                break
+            category = _penn_class(pos_tags[index])
+            lemma = normalize_lemma(str(lemmas[index]))
+            if category in {"PUNCT", "CONJ", "PREP"}:
+                break
+            if category == "V":
+                if direction < 0 and lemma in {"be", "have", "do", "get"}:
+                    continue
+                break
+            if category == "N" and lemma and any(char.isalpha() for char in lemma):
+                return lemma
+        return None
+
+    subject = nominal(-1)
+    direct_object = nominal(1)
+    auxiliaries = []
+    for distance in range(1, 4):
+        index = target_index - distance
+        if index < 0:
+            break
+        category = _penn_class(pos_tags[index])
+        lemma = normalize_lemma(str(lemmas[index]))
+        if category in {"PUNCT", "CONJ", "PREP"}:
+            break
+        if category == "AUX" or (category == "V" and lemma in {"be", "have", "do", "get"}):
+            auxiliaries.append(lemma)
+            continue
+        if category == "V":
+            break
+
+    passive = target_tag == "VBN" and any(
+        auxiliary in {"be", "get"} for auxiliary in auxiliaries
+    )
+    if subject:
+        features.append(f"syn:verb_subject:{subject}")
+        features.append(f"vrel:{'patient' if passive else 'subj'}:{subject}")
+    if direct_object:
+        features.append(f"syn:verb_object:{direct_object}")
+        features.append(f"vrel:obj:{direct_object}")
+
+    for distance in range(1, 6):
+        prep_index = target_index + distance
+        if prep_index >= len(lemmas):
+            break
+        prep_category = _penn_class(pos_tags[prep_index])
+        if prep_category in {"PUNCT", "CONJ", "V"}:
+            break
+        if prep_category != "PREP":
+            continue
+        prep = normalize_lemma(str(lemmas[prep_index]))
+        object_lemma = None
+        for offset in range(1, 4):
+            object_index = prep_index + offset
+            if object_index >= len(lemmas):
+                break
+            category = _penn_class(pos_tags[object_index])
+            if category in {"PUNCT", "CONJ", "PREP", "V"}:
+                break
+            if category == "N":
+                object_lemma = normalize_lemma(str(lemmas[object_index]))
+                break
+        if object_lemma:
+            features.append(f"syn:verb_oblique:{prep}:{object_lemma}")
+            features.append(f"vrel:obl:{prep}:{object_lemma}")
+            if passive and prep == "by":
+                features.append(f"vrel:agent:{object_lemma}")
+        break
+
+    features.append("vrel:voice:passive" if passive else "vrel:voice:active_or_unknown")
+    form = (
+        "past" if target_tag == "VBD"
+        else "present_3sg" if target_tag == "VBZ"
+        else "present" if target_tag == "VBP"
+        else "gerund" if target_tag == "VBG"
+        else "participle" if target_tag == "VBN"
+        else "base"
+    )
+    features.append(f"vrel:form:{form}")
+
+    for distance in range(1, 4):
+        found_negative = False
+        for index in (target_index - distance, target_index + distance):
+            if 0 <= index < len(lemmas):
+                marker = normalize_lemma(str(lemmas[index]))
+                if marker in {"not", "never", "n't"}:
+                    features.append("vrel:polarity:negative")
+                    found_negative = True
+                    break
+        if found_negative:
+            break
+
+    for index in range(max(0, target_index - 3), target_index):
+        if _penn_class(pos_tags[index]) == "AUX":
+            modal = normalize_lemma(str(lemmas[index]))
+            if modal:
+                features.append(f"vrel:modal:{modal}")
+                break
+
+    for index in range(target_index + 1, min(len(lemmas), target_index + 3)):
+        if _penn_class(pos_tags[index]) == "PART":
+            particle = normalize_lemma(str(lemmas[index]))
+            if particle:
+                features.append(f"vrel:particle:{particle}")
+                break
+    return tuple(features)
+
+
 def _syntactic_frame_features(
     lemmas: list[str],
     pos_tags: list[str],
     target_index: int,
 ) -> tuple[str, ...]:
-    """Emit conservative POS-derived relation hypotheses, not parser output."""
+    """Emit transparent POS-derived relation hypotheses, not parser output."""
     target_pos = penn_to_wordnet_pos(pos_tags[target_index]) or "x"
     previous = _penn_class(pos_tags[target_index - 1]) if target_index > 0 else "BOS"
     following = (
@@ -87,7 +212,7 @@ def _syntactic_frame_features(
             if index < 0 or index >= len(lemmas):
                 break
             category = _penn_class(pos_tags[index])
-            if category == "PUNCT":
+            if category in {"PUNCT", "CONJ"}:
                 break
             if category in accepted:
                 lemma = normalize_lemma(str(lemmas[index]))
@@ -109,18 +234,7 @@ def _syntactic_frame_features(
         if right_noun:
             features.append(f"syn:noun_compound_modifier:{right_noun[0]}")
     elif target_pos == "v":
-        left_subject = nearest(-1, {"N"}, maximum=4)
-        right_object = nearest(1, {"N"}, maximum=4)
-        if left_subject:
-            features.append(f"syn:verb_subject:{left_subject[0]}")
-        if right_object:
-            features.append(f"syn:verb_object:{right_object[0]}")
-        left_auxiliary = nearest(-1, {"AUX", "V"}, maximum=2)
-        if left_auxiliary:
-            features.append(f"syn:verb_auxiliary:{left_auxiliary[0]}")
-        right_particle = nearest(1, {"PART"}, maximum=1)
-        if right_particle:
-            features.append(f"syn:verb_particle:{right_particle[0]}")
+        features.extend(_verb_frame_features(lemmas, pos_tags, target_index))
     elif target_pos == "a":
         modified_noun = nearest(1, {"N"}, maximum=2) or nearest(-1, {"N"}, maximum=2)
         if modified_noun:
@@ -132,7 +246,6 @@ def _syntactic_frame_features(
         modified = nearest(1, {"V", "ADJ"}, maximum=2) or nearest(-1, {"V", "ADJ"}, maximum=2)
         if modified:
             features.append(f"syn:adverb_modifier:{modified[1]}:{modified[0]}")
-
     return tuple(features)
 
 
@@ -385,7 +498,7 @@ def _symbolic_semantic_scores(
     graph: WordNetLexicalGraph,
     example: WordSenseExample,
 ) -> dict[str, float]:
-    """Score candidates with direct gloss and discounted hypernym evidence."""
+    """Score candidates with weighted gloss evidence and verb relation semantics."""
     context_terms = set(example.context_terms)
     context_terms.update(
         feature[len("wide:w:"):]
@@ -395,42 +508,102 @@ def _symbolic_semantic_scores(
     if not context_terms:
         return {}
 
+    senses = graph.senses_for(example.lemma, example.part_of_speech)
+    if not senses:
+        return {}
+
+    term_weights = {term: 1.0 for term in context_terms}
+    if example.part_of_speech == "v":
+        role_multipliers = {
+            "subj": 1.4, "obj": 2.0, "patient": 1.8,
+            "agent": 1.8, "obl": 1.35,
+        }
+        for feature in example.context_features:
+            parts = feature.split(":")
+            if len(parts) >= 3 and parts[0] == "vrel" and parts[1] in role_multipliers:
+                role_term = parts[-1]
+                if role_term in term_weights:
+                    term_weights[role_term] = max(
+                        term_weights[role_term], role_multipliers[parts[1]]
+                    )
+
+        candidate_glosses = {
+            sense.synset_id: _wordnet_synset_context_terms(graph, sense.synset_id)
+            for sense in senses
+        }
+        document_frequency = Counter(
+            term for terms in candidate_glosses.values() for term in terms
+        )
+        candidate_count = max(1, len(candidate_glosses))
+        for term in term_weights:
+            term_weights[term] *= 1.0 + log(
+                (candidate_count + 1.0) / (1.0 + document_frequency.get(term, 0))
+            )
+
+    denominator = max(1e-9, sum(term_weights.values()))
+
+    def weighted_overlap(terms: frozenset[str]) -> float:
+        return sum(weight for term, weight in term_weights.items() if term in terms) / denominator
+
     related_cache = getattr(graph, "_wise_symbolic_related_synsets_cache", None)
     if related_cache is None:
         related_cache = {}
         setattr(graph, "_wise_symbolic_related_synsets_cache", related_cache)
 
     scores: dict[str, float] = {}
-    denominator = max(1, len(context_terms))
-    for sense in graph.senses_for(example.lemma, example.part_of_speech):
-        direct_terms = _wordnet_synset_context_terms(graph, sense.synset_id)
-        direct_score = len(context_terms & direct_terms) / denominator
-
-        related = related_cache.get(sense.sense_id)
-        if related is None:
-            related_rows = []
-            for relation in ("hypernym", "instance_hypernym"):
-                related_rows.extend(
+    for sense in senses:
+        direct_score = weighted_overlap(
+            _wordnet_synset_context_terms(graph, sense.synset_id)
+        )
+        hypernym_one = 0.0
+        hypernym_two = 0.0
+        for relation in ("hypernym", "instance_hypernym"):
+            cache_key = (sense.sense_id, relation, 2)
+            related = related_cache.get(cache_key)
+            if related is None:
+                related = tuple(
                     (item.synset_id, depth)
                     for item, depth in graph.related_synsets(
                         sense.sense_id, relation=relation, max_hops=2
                     )
                 )
-            related = tuple(sorted(set(related_rows)))
-            if len(related_cache) < 32_768:
-                related_cache[sense.sense_id] = related
+                if len(related_cache) < 65_536:
+                    related_cache[cache_key] = related
+            for related_id, depth in related:
+                overlap = weighted_overlap(_wordnet_synset_context_terms(graph, related_id))
+                if depth == 1:
+                    hypernym_one = max(hypernym_one, overlap)
+                elif depth == 2:
+                    hypernym_two = max(hypernym_two, overlap)
 
-        nearest_hypernym = 0.0
-        nearest_second_hop = 0.0
-        for related_id, depth in related:
-            related_terms = _wordnet_synset_context_terms(graph, related_id)
-            overlap = len(context_terms & related_terms) / denominator
-            if depth == 1:
-                nearest_hypernym = max(nearest_hypernym, overlap)
-            elif depth == 2:
-                nearest_second_hop = max(nearest_second_hop, overlap)
-        semantic_score = direct_score + 0.35 * nearest_hypernym + 0.15 * nearest_second_hop
-        scores[sense.synset_id] = max(scores.get(sense.synset_id, 0.0), semantic_score)
+        semantic_score = direct_score + 0.35 * hypernym_one + 0.15 * hypernym_two
+        if example.part_of_speech == "v":
+            for relation, relation_weight in (
+                ("entails", 0.30), ("causes", 0.25), ("verb_group", 0.15),
+            ):
+                cache_key = (sense.sense_id, relation, 1)
+                related = related_cache.get(cache_key)
+                if related is None:
+                    related = tuple(
+                        (item.synset_id, depth)
+                        for item, depth in graph.related_synsets(
+                            sense.sense_id, relation=relation, max_hops=1
+                        )
+                    )
+                    if len(related_cache) < 65_536:
+                        related_cache[cache_key] = related
+                relation_overlap = max(
+                    (
+                        weighted_overlap(_wordnet_synset_context_terms(graph, related_id))
+                        for related_id, depth in related if depth == 1
+                    ),
+                    default=0.0,
+                )
+                semantic_score += relation_weight * relation_overlap
+
+        scores[sense.synset_id] = max(
+            scores.get(sense.synset_id, 0.0), semantic_score
+        )
     return scores
 
 
@@ -623,7 +796,7 @@ class SparseSenseDisambiguator:
                 context_score = 0.0
                 context_weight_total = 0.0
                 for feature in set(example.context_features):
-                    if feature.startswith("syn:"):
+                    if feature.startswith(("syn:", "vrel:")):
                         weight = syntactic_weight
                     elif feature.startswith("wide:"):
                         weight = wide_context_weight
@@ -1726,12 +1899,12 @@ def evaluate_methods(
         for prior_weight in (0.75, 1.25)
         for context_scale in (0.03, 0.3)
         for wide_context_weight in (0.0, 0.5)
-        for syntactic_weight in (0.0, 0.75)
-        for semantic_weight in (0.0, 0.75, 1.5)
+        for syntactic_weight in (0.0, 0.75, 1.5)
+        for semantic_weight in (0.0, 1.0, 2.0)
     ]
     selection_trials: list[dict[str, Any]] = []
     selected: dict[str, Any] | None = None
-    selected_rank: tuple[float, float] | None = None
+    selected_rank: tuple[float, float, float, float] | None = None
     phase_started = perf_counter()
     print(
         f"[semcor-wsd] tuning {len(configurations)} symbolic-context scoring configurations "
@@ -1752,11 +1925,27 @@ def evaluate_methods(
             selection_dev, predictions, graph, model.training_keys
         )
         accuracy = metrics["top1_accuracy"] or 0.0
+        verb_accuracy = (
+            metrics.get("by_pos", {}).get("v", {}).get("top1_accuracy") or 0.0
+        )
+        pos_accuracies = [
+            row["top1_accuracy"]
+            for row in metrics.get("by_pos", {}).values()
+            if row.get("top1_accuracy") is not None
+        ]
+        macro_pos_accuracy = (
+            sum(pos_accuracies) / len(pos_accuracies) if pos_accuracies else 0.0
+        )
         beats_mfs = accuracy > mfs_selection_accuracy + 1e-12
-        rank = (float(beats_mfs), accuracy)
+        rank = (
+            float(beats_mfs), float(verb_accuracy),
+            float(macro_pos_accuracy), float(accuracy),
+        )
         selection_trials.append({
             "parameters": dict(parameters),
             "development_top1_accuracy": accuracy,
+            "development_verb_top1_accuracy": verb_accuracy,
+            "development_macro_pos_accuracy": macro_pos_accuracy,
             "development_beats_mfs": beats_mfs,
         })
         if selected_rank is None or rank > selected_rank:

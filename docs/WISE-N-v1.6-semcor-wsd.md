@@ -25,6 +25,14 @@
 
 The output prediction is a lexical result only. It is not executable TaskIR and does not authorize an action.
 
+## Tokenisation and linguistic-skill boundary
+
+The v1.5 EnglishLinguisticAnalyzer tokenises raw text with the regular-expression TOKEN_RE scanner in wise_n/lexical.py, then applies learned suffix-to-lemma rules and lexical evidence. This is a lightweight word-boundary scanner, not a full tokenizer or POS tagger.
+
+The v1.6 SemCor benchmark does not invoke that analyzer or retokenise raw sentences. The corpus supplies aligned token-level lemmas and Penn POS arrays; the sparse oewn_key labels refer to those existing token indices. The benchmark's selective YAML loader reads only these fields.
+
+The v1.5 parse_conllu function reads already annotated CoNLL-U tokens, including HEAD and DEPREL, while SyntacticConstructionMemory counts observed head/POS/relation patterns. It learns an inventory from annotated dependency trees; it does not produce dependency parses. The v1.6 WSD scorer does not consume that inventory or CoNLL-U arcs. Its verb-role features are inferred from nearby lemma/POS sequences, so they remain hypotheses rather than gold or parser-generated dependencies. A real parser and a tested dependency-to-WSD adapter remain separate work.
+
 ## Metrics
 
 The report includes document and annotation counts, target-synset candidate coverage, seen/unseen lemma/POS counts, top-1 accuracy, macro-F1, mean reciprocal rank, POS/genre slices, expected calibration error, and selective precision/coverage after development-only threshold selection.

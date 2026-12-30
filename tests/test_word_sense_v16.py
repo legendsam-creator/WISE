@@ -11,6 +11,7 @@ from wise_n.word_sense_v16 import (
     _context_for_token,
     _development_calibration_folds,
     _prediction_quality_features,
+    _symbolic_semantic_scores,
     choose_precision_threshold,
     document_split,
     examples_from_semcor_document,
@@ -22,6 +23,7 @@ from wise_n.wordnet_semantics_v15 import (
     LexicalSense,
     WordNetLexicalGraph,
     WordNetSynset,
+    WordNetRelation,
 )
 
 
@@ -449,6 +451,63 @@ def test_wordnet_gloss_and_hypernym_context_can_change_candidate_prediction():
 
     assert mfs.top_synset_id == "finance"
     assert symbolic.top_synset_id == "river"
+
+
+def test_verb_frame_builder_extracts_subject_object_oblique_and_tense():
+    lemmas = ["she", "carefully", "drive", "the", "truck", "through", "town"]
+    tags = ["PRP", "RB", "VBD", "DT", "NN", "IN", "NN"]
+    _, features = _context_for_token(lemmas, tags, target_index=2, window=3)
+
+    assert "syn:verb_subject:she" in features
+    assert "syn:verb_object:truck" in features
+    assert "syn:verb_oblique:through:town" in features
+    assert "vrel:subj:she" in features
+    assert "vrel:obj:truck" in features
+    assert "vrel:obl:through:town" in features
+    assert "vrel:form:past" in features
+
+
+def test_verb_frame_builder_distinguishes_passive_patient_and_agent():
+    lemmas = ["the", "parcel", "be", "deliver", "by", "the", "courier"]
+    tags = ["DT", "NN", "VBD", "VBN", "IN", "DT", "NN"]
+    _, features = _context_for_token(lemmas, tags, target_index=3, window=3)
+
+    assert "vrel:voice:passive" in features
+    assert "vrel:patient:parcel" in features
+    assert "vrel:agent:courier" in features
+    assert "vrel:form:participle" in features
+
+
+def test_verb_semantics_use_argument_weighting_and_wordnet_entailment():
+    graph = WordNetLexicalGraph(
+        version="2026",
+        license="CC BY 4.0",
+        entries=[LexicalEntry("run-v", "run", "v")],
+        senses=[
+            LexicalSense("run-business", None, "run-v", "run", "v", "operate"),
+            LexicalSense("run-motion", None, "run-v", "run", "v", "move"),
+        ],
+        synsets=[
+            WordNetSynset("operate", "v", "i1", ("to work in a steady continuous way",), (), ("run-v",)),
+            WordNetSynset("move", "v", "i2", ("to travel rapidly on foot",), (), ("run-v",)),
+            WordNetSynset("control", "v", "i3", ("to direct a business or commercial organization",), (), ()),
+        ],
+        relations=[WordNetRelation("operate", "control", "entails", "synset")],
+    )
+    example = WordSenseExample(
+        document_id="heldout",
+        genre="learned",
+        sentence_id="heldout-s1",
+        token_index=1,
+        lemma="run",
+        part_of_speech="v",
+        gold_synset_id="operate",
+        context_terms=("commercial", "organization"),
+        context_features=("vrel:obj:organization",),
+    )
+
+    scores = _symbolic_semantic_scores(graph, example)
+    assert scores["operate"] > scores["move"]
 
 
 def test_learned_shallow_syntactic_evidence_can_override_mfs():
