@@ -31,6 +31,13 @@ def load_semcor(root: Path):
             "SemCor YAML loading requires PyYAML; install requirements-wsd.txt"
         ) from exc
 
+    # CSafeLoader is the LibYAML-backed implementation of the same safe
+    # YAML schema. The pure-Python SafeLoader is several orders slower on this
+    # 46 MB / 352-document corpus, so use the C implementation when present.
+    loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+    loader_name = loader.__name__
+    print(f"[semcor-wsd] using YAML loader={loader_name}", flush=True)
+
     files = sorted(root.rglob("*.yaml"))
     if len(files) < 300:
         raise ValueError(
@@ -45,7 +52,7 @@ def load_semcor(root: Path):
         document_id = path.stem
         split_key = f"{genre}/{document_id}"
         with path.open("r", encoding="utf-8") as handle:
-            document = yaml.safe_load(handle)
+            document = yaml.load(handle, Loader=loader)
         parsed, stats = examples_from_semcor_document(
             document,
             document_id=document_id,
@@ -63,7 +70,7 @@ def load_semcor(root: Path):
         )
     splits = split_examples_by_document(examples)
     summary = corpus_split_summary(splits, document_splits)
-    return splits, dict(file_stats), summary
+    return splits, dict(file_stats), summary, loader_name
 
 
 def evaluate(semcor_root: Path, wordnet_path: Path) -> dict:
@@ -83,7 +90,7 @@ def evaluate(semcor_root: Path, wordnet_path: Path) -> dict:
     if integrity["senses_missing_synset"] or not graph.synsets:
         raise ValueError("Open English WordNet graph failed integrity validation")
 
-    splits, corpus_stats, split_summary = load_semcor(semcor_root)
+    splits, corpus_stats, split_summary, yaml_loader = load_semcor(semcor_root)
     corpus_seconds = time.perf_counter() - phase_started
     print(
         f"[semcor-wsd] parsed {corpus_stats['documents']} documents and "
@@ -149,6 +156,7 @@ def evaluate(semcor_root: Path, wordnet_path: Path) -> dict:
         "corpus": {
             "documents": corpus_stats["documents"],
             "sentences": corpus_stats["sentences"],
+            "yaml_loader": yaml_loader,
             "sense_annotations": corpus_stats["annotations"],
             "usable_examples": sum(len(splits[name]) for name in ("train", "dev", "test")),
             "unsupported_pos_or_lemma": corpus_stats.get("unsupported_pos_or_lemma", 0),

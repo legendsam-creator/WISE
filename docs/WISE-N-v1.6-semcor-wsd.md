@@ -49,3 +49,7 @@ python -m benchmarks.semcor_wsd_v16 \
   --wordnet /path/to/english-wordnet-2026.xml.gz \
   --output results/wise_v16_semcor_wsd_report.json
 ```
+
+### Accelerated SemCor parsing
+
+The benchmark selects PyYAML `CSafeLoader` (LibYAML C implementation) when available, retaining `SafeLoader` as a safe fallback. The original profiling run showed 161.5 seconds spent parsing 352 files with the pure-Python loader, versus 14.4 seconds for WordNet load, fitting and all prediction/metric passes combined. The selected loader is printed in CI and recorded in the JSON report.
