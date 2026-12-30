@@ -193,13 +193,16 @@ def run(
     signature_documents = defaultdict(lambda: defaultdict(set))
     training_gold_pairs_with_views = 0
     for document_id, sentence_id, left_id, right_id, relation, _evidence_id, _sentence in prepared_splits["train"]["gold_pairs"]:
-        case = prepared_splits["train"]["lookup"].get(
-            (document_id, sentence_id, left_id, right_id)
+        pair_cases = prepared_splits["train"]["lookup"].get(
+            (document_id, sentence_id, left_id, right_id), ()
         )
-        if case is None or not case.views:
+        views = tuple(
+            view for case in pair_cases for view in case.views
+        )
+        if not views:
             continue
         training_gold_pairs_with_views += 1
-        for view in case.views:
+        for view in views:
             signature_documents[relation][view.signature_key].add(document_id)
 
     learned_signatures = {
@@ -253,7 +256,7 @@ def run(
             "validation_test_and_ood_labels_used_for_learning": False,
         },
         "training": {
-            "participant_pairs": len(prepared_splits["train"]["cases"]),
+            "participant_pairs": len(prepared_splits["train"]["lookup"]),
             "gold_relation_pairs": len(prepared_splits["train"]["gold_pairs"]),
             "gold_relation_pairs_with_at_least_one_view": training_gold_pairs_with_views,
             "relations": signature_summary,
