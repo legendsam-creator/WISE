@@ -517,12 +517,13 @@ def _bounded_role_contexts(context_categories: Sequence[str]) -> tuple[str, ...]
     cues = sorted(
         item for item in context_categories if item.startswith("cue:")
     )
-    # Keep at most seven candidate dimensions. The connection learner screens
-    # each one against training negatives and independent validation.
+    # Keep at most seven candidate dimensions. Fill unused capacity with
+    # additional lexical cues rather than discarding them unconditionally.
     selected = (
         argument_pairs[:2] + syntax[:1] + markers[:1]
-        + predicates[:1] + cue_paths[:2] + cues[:1]
+        + predicates[:1] + cue_paths[:2]
     )
+    selected.extend(cues[:max(0, 7 - len(selected))])
     return tuple(selected[:7])
 
 
