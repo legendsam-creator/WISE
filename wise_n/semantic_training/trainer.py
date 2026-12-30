@@ -420,6 +420,65 @@ def _with_label_free_novelty(
     return result
 
 
+def _select_active_batch(
+    candidates: Sequence[SemanticTrainingExample],
+    signals: Mapping[str, TrainingSignal],
+    *,
+    budget: int,
+) -> tuple[SemanticTrainingExample, ...]:
+    """Rank a full unlabelled candidate pool once, then take a diverse batch.
+
+    This is O(N log N) for the whole batch. The generic CurriculumSampler
+    updates greedy diversity scores after each selected item and is appropriate
+    for small mixed-objective pools, but becomes O(N*K) for large WSD batches.
+    Every feature used here comes from label-free predictions or visible
+    lemma/POS metadata; target labels and annotation payloads are never read.
+    """
+    pool = tuple(candidates)
+    if any(item.split != "train" for item in pool):
+        raise ValueError("active selection accepts training examples only")
+    if not isinstance(budget, int) or budget < 1:
+        raise ValueError("budget must be a positive integer")
+    if len({item.example_id for item in pool}) != len(pool):
+        raise ValueError("active selection requires unique example IDs")
+    if not pool:
+        return ()
+
+    predicted_groups = Counter(
+        (item.lemma_key, signals[item.example_id].predicted_sense)
+        for item in pool
+        if item.example_id in signals
+        and signals[item.example_id].predicted_sense is not None
+    )
+    lemma_totals = Counter(item.lemma_key for item in pool)
+    group_max: dict[str, int] = {}
+    for (lemma_key, _predicted), count in predicted_groups.items():
+        group_max[lemma_key] = max(group_max.get(lemma_key, 0), count)
+
+    ranked: list[tuple[float, str, SemanticTrainingExample]] = []
+    for item in pool:
+        signal = signals.get(item.example_id, TrainingSignal())
+        predicted = signal.predicted_sense
+        target_rarity = 0.0
+        if predicted is not None:
+            group_count = predicted_groups[(item.lemma_key, predicted)]
+            target_rarity = 1.0 - (
+                group_count / max(1, group_max.get(item.lemma_key, group_count))
+            )
+        lemma_rarity = 1.0 / max(1.0, lemma_totals[item.lemma_key] ** 0.5)
+        score = (
+            0.42 * signal.uncertainty
+            + 0.32 * signal.disagreement
+            + 0.18 * signal.novelty
+            + 0.05 * signal.error
+            + 0.02 * target_rarity
+            + 0.01 * lemma_rarity
+        )
+        ranked.append((score, item.example_id, item))
+    ranked.sort(key=lambda row: (-row[0], row[1]))
+    return tuple(row[2] for row in ranked[: min(budget, len(ranked))])
+
+
 def compare_adaptive_to_random_on_semcor(
     train_examples: Iterable[SemanticTrainingExample],
     development_examples: Iterable[SemanticTrainingExample],
@@ -559,10 +618,10 @@ def compare_adaptive_to_random_on_semcor(
                 selection_signals = _with_label_free_novelty(
                     adaptive_remaining, raw_signals, adaptive_model
                 )
-                chosen = sampler.select(
+                chosen = _select_active_batch(
                     adaptive_remaining,
+                    selection_signals,
                     budget=additional,
-                    signals=selection_signals,
                 )
                 if len(chosen) != additional:
                     raise ValueError("adaptive sampler returned an incomplete batch")
@@ -680,7 +739,8 @@ def compare_adaptive_to_random_on_semcor(
     return {
         "schema": "WISE.SemCorAdaptiveSamplingReport.v1",
         "selection_policy": {
-            "adaptive": "iterative_model_uncertainty_disagreement_novelty_predicted_sense_diversity",
+            "adaptive": "iterative_one_pass_ranked_batch_model_uncertainty_disagreement_novelty_predicted_sense_diversity",
+            "adaptive_batch_complexity": "O(N log N) per acquisition batch",
             "random": "seeded_random_order",
             "shared_bootstrap_per_seed": True,
             "query_predictions_have_gold_labels_removed": True,
