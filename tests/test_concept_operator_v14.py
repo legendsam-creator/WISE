@@ -5,6 +5,8 @@ import pytest
 from wise_n.concept_operator_v14 import (
     ExampleConceptLearner,
     OperatorExample,
+    PromotedConcept,
+    PromotedOperator,
     ReasoningOperatorDiscovery,
 )
 from wise_n.robust_induction_v06 import LabeledGraphExample
@@ -159,3 +161,35 @@ def test_learning_requires_both_positive_and_negative_examples():
     discovery = ReasoningOperatorDiscovery(max_depth=2)
     with pytest.raises(ValueError, match="demonstrations and negative"):
         discovery.propose("underspecified", [_operator_case(0, True), _operator_case(1, True)])
+
+
+
+def test_promotion_certificates_cannot_be_reused_or_manually_forged():
+    learner = ExampleConceptLearner(max_depth=2)
+    proposal = learner.propose("airworthy_aerostat", _concept_split(0))
+    outside_validator = ExampleConceptLearner(max_depth=2)
+    accepted = outside_validator.validate(proposal, _concept_split(100))
+    with pytest.raises(ValueError, match="not issued by this learner"):
+        learner.promote(proposal, accepted)
+
+    forged_concept = PromotedConcept(
+        proposal.name, proposal.rule, accepted
+    )
+    assert not forged_concept.executable
+    with pytest.raises(PermissionError, match="validation promotion gate"):
+        forged_concept.matches(_concept_split(200)[0].world, _concept_split(200)[0].node_id)
+
+    discovery = ReasoningOperatorDiscovery(max_depth=2)
+    hypothesis = discovery.propose("service_to_licensed_team", _operator_split(0))
+    external_discovery = ReasoningOperatorDiscovery(max_depth=2)
+    forged_report = external_discovery.validate(hypothesis, _operator_split(100))
+    with pytest.raises(ValueError, match="not issued by this discovery instance"):
+        discovery.promote(hypothesis, forged_report)
+
+    forged_operator = PromotedOperator(
+        hypothesis.name, hypothesis.path, forged_report
+    )
+    assert not forged_operator.executable
+    positive = _operator_case(300, True)
+    with pytest.raises(PermissionError, match="validation promotion gate"):
+        forged_operator.apply(positive.world, positive.source_id, positive.target_id)
