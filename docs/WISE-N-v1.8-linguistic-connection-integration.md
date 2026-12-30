@@ -117,3 +117,36 @@ A pass on SciER is evidence only for this specialist scientific-document
 setting. It does not establish general English understanding, open-world
 reasoning, cross-sentence coreference, or autonomous discovery of new
 relation names.
+
+
+## Bounded induction and participant alignment (revision)
+
+The first natural-text run failed to demonstrate transfer: the role learner and
+composition learner promoted zero rules, and both abstained on every OOD
+candidate. Diagnostics exposed a pattern-cover limit and weak alignment between
+heuristic dependency arguments and entity mentions. The v1.8 research branch
+therefore applies the following changes before repeating the same split:
+
+- Participant profiles are projected onto a compact vocabulary: training-only
+  entity-type categories and aligned grammatical participant roles. Raw
+  morphology and free-form predicate/cue tokens remain available as diagnostics
+  but do not multiply pattern candidates.
+- A mention receives a grammatical role only when a WISE argument hypothesis
+  maps to its syntactic head or token span. Pair evidence records when two
+  aligned participants share a predicate and which dependency roles connect
+  them.
+- Composition uses the compact entity-type vocabulary rather than the full
+  morphology profile.
+- Pattern selection is bounded and may leave some training positives uncovered;
+  it no longer expands a rule set or invents abstractions merely to fit every
+  positive training example. Candidate and selected pattern counts are emitted.
+- A proposal must first avoid training false positives, then pass independent,
+  document-disjoint validation with precision >= 0.90, recall >= 0.70,
+  prediction coverage >= 0.01, and false-acceptance rate <= 0.02. Test and OOD
+  labels are not used for promotion.
+- OOD reporting separately measures grammatical argument-role assignment and
+  the fraction of annotated relation pairs aligned to a shared predicate.
+
+These revisions reduce combinatorial search and make participant alignment
+measurable. They do not guarantee transfer; a rule that fails any validation
+gate remains unpromoted.
