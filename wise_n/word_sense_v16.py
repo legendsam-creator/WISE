@@ -6,7 +6,7 @@ separate. It never turns a sense prediction into executable TaskIR.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
 from math import ceil, exp, log
 from time import perf_counter
@@ -655,6 +655,234 @@ def _top_level_metrics(
     }
 
 
+def _development_calibration_partition(example: WordSenseExample) -> int:
+    """Stable document-level fold: 60% selection, 20% calibrator fit, 20% threshold."""
+    key = f"{example.genre}/{example.document_id}"
+    digest = sha256(("WISE-SemCor-Cal-v1:" + key).encode("utf-8")).digest()
+    return int.from_bytes(digest[:4], "big") % 5
+
+
+_QUALITY_FEATURE_NAMES = (
+    "context_top_probability",
+    "context_probability_margin",
+    "context_log_probability_margin",
+    "mfs_probability",
+    "context_agrees_with_mfs",
+    "nb_probability",
+    "context_agrees_with_nb",
+    "predicted_sense_training_share",
+    "log_lemma_training_examples",
+    "log_predicted_sense_examples",
+    "log_context_feature_count",
+    "context_seen_in_training_fraction",
+    "context_seen_for_predicted_sense_fraction",
+    "log_candidate_sense_count",
+)
+
+
+def _prediction_quality_features(
+    example: WordSenseExample,
+    prediction: SensePrediction,
+    mfs_prediction: SensePrediction,
+    nb_prediction: SensePrediction,
+    model: SparseSenseDisambiguator,
+) -> tuple[float, ...]:
+    """Build small, auditable features for estimating prediction correctness."""
+    ranked = prediction.ranked_synsets
+    top_id = prediction.top_synset_id
+    top_probability = ranked[0][1] if ranked else 0.0
+    second_probability = ranked[1][1] if len(ranked) > 1 else 0.0
+    probability_margin = top_probability - second_probability
+    log_probability_margin = min(
+        20.0,
+        max(-20.0, log(top_probability + 1e-9) - log(second_probability + 1e-9)),
+    )
+
+    mfs_probability = float(mfs_prediction.confidence or 0.0)
+    nb_probability = float(nb_prediction.confidence or 0.0)
+    mfs_agreement = float(
+        top_id is not None and top_id == mfs_prediction.top_synset_id
+    )
+    nb_agreement = float(
+        top_id is not None and top_id == nb_prediction.top_synset_id
+    )
+
+    counts = model.sense_counts.get(example.lemma_key, Counter())
+    lemma_total = sum(counts.values())
+    top_count = counts.get(top_id, 0) if top_id is not None else 0
+    top_share = top_count / lemma_total if lemma_total else 0.0
+    sense_context_counts = (
+        model.document_feature_counts.get(
+            (example.lemma, example.part_of_speech, top_id), Counter()
+        )
+        if top_id is not None else Counter()
+    )
+    global_context_counts = model.global_document_feature_counts.get(
+        example.lemma_key, Counter()
+    )
+    context_features = set(example.context_features)
+    known_features = sum(global_context_counts.get(feature, 0) > 0 for feature in context_features)
+    top_sense_features = sum(
+        sense_context_counts.get(feature, 0) > 0 for feature in context_features
+    )
+    context_count = len(context_features)
+
+    return (
+        float(top_probability),
+        float(probability_margin),
+        float(log_probability_margin),
+        mfs_probability,
+        mfs_agreement,
+        nb_probability,
+        nb_agreement,
+        float(top_share),
+        log(1.0 + lemma_total),
+        log(1.0 + top_count),
+        log(1.0 + context_count),
+        known_features / context_count if context_count else 0.0,
+        top_sense_features / known_features if known_features else 0.0,
+        log(1.0 + len(ranked)),
+    )
+
+
+@dataclass
+class SelectiveCorrectnessCalibrator:
+    """L2-regularized logistic model for ranking likely-correct predictions."""
+
+    learning_rate: float = 0.15
+    l2: float = 0.02
+    epochs: int = 90
+    means: list[float] | None = None
+    scales: list[float] | None = None
+    weights: list[float] | None = None
+    bias: float = 0.0
+    training_examples: int = 0
+    positive_rate: float = 0.0
+
+    def fit(
+        self,
+        features: list[tuple[float, ...]],
+        labels: list[int],
+    ) -> dict[str, Any]:
+        if not features or len(features) != len(labels):
+            raise ValueError("calibrator features and labels must be non-empty and aligned")
+        width = len(features[0])
+        if width == 0 or any(len(row) != width for row in features):
+            raise ValueError("calibrator feature rows must have a consistent non-zero width")
+        if any(label not in (0, 1) for label in labels):
+            raise ValueError("calibrator labels must be binary")
+
+        count = len(features)
+        self.means = [
+            sum(row[column] for row in features) / count
+            for column in range(width)
+        ]
+        variances = [
+            sum((row[column] - self.means[column]) ** 2 for row in features) / count
+            for column in range(width)
+        ]
+        self.scales = [
+            max(variances[column] ** 0.5, 1e-6)
+            for column in range(width)
+        ]
+        standardized = [
+            tuple(
+                (row[column] - self.means[column]) / self.scales[column]
+                for column in range(width)
+            )
+            for row in features
+        ]
+
+        self.positive_rate = sum(labels) / count
+        bounded_rate = min(1.0 - 1e-6, max(1e-6, self.positive_rate))
+        self.bias = log(bounded_rate / (1.0 - bounded_rate))
+        self.weights = [0.0] * width
+
+        for _ in range(self.epochs):
+            gradients = [0.0] * width
+            bias_gradient = 0.0
+            for row, label in zip(standardized, labels):
+                score = self.bias + sum(
+                    weight * value for weight, value in zip(self.weights, row)
+                )
+                if score >= 0.0:
+                    probability = 1.0 / (1.0 + exp(-min(score, 60.0)))
+                else:
+                    exp_score = exp(max(score, -60.0))
+                    probability = exp_score / (1.0 + exp_score)
+                error = probability - label
+                bias_gradient += error
+                for column, value in enumerate(row):
+                    gradients[column] += error * value
+
+            inverse_count = 1.0 / count
+            self.bias -= self.learning_rate * bias_gradient * inverse_count
+            for column in range(width):
+                gradient = gradients[column] * inverse_count + self.l2 * self.weights[column]
+                self.weights[column] -= self.learning_rate * gradient
+
+        self.training_examples = count
+        return {
+            "training_examples": count,
+            "positive_rate": self.positive_rate,
+            "feature_count": width,
+            "epochs": self.epochs,
+            "learning_rate": self.learning_rate,
+            "l2": self.l2,
+        }
+
+    def predict_proba(
+        self,
+        features: list[tuple[float, ...]],
+    ) -> list[float]:
+        if self.means is None or self.scales is None or self.weights is None:
+            raise RuntimeError("correctness calibrator has not been fitted")
+        probabilities: list[float] = []
+        for row in features:
+            if len(row) != len(self.weights):
+                raise ValueError("prediction feature width differs from calibrator training width")
+            score = self.bias + sum(
+                self.weights[column]
+                * ((row[column] - self.means[column]) / self.scales[column])
+                for column in range(len(row))
+            )
+            if score >= 0.0:
+                probability = 1.0 / (1.0 + exp(-min(score, 60.0)))
+            else:
+                exp_score = exp(max(score, -60.0))
+                probability = exp_score / (1.0 + exp_score)
+            probabilities.append(probability)
+        return probabilities
+
+    def report(self) -> dict[str, Any]:
+        if self.weights is None:
+            raise RuntimeError("correctness calibrator has not been fitted")
+        return {
+            "method": "L2-regularized logistic correctness estimator",
+            "trained_on": "development_calibrator_partition_only",
+            "training_examples": self.training_examples,
+            "positive_rate": self.positive_rate,
+            "feature_names": list(_QUALITY_FEATURE_NAMES),
+            "weights": list(self.weights),
+            "bias": self.bias,
+            "learning_rate": self.learning_rate,
+            "l2": self.l2,
+            "epochs": self.epochs,
+        }
+
+
+def _with_confidence(
+    predictions: list[SensePrediction],
+    probabilities: list[float],
+) -> list[SensePrediction]:
+    if len(predictions) != len(probabilities):
+        raise ValueError("predictions and calibrated probabilities must be aligned")
+    return [
+        replace(prediction, confidence=probability)
+        for prediction, probability in zip(predictions, probabilities)
+    ]
+
+
 def evaluate_methods(
     train: list[WordSenseExample],
     dev: list[WordSenseExample],
@@ -664,7 +892,7 @@ def evaluate_methods(
     target_precision: float = 0.90,
     target_coverage: float = 0.50,
 ) -> dict[str, Any]:
-    """Tune contextual log-odds on dev, then evaluate the selected model once."""
+    """Select the scorer, fit a correctness estimator and set its threshold on separate dev documents."""
     timings: dict[str, float] = {}
     phase_started = perf_counter()
     model = SparseSenseDisambiguator()
@@ -676,19 +904,36 @@ def evaluate_methods(
         flush=True,
     )
 
-    # Establish the development MFS reference before any model selection.
-    phase_started = perf_counter()
-    mfs_dev_predictions = [
-        model.predict(example, graph, method="mfs") for example in dev
-    ]
-    mfs_dev_metrics = _top_level_metrics(
-        dev, mfs_dev_predictions, graph, model.training_keys
-    )
-    mfs_dev_accuracy = mfs_dev_metrics["top1_accuracy"] or 0.0
-    timings["mfs_dev_scoring"] = perf_counter() - phase_started
+    partitions: dict[str, list[WordSenseExample]] = {
+        "selection": [],
+        "calibrator_fit": [],
+        "threshold_validation": [],
+    }
+    for example in dev:
+        fold = _development_calibration_partition(example)
+        name = "selection" if fold < 3 else (
+            "calibrator_fit" if fold == 3 else "threshold_validation"
+        )
+        partitions[name].append(example)
+    if any(not rows for rows in partitions.values()):
+        raise ValueError("document-level development calibration partition is empty")
 
-    # Small, predeclared grid. Every configuration is judged only on the
-    # document-held-out development split; the test split is not consulted.
+    selection_dev = partitions["selection"]
+    calibrator_dev = partitions["calibrator_fit"]
+    threshold_dev = partitions["threshold_validation"]
+
+    phase_started = perf_counter()
+    mfs_selection_predictions = [
+        model.predict(example, graph, method="mfs")
+        for example in selection_dev
+    ]
+    mfs_selection_metrics = _top_level_metrics(
+        selection_dev, mfs_selection_predictions, graph, model.training_keys
+    )
+    mfs_selection_accuracy = mfs_selection_metrics["top1_accuracy"] or 0.0
+    timings["mfs_selection_scoring"] = perf_counter() - phase_started
+
+    # The base scorer is selected only on the 60% document-level selection fold.
     configurations = [
         {
             "feature_alpha": feature_alpha,
@@ -704,115 +949,237 @@ def evaluate_methods(
     ]
     selection_trials: list[dict[str, Any]] = []
     selected: dict[str, Any] | None = None
-    selected_predictions: list[SensePrediction] = []
-    selected_calibration: dict[str, Any] | None = None
-    selected_rank: tuple[float, ...] | None = None
+    selected_rank: tuple[float, float] | None = None
     phase_started = perf_counter()
     print(
-        f"[semcor-wsd] tuning {len(configurations)} log-odds configurations on development data",
+        f"[semcor-wsd] tuning {len(configurations)} log-odds configurations "
+        f"on {len(selection_dev)} selection-partition examples",
         flush=True,
     )
     for parameters in configurations:
-        dev_predictions = [
+        predictions = [
             model.predict(
                 example,
                 graph,
                 method="contextual_log_odds",
                 **parameters,
             )
-            for example in dev
+            for example in selection_dev
         ]
-        dev_metrics = _top_level_metrics(
-            dev, dev_predictions, graph, model.training_keys
+        metrics = _top_level_metrics(
+            selection_dev, predictions, graph, model.training_keys
         )
-        calibration = choose_precision_threshold(
-            dev,
-            dev_predictions,
-            target_precision=target_precision,
-            minimum_coverage=target_coverage,
-        )
-        accuracy = dev_metrics["top1_accuracy"] or 0.0
-        beats_mfs = accuracy > mfs_dev_accuracy + 1e-12
-        gate_met = bool(calibration["target_met"])
-        rank = (
-            float(beats_mfs and gate_met),
-            float(beats_mfs),
-            float(gate_met),
-            accuracy,
-            float(calibration.get("coverage") or 0.0),
-        )
+        accuracy = metrics["top1_accuracy"] or 0.0
+        beats_mfs = accuracy > mfs_selection_accuracy + 1e-12
+        rank = (float(beats_mfs), accuracy)
         selection_trials.append({
             "parameters": dict(parameters),
             "development_top1_accuracy": accuracy,
             "development_beats_mfs": beats_mfs,
-            "development_selective": calibration,
         })
         if selected_rank is None or rank > selected_rank:
             selected_rank = rank
             selected = dict(parameters)
-            selected_predictions = dev_predictions
-            selected_calibration = calibration
 
     timings["log_odds_dev_tuning"] = perf_counter() - phase_started
-    if selected is None or selected_calibration is None:
+    if selected is None:
         raise RuntimeError("contextual log-odds model selection produced no configuration")
-    selected_dev_metrics = _top_level_metrics(
-        dev, selected_predictions, graph, model.training_keys
+
+    print(
+        "[semcor-wsd] selected contextual_log_odds: "
+        f"selection-partition top1="
+        f"{max(trial['development_top1_accuracy'] for trial in selection_trials):.4f}, "
+        f"MFS={mfs_selection_accuracy:.4f}",
+        flush=True,
     )
+
+    # Fit correctness calibration on a separate set of development documents.
+    phase_started = perf_counter()
+    calibrator_base_predictions = [
+        model.predict(example, graph, method="contextual_log_odds", **selected)
+        for example in calibrator_dev
+    ]
+    calibrator_mfs_predictions = [
+        model.predict(example, graph, method="mfs")
+        for example in calibrator_dev
+    ]
+    calibrator_nb_predictions = [
+        model.predict(example, graph, method="contextual_nb")
+        for example in calibrator_dev
+    ]
+    calibrator_features = [
+        _prediction_quality_features(example, prediction, mfs, nb, model)
+        for example, prediction, mfs, nb in zip(
+            calibrator_dev,
+            calibrator_base_predictions,
+            calibrator_mfs_predictions,
+            calibrator_nb_predictions,
+        )
+    ]
+    calibrator_labels = [
+        int(prediction.top_synset_id == example.gold_synset_id)
+        for example, prediction in zip(calibrator_dev, calibrator_base_predictions)
+    ]
+    correctness_calibrator = SelectiveCorrectnessCalibrator()
+    calibrator_fit_stats = correctness_calibrator.fit(
+        calibrator_features, calibrator_labels
+    )
+    timings["correctness_calibrator_fit"] = perf_counter() - phase_started
+
+    # Choose the acceptance threshold on a third, document-disjoint dev partition.
+    phase_started = perf_counter()
+    threshold_base_predictions = [
+        model.predict(example, graph, method="contextual_log_odds", **selected)
+        for example in threshold_dev
+    ]
+    threshold_mfs_predictions = [
+        model.predict(example, graph, method="mfs")
+        for example in threshold_dev
+    ]
+    threshold_nb_predictions = [
+        model.predict(example, graph, method="contextual_nb")
+        for example in threshold_dev
+    ]
+    threshold_features = [
+        _prediction_quality_features(example, prediction, mfs, nb, model)
+        for example, prediction, mfs, nb in zip(
+            threshold_dev,
+            threshold_base_predictions,
+            threshold_mfs_predictions,
+            threshold_nb_predictions,
+        )
+    ]
+    threshold_probabilities = correctness_calibrator.predict_proba(threshold_features)
+    calibrated_threshold_predictions = _with_confidence(
+        threshold_base_predictions, threshold_probabilities
+    )
+    selected_calibration = choose_precision_threshold(
+        threshold_dev,
+        calibrated_threshold_predictions,
+        target_precision=target_precision,
+        minimum_coverage=target_coverage,
+    )
+    timings["confidence_threshold_selection"] = perf_counter() - phase_started
+
+    # Compute non-overlapping document counts for the report.
+    def document_count(rows: list[WordSenseExample]) -> int:
+        return len({(row.genre, row.document_id) for row in rows})
+
+    calibrator_report = {
+        **correctness_calibrator.report(),
+        "development_partitioning": {
+            "selection_examples": len(selection_dev),
+            "selection_documents": document_count(selection_dev),
+            "calibrator_fit_examples": len(calibrator_dev),
+            "calibrator_fit_documents": document_count(calibrator_dev),
+            "threshold_validation_examples": len(threshold_dev),
+            "threshold_validation_documents": document_count(threshold_dev),
+            "document_disjoint": True,
+            "test_examples_used": 0,
+            "test_documents_used": 0,
+        },
+        "fit_stats": calibrator_fit_stats,
+        "threshold_validation": selected_calibration,
+    }
+
+    # These full-development metrics are descriptive only. They are not used to
+    # select the base model, fit the correctness estimator, or set its threshold.
+    phase_started = perf_counter()
+    mfs_dev_predictions = [
+        model.predict(example, graph, method="mfs") for example in dev
+    ]
+    nb_dev_predictions = [
+        model.predict(example, graph, method="contextual_nb") for example in dev
+    ]
+    log_odds_dev_predictions = [
+        model.predict(example, graph, method="contextual_log_odds", **selected)
+        for example in dev
+    ]
+    log_odds_dev_features = [
+        _prediction_quality_features(example, prediction, mfs, nb, model)
+        for example, prediction, mfs, nb in zip(
+            dev, log_odds_dev_predictions, mfs_dev_predictions, nb_dev_predictions
+        )
+    ]
+    log_odds_dev_confidence = correctness_calibrator.predict_proba(log_odds_dev_features)
+    calibrated_log_odds_dev_predictions = _with_confidence(
+        log_odds_dev_predictions, log_odds_dev_confidence
+    )
+    mfs_dev_metrics = _top_level_metrics(
+        dev, mfs_dev_predictions, graph, model.training_keys
+    )
+    selected_dev_metrics = _top_level_metrics(
+        dev, log_odds_dev_predictions, graph, model.training_keys
+    )
+    mfs_dev_accuracy = mfs_dev_metrics["top1_accuracy"] or 0.0
     selected_dev_accuracy = selected_dev_metrics["top1_accuracy"] or 0.0
+    timings["full_development_diagnostics"] = perf_counter() - phase_started
+
     selection_summary = {
         "method": "contextual_log_odds",
         "parameters": selected,
         "development_top1_accuracy": selected_dev_accuracy,
         "mfs_development_top1_accuracy": mfs_dev_accuracy,
         "beats_mfs_on_development": selected_dev_accuracy > mfs_dev_accuracy + 1e-12,
-        "development_acceptance_gate": selected_calibration,
+        "selection_partition_top1_accuracy": max(
+            trial["development_top1_accuracy"] for trial in selection_trials
+        ),
+        "mfs_selection_partition_top1_accuracy": mfs_selection_accuracy,
         "selection_policy": (
-            "prefer configurations meeting both development objectives "
-            "(accuracy above MFS and 90% precision at 50% coverage), "
-            "then rank by development accuracy and selective coverage"
+            "choose by source-document-held-out selection-partition top-1 accuracy; "
+            "fit correctness calibration and select coverage threshold on separate "
+            "document-disjoint development partitions"
         ),
         "trials": selection_trials,
-        "selected_using": "development_split_only",
+        "selected_using": "development_selection_partition_only",
     }
     print(
-        "[semcor-wsd] selected contextual_log_odds: "
-        f"dev top1={selected_dev_accuracy:.4f}, MFS={mfs_dev_accuracy:.4f}, "
-        f"dev gate={selected_calibration['target_met']}",
+        "[semcor-wsd] calibrated correctness estimator: "
+        f"fit={len(calibrator_dev)} threshold-validation={len(threshold_dev)} "
+        f"gate={selected_calibration['target_met']}",
         flush=True,
     )
+
+    phase_started = perf_counter()
+    mfs_test_predictions = [
+        model.predict(example, graph, method="mfs") for example in test
+    ]
+    gloss_test_predictions = [
+        model.predict(example, graph, method="gloss_overlap") for example in test
+    ]
+    nb_test_predictions = [
+        model.predict(example, graph, method="contextual_nb") for example in test
+    ]
+    log_odds_test_predictions = [
+        model.predict(example, graph, method="contextual_log_odds", **selected)
+        for example in test
+    ]
+    log_odds_test_features = [
+        _prediction_quality_features(example, prediction, mfs, nb, model)
+        for example, prediction, mfs, nb in zip(
+            test, log_odds_test_predictions, mfs_test_predictions, nb_test_predictions
+        )
+    ]
+    log_odds_test_confidence = correctness_calibrator.predict_proba(log_odds_test_features)
+    calibrated_log_odds_test_predictions = _with_confidence(
+        log_odds_test_predictions, log_odds_test_confidence
+    )
+    timings["test_scoring_all_methods"] = perf_counter() - phase_started
+
+    predictions_by_method = {
+        "mfs": (mfs_dev_predictions, mfs_test_predictions),
+        "gloss_overlap": ([], gloss_test_predictions),
+        "contextual_nb": (nb_dev_predictions, nb_test_predictions),
+        "contextual_log_odds": (
+            calibrated_log_odds_dev_predictions,
+            calibrated_log_odds_test_predictions,
+        ),
+    }
 
     results: dict[str, Any] = {}
     for method in ("mfs", "gloss_overlap", "contextual_nb", "contextual_log_odds"):
         print(f"[semcor-wsd] scoring method={method}", flush=True)
-        if method == "mfs":
-            dev_predictions = mfs_dev_predictions
-        elif method == "contextual_log_odds":
-            dev_predictions = selected_predictions
-        else:
-            phase_started = perf_counter()
-            dev_predictions = [
-                model.predict(example, graph, method=method) for example in dev
-            ]
-            timings[f"{method}_dev_scoring"] = perf_counter() - phase_started
-
-        phase_started = perf_counter()
-        if method == "contextual_log_odds":
-            test_predictions = [
-                model.predict(
-                    example,
-                    graph,
-                    method=method,
-                    **selected,
-                )
-                for example in test
-            ]
-        else:
-            test_predictions = [
-                model.predict(example, graph, method=method) for example in test
-            ]
-        test_seconds = perf_counter() - phase_started
-
+        dev_predictions, test_predictions = predictions_by_method[method]
         phase_started = perf_counter()
         metrics = _top_level_metrics(
             test, test_predictions, graph, model.training_keys
@@ -869,7 +1236,11 @@ def evaluate_methods(
                 and selective_precision + 1e-12 >= target_precision
                 and selective_coverage + 1e-12 >= target_coverage
             ),
-            "threshold_selected_on": "development_split_only",
+            "threshold_selected_on": (
+                "document_disjoint_development_threshold_partition"
+                if method == "contextual_log_odds"
+                else "development_split_only"
+            ),
         }
         results[method] = {
             "metrics": metrics,
@@ -877,11 +1248,11 @@ def evaluate_methods(
         }
         if method == "contextual_log_odds":
             results[method]["development_model_selection"] = selection_summary
-        timings[f"{method}_test_scoring"] = test_seconds
+            results[method]["correctness_calibrator"] = calibrator_report
         timings[f"{method}_metrics"] = metrics_seconds
         print(
             f"[semcor-wsd] method={method} done: "
-            f"test={test_seconds:.2f}s metrics={metrics_seconds:.2f}s "
+            f"test={test_predictions and len(test_predictions)} examples "
             f"selective={selective_precision} @ {selective_coverage:.3f}",
             flush=True,
         )
@@ -890,6 +1261,7 @@ def evaluate_methods(
         "training": fit_stats,
         "methods": results,
         "model_selection": selection_summary,
+        "confidence_calibration": calibrator_report,
         "timings_seconds": {
             key: round(value, 3) for key, value in timings.items()
         },
@@ -897,6 +1269,9 @@ def evaluate_methods(
             "train_examples": len(train),
             "development_examples": len(dev),
             "test_examples": len(test),
+            "development_selection_examples": len(selection_dev),
+            "development_calibrator_fit_examples": len(calibrator_dev),
+            "development_threshold_validation_examples": len(threshold_dev),
         },
         "acceptance_gate": {
             "target_precision": target_precision,
