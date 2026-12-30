@@ -1675,7 +1675,7 @@ def evaluate_methods(
             example.sentence_id,
             example.token_index,
         ): probability
-        for example, probability in zip(calibrator_dev, oof_probabilities)
+        for example, probability in zip(calibrator_dev, selected_oof_probabilities)
     }
     dev_confidence = []
     for example, fallback_probability in zip(dev, final_dev_confidence):
