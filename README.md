@@ -315,7 +315,7 @@ curriculum selection for existing WISE learners. It adapts SemCor word-sense
 annotations, OEWN 2026 lexical inventories and typed relations, and UD English
 morphology/linguistic-structure annotations. A deterministic curriculum sampler
 prioritises relative ranking ambiguity, model disagreement, errors, lexical
-novelty, objective coverage and lemma diversity. Its sample-efficiency evaluator
+novelty, objective coverage, target-sense diversity and lemma diversity. Its sample-efficiency evaluator
 compares adaptive selection with matched-size random subsets across fixed seeds.
 
 The trainer connects to the existing sparse WSD learner, suffixal morphology
