@@ -6,7 +6,7 @@ separate. It never turns a sense prediction into executable TaskIR.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from hashlib import sha256
 from math import ceil, exp, log
 from time import perf_counter
@@ -955,6 +955,231 @@ class SelectiveCorrectnessCalibrator:
         }
 
 
+@dataclass
+class DecisionTreeCorrectnessCalibrator:
+    """Small CART model for nonlinear prediction-correctness ranking."""
+
+    max_depth: int = 4
+    min_samples_leaf: int = 350
+    quantile_bins: int = 7
+    min_gain: float = 0.0002
+    prior_strength: float = 100.0
+    root: dict[str, Any] | None = None
+    global_rate: float = 0.0
+    training_examples: int = 0
+    feature_count: int = 0
+    node_count: int = 0
+    leaf_count: int = 0
+    achieved_depth: int = 0
+
+    @staticmethod
+    def _gini(positive: int, count: int) -> float:
+        if count <= 0:
+            return 0.0
+        rate = positive / count
+        return 2.0 * rate * (1.0 - rate)
+
+    def fit(
+        self,
+        features: list[tuple[float, ...]],
+        labels: list[int],
+    ) -> dict[str, Any]:
+        if not features or len(features) != len(labels):
+            raise ValueError("tree calibrator features and labels must be non-empty and aligned")
+        width = len(features[0])
+        if width == 0 or any(len(row) != width for row in features):
+            raise ValueError("tree calibrator feature rows must have a consistent non-zero width")
+        if any(label not in (0, 1) for label in labels):
+            raise ValueError("tree calibrator labels must be binary")
+        if self.min_samples_leaf < 2 or self.max_depth < 1 or self.quantile_bins < 1:
+            raise ValueError("tree calibrator depth, leaf support and quantile bins must be positive")
+
+        self.training_examples = len(features)
+        self.feature_count = width
+        self.global_rate = sum(labels) / len(labels)
+        minimum_leaf = self.min_samples_leaf
+        prior_strength = self.prior_strength
+
+        def build(indices: list[int], depth: int) -> dict[str, Any]:
+            count = len(indices)
+            positive = sum(labels[index] for index in indices)
+            probability = (
+                positive + prior_strength * self.global_rate
+            ) / (count + prior_strength)
+            leaf = {
+                "probability": probability,
+                "support": count,
+                "observed_accuracy": positive / count if count else 0.0,
+            }
+            self.achieved_depth = max(self.achieved_depth, depth)
+            if (
+                depth >= self.max_depth
+                or count < 2 * minimum_leaf
+                or positive == 0
+                or positive == count
+            ):
+                self.leaf_count += 1
+                return leaf
+
+            parent_impurity = self._gini(positive, count)
+            best_gain = self.min_gain
+            best_split: tuple[int, float, list[int], list[int]] | None = None
+
+            for feature_index in range(width):
+                ordered = sorted(
+                    indices,
+                    key=lambda index: (features[index][feature_index], index),
+                )
+                size = len(ordered)
+                candidate_positions = {
+                    max(minimum_leaf, min(size - minimum_leaf, size * q // (self.quantile_bins + 1)))
+                    for q in range(1, self.quantile_bins + 1)
+                }
+                prefix_positive = 0
+                candidate_position_set = candidate_positions
+                for position in range(1, size):
+                    prefix_positive += labels[ordered[position - 1]]
+                    if position not in candidate_position_set:
+                        continue
+                    left_value = features[ordered[position - 1]][feature_index]
+                    right_value = features[ordered[position]][feature_index]
+                    if left_value >= right_value:
+                        continue
+                    right_count = size - position
+                    left_impurity = self._gini(prefix_positive, position)
+                    right_impurity = self._gini(positive - prefix_positive, right_count)
+                    gain = parent_impurity - (
+                        position / size * left_impurity
+                        + right_count / size * right_impurity
+                    )
+                    if gain > best_gain:
+                        threshold = (left_value + right_value) / 2.0
+                        best_gain = gain
+                        best_split = (feature_index, threshold, ordered[:position], ordered[position:])
+
+            if best_split is None:
+                self.leaf_count += 1
+                return leaf
+
+            feature_index, threshold, left_indices, right_indices = best_split
+            self.node_count += 1
+            return {
+                "feature_index": feature_index,
+                "threshold": threshold,
+                "support": count,
+                "gain": best_gain,
+                "left": build(left_indices, depth + 1),
+                "right": build(right_indices, depth + 1),
+            }
+
+        self.node_count = 0
+        self.leaf_count = 0
+        self.achieved_depth = 0
+        self.root = build(list(range(len(features))), 0)
+        return {
+            "training_examples": self.training_examples,
+            "positive_rate": self.global_rate,
+            "feature_count": self.feature_count,
+            "node_count": self.node_count,
+            "leaf_count": self.leaf_count,
+            "max_depth": self.achieved_depth,
+            "min_samples_leaf": self.min_samples_leaf,
+            "quantile_bins": self.quantile_bins,
+            "min_gain": self.min_gain,
+        }
+
+    def predict_proba(
+        self,
+        features: list[tuple[float, ...]],
+    ) -> list[float]:
+        if self.root is None:
+            raise RuntimeError("tree correctness calibrator has not been fitted")
+        probabilities: list[float] = []
+        for row in features:
+            if len(row) != self.feature_count:
+                raise ValueError("tree prediction feature width differs from calibrator training width")
+            node = self.root
+            while "feature_index" in node:
+                feature_index = node["feature_index"]
+                node = (
+                    node["left"]
+                    if row[feature_index] <= node["threshold"]
+                    else node["right"]
+                )
+            probabilities.append(float(node["probability"]))
+        return probabilities
+
+    def report(self) -> dict[str, Any]:
+        if self.root is None:
+            raise RuntimeError("tree correctness calibrator has not been fitted")
+        return {
+            "method": "depth-limited CART correctness estimator",
+            "trained_on": "development_calibration_population_only",
+            "training_examples": self.training_examples,
+            "positive_rate": self.global_rate,
+            "feature_names": list(_QUALITY_FEATURE_NAMES),
+            "node_count": self.node_count,
+            "leaf_count": self.leaf_count,
+            "max_depth": self.achieved_depth,
+            "min_samples_leaf": self.min_samples_leaf,
+            "quantile_bins": self.quantile_bins,
+            "min_gain": self.min_gain,
+            "tree": self.root,
+        }
+
+
+@dataclass
+class HybridCorrectnessCalibrator:
+    """Average logistic and shallow-tree correctness estimates."""
+
+    logistic: SelectiveCorrectnessCalibrator = field(
+        default_factory=SelectiveCorrectnessCalibrator
+    )
+    tree: DecisionTreeCorrectnessCalibrator = field(
+        default_factory=DecisionTreeCorrectnessCalibrator
+    )
+    tree_weight: float = 0.5
+
+    def fit(
+        self,
+        features: list[tuple[float, ...]],
+        labels: list[int],
+    ) -> dict[str, Any]:
+        if not 0.0 <= self.tree_weight <= 1.0:
+            raise ValueError("tree_weight must be between 0 and 1")
+        logistic_stats = self.logistic.fit(features, labels)
+        tree_stats = self.tree.fit(features, labels)
+        return {
+            "training_examples": len(features),
+            "tree_weight": self.tree_weight,
+            "logistic": logistic_stats,
+            "tree": tree_stats,
+        }
+
+    def predict_proba(
+        self,
+        features: list[tuple[float, ...]],
+    ) -> list[float]:
+        logistic_probabilities = self.logistic.predict_proba(features)
+        tree_probabilities = self.tree.predict_proba(features)
+        return [
+            (1.0 - self.tree_weight) * logistic_probability
+            + self.tree_weight * tree_probability
+            for logistic_probability, tree_probability in zip(
+                logistic_probabilities, tree_probabilities
+            )
+        ]
+
+    def report(self) -> dict[str, Any]:
+        return {
+            "method": "hybrid logistic and depth-limited CART correctness estimator",
+            "trained_on": "development_calibration_population_only",
+            "tree_weight": self.tree_weight,
+            "logistic": self.logistic.report(),
+            "tree": self.tree.report(),
+        }
+
+
 def _with_confidence(
     predictions: list[SensePrediction],
     probabilities: list[float],
@@ -1127,7 +1352,7 @@ def evaluate_methods(
         ]
         if not fit_indices or not heldout_indices:
             continue
-        fold_calibrator = SelectiveCorrectnessCalibrator()
+        fold_calibrator = HybridCorrectnessCalibrator()
         fold_fit_stats = fold_calibrator.fit(
             [calibrator_features[index] for index in fit_indices],
             [calibrator_labels[index] for index in fit_indices],
@@ -1172,7 +1397,7 @@ def evaluate_methods(
 
     # The deployable correctness model uses every calibration-population row;
     # its threshold was selected using only out-of-fold development scores.
-    correctness_calibrator = SelectiveCorrectnessCalibrator()
+    correctness_calibrator = HybridCorrectnessCalibrator()
     calibrator_fit_stats = correctness_calibrator.fit(
         calibrator_features, calibrator_labels
     )
