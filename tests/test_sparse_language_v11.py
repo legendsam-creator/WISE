@@ -144,3 +144,96 @@ def test_document_frequency_state_rejects_counts_above_example_count():
     payload["feature_document_counts"]["w:play"] = 2
     with pytest.raises(ValueError, match="cannot exceed example count"):
         SparseLabelMemory.from_dict(payload)
+
+
+def _slow_sparse_prediction_reference(model, text):
+    features = sparse_features(text)
+    if not features:
+        return (None, None, 0.0, 0.0, "empty_input")
+    if not model.class_counts:
+        return (None, None, 0.0, 0.0, "untrained")
+    query = {
+        feature: model._tf(amount) * model._idf(feature)
+        for feature, amount in features.items()
+        if feature in model.feature_document_counts
+    }
+    query_norm = sum(value * value for value in query.values()) ** 0.5
+    if query_norm == 0.0:
+        return (None, None, 0.0, 0.0, "no_known_features")
+    scores = []
+    for label, counts in model.feature_counts.items():
+        weights = {
+            feature: model._tf(amount) * model._idf(feature)
+            for feature, amount in counts.items()
+        }
+        class_norm = sum(value * value for value in weights.values()) ** 0.5
+        dot = sum(
+            query.get(feature, 0.0) * weight
+            for feature, weight in weights.items()
+            if feature in query
+        )
+        scores.append((label, dot / (query_norm * class_norm) if class_norm else 0.0))
+    scores.sort(key=lambda item: (-item[1], item[0]))
+    candidate, top_score = scores[0]
+    runner_up = scores[1][1] if len(scores) > 1 else 0.0
+    margin = top_score - runner_up
+    if top_score < model.min_score:
+        return (candidate, None, top_score, margin, "low_evidence")
+    if margin < model.min_margin:
+        return (candidate, None, top_score, margin, "ambiguous")
+    return (candidate, candidate, top_score, margin, "accepted")
+
+
+def test_inverted_index_predictions_match_original_cosine_scoring():
+    model = SparseLabelMemory(min_score=0.02, min_margin=0.001)
+    model.fit([
+        ("play taarab music tonight", "music_play"),
+        ("play classical music", "music_play"),
+        ("set an alarm for five am", "alarm_set"),
+        ("wake me at six tomorrow", "alarm_set"),
+        ("show my calendar tomorrow", "calendar_view"),
+        ("list meetings for next week", "calendar_view"),
+        ("check my bank balance", "bank_balance"),
+        ("show recent account transactions", "bank_transactions"),
+    ])
+    queries = [
+        "play music",
+        "wake me tomorrow at five",
+        "show my calendar",
+        "check bank transactions",
+        "unrelated unfamiliar words",
+        "",
+    ]
+    for query in queries:
+        actual = model.predict(query)
+        expected = _slow_sparse_prediction_reference(model, query)
+        assert actual.candidate == expected[0]
+        assert actual.label == expected[1]
+        assert actual.score == pytest.approx(expected[2], rel=1e-12, abs=1e-12)
+        assert actual.margin == pytest.approx(expected[3], rel=1e-12, abs=1e-12)
+        assert actual.status == expected[4]
+
+
+def test_inverted_index_is_invalidated_by_incremental_learning_and_reload(tmp_path):
+    model = SparseLabelMemory(min_score=0.0, min_margin=0.0)
+    model.fit([
+        ("set morning alarm", "alarm_set"),
+        ("play taarab music", "music_play"),
+    ])
+    model.predict("set an alarm")
+    assert model._prediction_index_dirty is False
+
+    model.observe("open my calendar", "calendar_view")
+    assert model._prediction_index_dirty is True
+    incremental = model.predict("open calendar")
+    expected = _slow_sparse_prediction_reference(model, "open calendar")
+    assert incremental.candidate == expected[0]
+    assert incremental.score == pytest.approx(expected[2], rel=1e-12, abs=1e-12)
+
+    target = tmp_path / "indexed-memory.json"
+    model.save(target)
+    restored = SparseLabelMemory.load(target)
+    restored_prediction = restored.predict("open calendar")
+    assert restored_prediction.candidate == incremental.candidate
+    assert restored_prediction.label == incremental.label
+    assert restored_prediction.score == pytest.approx(incremental.score, rel=1e-12, abs=1e-12)
