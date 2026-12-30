@@ -162,3 +162,53 @@ def test_scier_jsonl_loader_retains_doc_ids_mentions_and_relation_evidence(tmp_p
     assert loaded[0].document_id == "paper-1"
     assert loaded[0].mentions[0].entity_type == "Method"
     assert loaded[0].relations[0].relation == "used-for"
+
+
+def test_training_composition_negative_sampling_is_deterministic():
+    train = _type_training_records()
+    typer = DocumentAwareEntityTypeLearner().fit(train)
+    grounder = MultiSourceMentionGrounder(typer)
+    analyzer = EnglishLinguisticTransfer().fit([_training_sentence()])
+    doc_id = "negative-composition-doc"
+    records = (
+        SciERRecord(
+            doc_id, "s1", "ModelA is part of MethodB.",
+            (SciERMention("ModelA", "Method", "s1:m0"),
+             SciERMention("MethodB", "Method", "s1:m1")),
+            (SciERRelation("ModelA", "Part-Of", "MethodB", "s1:r0"),),
+        ),
+        SciERRecord(
+            doc_id, "s2", "MethodB is used for TaskC.",
+            (SciERMention("MethodB", "Method", "s2:m0"),
+             SciERMention("TaskC", "Task", "s2:m1")),
+            (SciERRelation("MethodB", "Used-For", "TaskC", "s2:r0"),),
+        ),
+        SciERRecord(
+            doc_id, "s3", "ModelD is part of MethodE.",
+            (SciERMention("ModelD", "Method", "s3:m0"),
+             SciERMention("MethodE", "Method", "s3:m1")),
+            (SciERRelation("ModelD", "Part-Of", "MethodE", "s3:r0"),),
+        ),
+        SciERRecord(
+            doc_id, "s4", "MethodE is used for TaskF.",
+            (SciERMention("MethodE", "Method", "s4:m0"),
+             SciERMention("TaskF", "Task", "s4:m1")),
+            (SciERRelation("MethodE", "Used-For", "TaskF", "s4:r0"),),
+        ),
+    )
+    prepared = prepare_records(records, analyzer, grounder, exclude_current_document=False)
+    labels = ["part-of", "used-for", "evaluated-with"]
+
+    first = build_composition_examples(
+        prepared, labels, training=True, max_training_negatives_per_document=2
+    )
+    second = build_composition_examples(
+        prepared, labels, training=True, max_training_negatives_per_document=2
+    )
+
+    for label in labels:
+        assert len(first[label]) == 2
+        assert all(not item.positive for item in first[label])
+        assert [item.path.path_id for item in first[label]] == [
+            item.path.path_id for item in second[label]
+        ]
