@@ -120,6 +120,38 @@ The current SciER experiment cannot certify these gates for view selection
 because attachment labels are absent. It therefore promotes zero rules by
 design. No threshold is relaxed to make the prototype appear successful.
 
+
+## Initial natural-text results
+
+The first complete PR-triggered run succeeded:
+
+- GitHub Actions run: [52847286953](https://github.com/legendsam-creator/WISE/actions/runs/52847286953)
+- Tested branch head: \`8935e87099511e2c01b8b57dec1c616a6c2ae691\`
+- Regression suite: 249 passed; LSE-specific suite: 7 passed.
+- Pinned SciER and UD EWT downloads and document-separation checks succeeded.
+
+The aggregate results show low but non-zero candidate-view coverage:
+
+| Measure | Validation | Test | OOD test |
+|---|---:|---:|---:|
+| Annotated relation pairs | 1,056 | 1,602 | 501 |
+| Pairs with at least one view | 25 | 58 | 25 |
+| Candidate-view coverage | 2.37% | 3.62% | 4.99% |
+| Annotated pairs with multiple views | 1 | 3 | 2 |
+| Pairs matching a training-supported signature | 2 | 12 | 2 |
+
+On OOD, 74 of 3,046 directed participant pairs had at least one candidate view (2.43%); eight pairs retained multiple views (0.26% of all directed pairs). Only two of the 501 annotated relation pairs had multiple candidate views, and only two matched a relation-specific structural signature supported by at least two training documents (0.40%).
+
+Training contained 57,770 directed participant pairs and 8,468 annotated relation pairs. Only 299 annotated training pairs had at least one candidate view (3.53%). Across relation labels, only 21 relation-specific signatures met the two-document support requirement: benchmark-for (2), part-of (6), subclass-of (1), subtask-of (2), and used-for (10). The remaining relation labels had none.
+
+### Interpretation
+
+The adapter preserves multiple candidate views when WISE's dependency analyser produces distinct shared-predicate argument frames. The controlled tests verify that it can retain alternatives, use explicit view-level supervision to select a sufficiently supported view, remain ambiguous when evidence is tied, abstain when no view exists, and choose a discriminating observation by expected information gain.
+
+The SciER run demonstrates only limited structural recurrence on unseen scientific documents. The low candidate-view coverage shows that predicate/argument discovery remains the principal bottleneck. Structural-signature recurrence is not semantic correctness.
+
+The selected SciER annotations do not mark the gold attachment among competing views. Therefore view-selection accuracy, precision, recall, false-acceptance rate, and promotion gates were **not evaluated** on this corpus. The four release gates remain unchanged and zero rules were promoted. A separately annotated, document-disjoint attachment dataset is required before claiming natural-language view selection or validating the information-gain policy on real text.
+
 ## Limitations and next falsification steps
 
 - SciER is specialist scientific writing, not general English.
