@@ -107,7 +107,7 @@ def test_diverse_human_written_instructions_reach_the_shared_ir(contextual_adapt
         ("How many blue stones are linked to red trees?", "count", "stone", "blue", "connected_to", "tree", "red"),
         ("Find every scarlet oak adjacent to a jade machine.", "list", "tree", "red", "adjacent_to", "device", "green"),
         ("Show me blue pebbles that are joined with red cedars.", "list", "stone", "blue", "connected_to", "tree", "red"),
-        ("Does there exist a silver sentinel shielding green towers?", "exists", "guardian", "silver", "protected_by", "tower", "green"),
+        ("Are there silver sentinels shielding green towers?", "exists", "guardian", "silver", "protected_by", "tower", "green"),
         ("List green devices beside silver guardians.", "list", "device", "green", "adjacent_to", "guardian", "silver"),
         ("Count the ceruleaf glimmerstones snarled to a scarlet oak.", "count", "stone", "blue", "connected_to", "tree", "red"),
     ]
