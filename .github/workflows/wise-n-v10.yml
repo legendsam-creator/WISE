@@ -2,7 +2,11 @@ name: WISE-N v1.0 contextual grounding
 
 on:
   push:
-    branches: ["main", "master", "research/**"]
+    branches:
+      - main
+      - master
+      - research/**
+      - '!research/v1.3-end-to-end-agent'
   pull_request:
   workflow_dispatch:
 
