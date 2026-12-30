@@ -29,22 +29,28 @@ a gloss overlap score is a gold contextual interpretation.
 ## Curriculum selection
 
 The CurriculumSampler accepts only split=train items. Its deterministic greedy
-selection combines model uncertainty, disagreement between independent
+selection combines relative ranking ambiguity, disagreement between independent
 predictors, externally supplied error signals, evidence confidence and lexical
-novelty, objective balancing, and repeated-lemma penalties.
+novelty, objective balancing, and repeated-lemma penalties. Ranking ambiguity is
+a selection heuristic, not a calibrated probability of correctness.
 
-Prediction signals are computed without reading the gold label. Stable example
-IDs provide deterministic tie-breaking. The budget can be varied to measure
-quality gained per labelled example rather than equating corpus passes with
-progress.
+Prediction disagreement and ranking ambiguity are computed without reading the
+gold label. Stable example IDs provide deterministic tie-breaking. If the budget
+can cover all available objective types, the sampler guarantees objective
+coverage before allocating repeats. The budget can be varied to measure quality
+gained per labelled example rather than equating corpus passes with progress.
 
 ## Learner adapters
 
 fit_word_sense_disambiguator rechecks the document-hash split used by the v1.6
 SemCor experiment before fitting. evaluate_word_sense_model accepts only
 development or test items and never fits or calibrates. The sample-efficiency
-curve repeatedly fits fresh models from nested training subsets already held in
-memory; it does not reparse SemCor or reload WordNet at every budget.
+comparison fits fresh models from nested adaptive-curriculum subsets and
+matched-size deterministic random subsets across multiple seeds. It evaluates
+each on the same development split against MFS, gloss-overlap and contextual
+NB. Inputs remain in memory; it does not reparse SemCor or reload WordNet at
+every budget. This makes the training policy measurable rather than attributing
+any gain to an MFS comparison alone.
 
 fit_morphology_learner sends selected UD form/lemma/feature tuples into the
 existing suffixal learner. fit_linguistic_transfer sends selected annotated UD
@@ -74,6 +80,6 @@ The smoke benchmark uses a tiny synthetic fixture. It tests wiring, split
 separation and sample-efficiency reporting; it is not a real-corpus performance
 claim. The full regression suite runs in the branch-specific GitHub Actions
 workflow. A later research gate must use the pinned OEWN 2026 and the existing
-document-separated SemCor protocol, compare against MFS/gloss overlap/current
+document-separated SemCor protocol, compare adaptive selection against random subsets and MFS/gloss overlap/current
 WSD baselines, and report per-POS and per-lemma results on a frozen test split.
 No full-corpus SemCor rerun is performed by the v0.1 workflow.
