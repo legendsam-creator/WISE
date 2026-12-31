@@ -348,6 +348,7 @@ def main() -> int:
         "aggregate_features": report["xml_aggregate_feature_counts"],
         "agreement_file_count": report["agreement_file_count"],
         "agreement_categories": report["agreement_category_counts"],
+        "sentence_index_pairing_status_counts": report["sentence_index_pairing_status_counts"],
         "documentation_files": [item["path"] for item in report["documentation"]],
         "raw_text_exported": False,
     }, ensure_ascii=False, indent=2))
