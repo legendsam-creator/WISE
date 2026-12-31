@@ -245,6 +245,21 @@ def test_compact_linguistic_transfer_model_roundtrip_preserves_inference():
         EnglishLinguisticTransfer.from_compact_dict(corrupted)
 
 
+def test_compact_model_omits_placeholder_lemmas_from_pos_inventory():
+    sentence = ConlluSentence((
+        ConlluToken(1, "widgets", "", "NOUN", "Number=Plur", 0, "root"),
+        ConlluToken(2, "failed", "fail", "VERB", "Tense=Past", 1, "acl"),
+    ))
+    analyzer = EnglishLinguisticTransfer(graph=None).fit((sentence,))
+    assert "" not in analyzer.lemma_pos
+
+    compact = analyzer.to_compact_dict()
+    assert all(row[0] for row in compact["lemma_pos"])
+    restored = EnglishLinguisticTransfer.from_compact_dict(compact)
+    assert restored.graph is None
+    assert restored.form_pos["widgets"]["NOUN"] == 1
+
+
 def test_coordinated_nominal_participants_are_preserved_as_hypotheses():
     analyzer = _analyzer(_graph())
 

@@ -411,7 +411,11 @@ class EnglishLinguisticTransfer:
                 lemma = normalize_lemma(token.lemma)
                 if _WORD_RE.fullmatch(form):
                     self.form_pos[form][token.upos] += 1
-                    self.lemma_pos[lemma][token.upos] += 1
+                    # Some UD rows carry placeholder/non-lexical lemmas. Keep
+                    # their usable surface-form POS count, but never serialize
+                    # an empty or non-word lemma key into the portable model.
+                    if _WORD_RE.fullmatch(lemma):
+                        self.lemma_pos[lemma][token.upos] += 1
                     self.training_tokens += 1
                 if token.head == 0:
                     self.root_pos[token.upos] += 1
