@@ -1139,6 +1139,7 @@ def _evaluate_clause_links(
     document: GumDocument,
     meaning_by_sentence: dict,
     document_clause_links: Sequence[object],
+    document_evidence: Sequence[object] = (),
 ) -> dict:
     tp = fp = fn = 0
     gold_total = predicted_total = unalignable_predictions = 0
@@ -1159,6 +1160,9 @@ def _evaluate_clause_links(
     gold_clause_edge_count = 0
     alignment_by_relation: dict[str, Counter[str]] = defaultdict(Counter)
     event_alignment_examples: list[dict] = []
+    document_evidence_by_id = {
+        item.evidence_id: item for item in document_evidence
+    }
     error_examples: list[dict] = []
     missed_error_examples: list[dict] = []
     false_positive_error_examples: list[dict] = []
@@ -1306,7 +1310,7 @@ def _evaluate_clause_links(
                 predicate_by_id = {
                     value.predicate_id: value for value in sentence_meaning.predicates
                 }
-                evidence_by_id = {
+                evidence_by_id = document_evidence_by_id or {
                     value.evidence_id: value for value in sentence_meaning.evidence
                 }
 
@@ -1654,7 +1658,9 @@ def _run_document(
         {sid: value[0] for sid, value in paired.items()},
         discourse.coreference_candidates,
     )
-    clauses = _evaluate_clause_links(document, paired, discourse.clause_links)
+    clauses = _evaluate_clause_links(
+        document, paired, discourse.clause_links, discourse.evidence
+    )
     speech = _evaluate_speech_acts(document, outer_by_sentence)
     quote_frames_by_sentence: dict[str, list] = defaultdict(list)
     for frame in discourse.speech_acts:
