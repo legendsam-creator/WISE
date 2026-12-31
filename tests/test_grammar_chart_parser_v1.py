@@ -436,6 +436,14 @@ def test_phrase_categories_are_typed_instead_of_collapsed_to_frag():
 
 
 
+def test_masc_conll08_subordinate_relation_induces_a_clause_category():
+    # MASC-CONLL uses the CoNLL-2008 label SUB, not the UD label ccomp.
+    # Preserve the original feature while giving the embedded predicate a
+    # clause category that can participate in compositional grammar rules.
+    assert phrase_category("VERB", "SUB") == "S|sub"
+    assert phrase_category("VERB", "VC") == "VP|vc"
+
+
 def test_research_pos_ambiguity_is_not_truncated_before_chart_search():
     rows = [
         _sentence(
