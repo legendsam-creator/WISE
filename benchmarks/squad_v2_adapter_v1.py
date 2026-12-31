@@ -10,6 +10,8 @@ import hashlib
 import json
 from pathlib import Path
 
+from wise_n.sentence_segmentation_v1 import segment_sentences
+
 SOURCE = "Stanford SQuAD 2.0 crowdworker-authored questions over Wikipedia"
 LICENSE = "CC BY-SA 4.0"
 SCHEMA = "WISE.SQuAD2Adapter.v1"
@@ -42,6 +44,9 @@ def convert(payload: dict) -> tuple[dict, ...]:
             paragraph_key = hashlib.sha256(
                 f"{title}\0{paragraph_index}\0{context}".encode("utf-8")
             ).hexdigest()[:20]
+            sentence_spans = segment_sentences(context)
+            if not sentence_spans:
+                raise ValueError(f"{title}: paragraph has no segmentable sentences")
             questions = []
             for qa in qas:
                 question_id = str(qa.get("id", "")).strip()
@@ -95,7 +100,16 @@ def convert(payload: dict) -> tuple[dict, ...]:
                 "annotation_status": "adjudicated",
                 "genre": "Wikipedia encyclopedic prose",
                 "split": "validation",
-                "utterances": [{"text": context}],
+                "source_text": context,
+                "utterances": [
+                    {
+                        "text": sentence.text,
+                        "source_start": sentence.start,
+                        "source_end": sentence.end,
+                    }
+                    for sentence in sentence_spans
+                ],
+                "paragraph_breaks": [],
                 "questions": questions,
                 "source_article": title,
             })

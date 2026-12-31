@@ -59,7 +59,25 @@ def read_records(path: Path, *, expected_split: str) -> tuple[dict, ...]:
             raise ValueError(f"line {line_number}: every utterance needs non-empty text")
         if not isinstance(questions, list) or not questions:
             raise ValueError(f"line {line_number}: questions must be a non-empty list")
-        passage = "\n".join(u["text"] for u in utterances)
+        source_text = item.get("source_text")
+        if source_text is None:
+            passage = "\n".join(u["text"] for u in utterances)
+        else:
+            if not isinstance(source_text, str):
+                raise ValueError(f"line {line_number}: source_text must be a string")
+            passage = source_text
+            previous_end = -1
+            for utterance in utterances:
+                start, end = utterance.get("source_start"), utterance.get("source_end")
+                if (isinstance(start, bool) or not isinstance(start, int)
+                        or isinstance(end, bool) or not isinstance(end, int)
+                        or not 0 <= start < end <= len(passage)
+                        or start < previous_end
+                        or passage[start:end] != utterance["text"]):
+                    raise ValueError(
+                        f"line {line_number}: utterance source offsets do not match source_text"
+                    )
+                previous_end = end
         for question in questions:
             if not isinstance(question, dict):
                 raise ValueError(f"line {line_number}: each question must be an object")
@@ -243,10 +261,17 @@ def evaluate(records: tuple[dict, ...], analyzer: EnglishLinguisticTransfer) -> 
     documents = {}
     for index, record in enumerate(records):
         texts = tuple(item["text"] for item in record["utterances"])
+        source_text = record.get("source_text")
+        source_spans = (
+            tuple((item["source_start"], item["source_end"]) for item in record["utterances"])
+            if source_text is not None else None
+        )
         interpreted = system.interpret_document(
             texts,
             document_id=f"eval-document-{index}",
             paragraph_breaks=tuple(record.get("paragraph_breaks", ())),
+            source_text=source_text,
+            utterance_spans=source_spans,
         )
         documents[record["document_id"]] = interpreted.document
         for question in record["questions"]:

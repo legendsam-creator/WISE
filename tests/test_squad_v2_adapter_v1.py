@@ -62,3 +62,18 @@ def test_squad_adapter_rejects_unlabeled_or_missing_answerability():
     del payload["data"][0]["paragraphs"][0]["qas"][0]["is_impossible"]
     with pytest.raises(ValueError, match="must be boolean"):
         convert(payload)
+
+
+
+def test_squad_adapter_segments_sentences_and_preserves_original_offsets():
+    payload = _payload()
+    context = 'Dr. Maya spoke at 3.14 p.m. She said, "Done." Then she left.'
+    payload["data"][0]["paragraphs"][0]["context"] = context
+    payload["data"][0]["paragraphs"][0]["qas"][0]["answers"][0]["answer_start"] = context.index("Maya")
+    record, = convert(payload)
+    assert record["source_text"] == context
+    for utterance in record["utterances"]:
+        start, end = utterance["source_start"], utterance["source_end"]
+        assert context[start:end] == utterance["text"]
+    assert record["utterances"][0]["text"].startswith("Dr. Maya")
+    assert len(record["utterances"]) == 3

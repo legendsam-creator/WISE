@@ -123,3 +123,22 @@ def test_error_breakdown_separates_abstention_and_false_answer_causes():
     assert errors["prediction_status_by_question_type"]["who"] == {
         "insufficient_passage_evidence": 1
     }
+
+
+
+def test_read_records_validates_original_source_offsets(tmp_path):
+    row = _record()
+    row["source_text"] = "Maya delivered the parcel."
+    row["utterances"] = [{
+        "text": "Maya delivered the parcel.",
+        "source_start": 0,
+        "source_end": 26,
+    }]
+    path = tmp_path / "offsets.jsonl"
+    path.write_text(json.dumps(row) + "\n", encoding="utf-8")
+    assert read_records(path, expected_split="validation")[0]["source_text"] == row["source_text"]
+
+    row["utterances"][0]["source_start"] = 1
+    path.write_text(json.dumps(row) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="source offsets"):
+        read_records(path, expected_split="validation")

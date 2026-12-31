@@ -91,3 +91,19 @@ def test_passage_question_abstains_when_event_is_not_selected():
 
 def test_shared_semantic_assessment_remains_non_executable():
     assert SharedSemanticSystemV1.schema == "WISE.SharedSemanticSystem.v1"
+
+
+
+def test_passage_answer_uses_original_source_offsets_with_whitespace_gaps():
+    source = "  Maya delivered the parcel.   "
+    base = _passage()
+    utterance = base.utterances[0]
+    document = compose_document(
+        (utterance,), document_id="source-span-answer", candidate_ranker=False,
+        source_text=source, utterance_spans=((2, 2 + len(utterance.text)),),
+    )
+    result = PassageQuestionReasonerV1().answer(document, "Who delivered the parcel?")
+    assert result.status == "answered"
+    assert result.source_span == (2, 6)
+    assert result.source_quote == "Maya"
+    assert source[slice(*result.source_span)] == "Maya"
