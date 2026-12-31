@@ -1184,3 +1184,140 @@ def test_coordination_does_not_cross_a_subordinator_after_the_coordinator():
         and item.target_event_id == "e-immerse-cross"
         for item in document.clause_links
     )
+
+
+
+def test_implicit_finite_relative_requires_shared_nominal_argument():
+    text = "The report researchers examined impressed the committee."
+    meaning = _meaning(
+        "u-implicit-finite-relative",
+        text,
+        unresolved_mentions=(("m-report-finite-relative", "report"),),
+        event_specs=(
+            ("e-examine-finite-relative", "examine", "examined",
+             (("m-report-finite-relative", "obj"),), "asserted"),
+            ("e-impress-finite-relative", "impress", "impressed",
+             (("m-report-finite-relative", "nsubj"),), "asserted"),
+        ),
+    )
+    tokens = tuple(
+        replace(token, morphology="VerbForm=Fin")
+        if token.surface in {"examined", "impressed"} else token
+        for token in _tokens(text)
+    )
+
+    document = compose_document([meaning], token_sequences=[tokens])
+
+    assert any(
+        item.relation == "implicit_relative_clause_candidate"
+        and item.source_event_id == "e-impress-finite-relative"
+        and item.target_event_id == "e-examine-finite-relative"
+        and item.confidence <= 0.46
+        for item in document.clause_links
+    )
+
+
+def test_passive_purpose_infinitive_is_adverbial_not_xcomp():
+    text = "The studies were designed to investigate effects."
+    meaning = _meaning(
+        "u-passive-purpose-infinitive",
+        text,
+        unresolved_mentions=(("m-studies-purpose", "studies"),
+                             ("m-effects-purpose", "effects")),
+        event_specs=(
+            ("e-design-purpose", "design", "designed",
+             (("m-studies-purpose", "nsubj"),), "asserted"),
+            ("e-investigate-purpose", "investigate", "investigate",
+             (("m-effects-purpose", "obj"),), "asserted"),
+        ),
+    )
+    tokens = tuple(
+        replace(
+            token,
+            morphology=(
+                "VerbForm=Part|Voice=Pass"
+                if token.surface == "designed"
+                else "VerbForm=Inf"
+                if token.surface == "investigate"
+                else token.morphology
+            ),
+        )
+        for token in _tokens(text)
+    )
+
+    document = compose_document([meaning], token_sequences=[tokens])
+
+    assert any(
+        item.relation == "adverbial_infinitive_candidate"
+        and item.source_event_id == "e-design-purpose"
+        and item.target_event_id == "e-investigate-purpose"
+        for item in document.clause_links
+    )
+    assert not any(
+        item.relation == "infinitival_complement_candidate"
+        and item.source_event_id == "e-design-purpose"
+        and item.target_event_id == "e-investigate-purpose"
+        for item in document.clause_links
+    )
+
+
+def test_explicit_csubj_participant_links_clause_inside_subject_span():
+    text = "To fix them requires sophisticated computers."
+    meaning = _meaning(
+        "u-explicit-csubj",
+        text,
+        unresolved_mentions=(("m-infinitive-subject", "To fix them"),
+                             ("m-them-csubj", "them")),
+        event_specs=(
+            ("e-fix-csubj", "fix", "fix",
+             (("m-them-csubj", "obj"),), "asserted"),
+            ("e-require-csubj", "require", "requires",
+             (("m-infinitive-subject", "csubj"),), "asserted"),
+        ),
+    )
+    tokens = tuple(
+        replace(token, upos="VERB")
+        if token.surface in {"fix", "requires"} else token
+        for token in _tokens(text)
+    )
+
+    document = compose_document([meaning], token_sequences=[tokens])
+
+    assert any(
+        item.relation == "clausal_subject_candidate"
+        and item.source_event_id == "e-require-csubj"
+        and item.target_event_id == "e-fix-csubj"
+        and item.marker == "to"
+        for item in document.clause_links
+    )
+
+
+def test_parataxis_requires_independent_subjects_and_punctuation_boundary():
+    text = "Alice arrived, Bob left."
+    meaning = _meaning(
+        "u-parataxis-independent-subjects",
+        text,
+        unresolved_mentions=(("m-alice-parataxis", "Alice"),
+                             ("m-bob-parataxis", "Bob")),
+        event_specs=(
+            ("e-arrive-parataxis", "arrive", "arrived",
+             (("m-alice-parataxis", "nsubj"),), "asserted"),
+            ("e-leave-parataxis", "leave", "left",
+             (("m-bob-parataxis", "nsubj"),), "asserted"),
+        ),
+    )
+    tokens = tuple(
+        replace(token, morphology="VerbForm=Fin")
+        if token.surface in {"arrived", "left"} else token
+        for token in _tokens(text)
+    )
+
+    document = compose_document([meaning], token_sequences=[tokens])
+
+    assert any(
+        item.relation == "paratactic_clause_candidate"
+        and item.source_event_id == "e-arrive-parataxis"
+        and item.target_event_id == "e-leave-parataxis"
+        and item.marker == ","
+        for item in document.clause_links
+    )
