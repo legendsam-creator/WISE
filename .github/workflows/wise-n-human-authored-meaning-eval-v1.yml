@@ -29,7 +29,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: wise-human-authored-eval-v1-\${{ github.ref }}
+  group: wise-human-authored-eval-v1-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -73,10 +73,5 @@ jobs:
         with:
           name: wise-human-authored-eval-source-inventory
           path: source-inventory.json
-        uses: actions/upload-artifact@v4
-        with:
-          name: wise-human-authored-eval-source-inventory
-          path: \${{ runner.temp }}/wise-human-gold/source-inventory.json
           if-no-files-found: error
           retention-days: 14
-
