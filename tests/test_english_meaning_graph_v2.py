@@ -510,3 +510,31 @@ def test_wordnet_role_and_hypernym_indexes_are_reused_across_utterances():
     assert lineage_a is lineage_b
     assert lineage_a["n-engine"] == 0
     assert "n-machine" in lineage_a
+
+
+def test_repeated_word_occurrences_receive_distinct_sense_evidence_ids():
+    text = "Nora repairs engine and Nora repairs engine"
+    meaning = build_utterance_meaning_v2(text, _analyzer(_graph()))
+    engine_mentions = [
+        item for item in meaning.mentions if item.surface.casefold() == "engine"
+    ]
+    assert len(engine_mentions) == 2
+    evidence = {item.evidence_id: item for item in meaning.evidence}
+
+    wordnet_evidence_by_occurrence = []
+    for mention in engine_mentions:
+        candidate_ids = {
+            evidence_id
+            for candidate in mention.candidates
+            for evidence_id in candidate.evidence_ids
+        }
+        candidate_ids.update(mention.evidence_ids)
+        wordnet_evidence_by_occurrence.append({
+            evidence_id for evidence_id in candidate_ids
+            if evidence[evidence_id].kind == "wordnet_sense_candidate"
+        })
+    assert wordnet_evidence_by_occurrence[0]
+    assert wordnet_evidence_by_occurrence[1]
+    assert wordnet_evidence_by_occurrence[0].isdisjoint(
+        wordnet_evidence_by_occurrence[1]
+    )
