@@ -27,6 +27,11 @@ _CAUSAL = frozenset({"because", "since", "as"})
 _CONCESSIVE = frozenset({"although", "though", "whereas"})
 _TEMPORAL = frozenset({"when", "while", "before", "after", "until", "once", "whenever"})
 _COMPLEMENT = frozenset({"that", "whether", "if"})
+_QUESTION_COMPLEMENT_TAKERS = frozenset({
+    "ask", "wonder", "know", "consider", "determine", "examine", "investigate",
+    "evaluate", "assess", "verify", "check", "discover", "learn", "question",
+    "test", "see", "decide", "establish", "find", "understand", "remember",
+})
 _REPORTING = frozenset({
     "say", "tell", "ask", "claim", "report", "reply", "explain", "argue",
     "announce", "state", "write", "believe", "think", "know", "hope", "expect",
@@ -532,6 +537,29 @@ def _clause_links(
             for item in aligned_mentions
         )
 
+    def event_has_clause_initial_subject_after(event_id: str, cue_token: object) -> bool:
+        event = event_by_id.get(event_id)
+        if event is None:
+            return False
+        cue_end = int(cue_token.end)
+        subjects = [
+            mention_by_id.get(participant.mention_id)
+            for participant in event.participants
+            if (participant.grammatical_role or "").split(":", 1)[0]
+            in {"nsubj", "csubj"}
+        ]
+        for subject in (item for item in subjects if item is not None and item.start >= cue_end):
+            prefix = [
+                item for item in rows
+                if cue_end <= int(item.start) < subject.start
+            ]
+            if len(prefix) <= 3 and all(
+                str(getattr(item, "upos", "")).upper() in {"DET", "ADJ", "NUM"}
+                for item in prefix
+            ):
+                return True
+        return False
+
     for position, token in enumerate(rows):
         marker = _surface(token, meaning.text).casefold()
         upos = str(getattr(token, "upos", "")).upper()
@@ -563,9 +591,18 @@ def _clause_links(
                 and str(getattr(rows[next_position], "upos", "")).upper() in {"ADV", "AUX"}
             ):
                 next_position += 1
+            previous_position = position - 1
+            while (
+                previous_position >= 0
+                and str(getattr(rows[previous_position], "upos", "")).upper()
+                in {"ADV", "AUX", "PART"}
+            ):
+                previous_position -= 1
             if (
                 next_position < len(rows)
                 and str(getattr(rows[next_position], "upos", "")).upper() == "VERB"
+                and previous_position >= 0
+                and str(getattr(rows[previous_position], "upos", "")).upper() == "VERB"
             ):
                 relation = "infinitival_complement_candidate"
         if relation is None:
@@ -579,7 +616,7 @@ def _clause_links(
                 (item for item in meaning.predicates if left_event and item.predicate_id == left_event.predicate_id),
                 None,
             )
-            if left_predicate is not None and left_predicate.lemma.casefold() in _REPORTING:
+            if left_predicate is not None and left_predicate.lemma.casefold() in _QUESTION_COMPLEMENT_TAKERS:
                 relation = "embedded_polar_question_candidate"
         if left is None or right is None:
             # Fronted adverbial and relative clauses can precede the matrix
@@ -599,6 +636,28 @@ def _clause_links(
                     left, right = source, target
         if left is None or right is None:
             continue
+
+        if marker == "as" and upos == "ADP":
+            # ADP "as" often introduces a nominal supplement ("as a result"),
+            # not a clause. Require the right event's subject to begin directly
+            # after the marker, with only a short determiner/adjective prefix.
+            if not event_has_clause_initial_subject_after(right[0], token):
+                continue
+
+        if marker == "whether":
+            left_event = event_by_id.get(left[0])
+            left_predicate = next(
+                (
+                    item for item in meaning.predicates
+                    if left_event is not None and item.predicate_id == left_event.predicate_id
+                ),
+                None,
+            )
+            if (
+                left_predicate is None
+                or left_predicate.lemma.casefold() not in _QUESTION_COMPLEMENT_TAKERS
+            ):
+                continue
 
         if relation == "relative_clause_candidate":
             # Do not confuse complementizers/demonstratives with relative
@@ -625,6 +684,16 @@ def _clause_links(
         # Coordination markers also link clauses, not just objects. Require
         # explicit subjects or a documented shared-subject inheritance.
         if relation == "coordinate_clause_candidate":
+            # Coordinated clause predicates must themselves be verbal and
+            # reasonably close to the coordinator. This rejects nominal
+            # enumerations such as "graduate students and specialists to discuss".
+            if (
+                str(getattr(left[1], "upos", "")).upper() not in {"VERB", "AUX"}
+                or str(getattr(right[1], "upos", "")).upper() not in {"VERB", "AUX"}
+                or abs(int(left[1].index) - int(token.index)) > 3
+                or abs(int(right[1].index) - int(token.index)) > 3
+            ):
+                continue
             evidence_by_id = {item.evidence_id: item for item in meaning.evidence}
 
             def subject_evidence(event_id: str) -> list[tuple[str, bool]]:
