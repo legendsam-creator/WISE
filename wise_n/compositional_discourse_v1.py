@@ -308,6 +308,25 @@ def _compatible_antecedent(
     return False, 0.0, "not_a_resolvable_third_person_reference"
 
 
+def _mention_role_families(
+    meaning: UtteranceMeaning,
+    mention_id: str,
+) -> set[str]:
+    """Summarize observed grammatical role without converting it to semantics."""
+    roles = {
+        (participant.grammatical_role or "").split(":", 1)[0]
+        for event in meaning.events
+        for participant in event.participants
+        if participant.mention_id == mention_id
+    }
+    families = set()
+    if roles.intersection({"nsubj", "csubj"}):
+        families.add("subject")
+    if roles.intersection({"obj", "iobj", "obl", "nmod"}):
+        families.add("non_subject_argument")
+    return families
+
+
 def _candidate_coreference(
     utterances: Sequence[UtteranceMeaning],
 ) -> tuple[CoreferenceCandidate, ...]:
@@ -324,6 +343,9 @@ def _candidate_coreference(
         if pronoun not in _PRONOUNS or pronoun in _FIRST_SECOND_PERSON:
             continue
         eligible = []
+        source_role_families = _mention_role_families(
+            source_meaning, pronoun_mention.mention_id
+        )
         for prior_index, (prior_sentence, _prior_start, antecedent, antecedent_meaning) in enumerate(rows[:source_position]):
             if antecedent.mention_type == "predicate":
                 continue
@@ -360,19 +382,26 @@ def _candidate_coreference(
                 # known. It can never trigger automatic coreference selection.
                 type_bonus = 0.0
                 reason = "untyped_entity_mention_candidate"
-            # The base score is intentionally modest. Type compatibility and
-            # grammatical prominence help, but recency alone never decides.
+            # Recency remains useful, but a global "was once a subject"
+            # bonus over-ranks unrelated discourse topics. Prefer candidates
+            # whose observed grammatical argument family matches the current
+            # pronoun's argument family. This is only a ranking cue: grammatical
+            # roles are not semantic roles and never force a coreference link.
             recency_bonus = 0.08 if distance == 0 else (0.045 / distance)
-            subject_bonus = 0.0
-            for event in antecedent_meaning.events:
-                if any(
-                    item.mention_id == antecedent.mention_id
-                    and item.grammatical_role in {"nsubj", "nsubj:pass", "csubj"}
-                    for item in event.participants
-                ):
-                    subject_bonus = 0.10
-                    break
-            score = min(0.95, 0.55 + recency_bonus + subject_bonus + type_bonus)
+            antecedent_role_families = _mention_role_families(
+                antecedent_meaning, antecedent.mention_id
+            )
+            if source_role_families and antecedent_role_families:
+                role_bonus = (
+                    0.06
+                    if source_role_families.intersection(antecedent_role_families)
+                    else 0.0
+                )
+            else:
+                # Missing role evidence stays neutral. Do not assume that an
+                # unparsed mention is a subject or object.
+                role_bonus = 0.0
+            score = min(0.95, 0.55 + recency_bonus + role_bonus + type_bonus)
             eligible.append((
                 score, antecedent, antecedent_meaning, reason, distance, prior_sentence
             ))
