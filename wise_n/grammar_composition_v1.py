@@ -289,6 +289,7 @@ def _markers_for(
     dependent_end: int,
     attachments: GrammarAttachmentForest,
     analysis: LinguisticTransferAnalysis,
+    root_ids: tuple[str, ...],
 ) -> tuple[tuple[str | None, GrammarAttachmentCandidate], ...]:
     """Return every overt marker alternative; never select by parse score."""
     by_index = {item.index: item for item in analysis.tokens}
@@ -297,6 +298,7 @@ def _markers_for(
         if item.relation == "mark"
         and item.governor_index == head_index
         and dependent_start <= item.dependent_index < dependent_end
+        and bool(set(item.root_ids) & set(root_ids))
     ]
     choices.sort(key=lambda item: (
         item.dependent_index, -item.score, item.candidate_id
@@ -428,6 +430,7 @@ def compose_grammar_meaning(
                     _markers_for(
                         candidate.dependent_index, candidate.dependent_start,
                         candidate.dependent_end, attachments, analysis,
+                        candidate.root_ids,
                     )
                     if base == "advcl" else ()
                 )
