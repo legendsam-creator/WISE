@@ -125,6 +125,14 @@ def test_validation_error_examples_contain_ids_and_indices_not_source_text():
     assert example["sentence_id"] == "validation-doc:1"
     assert example["governor_token_index"] == 1
     assert example["dependent_token_index"] == 0
+    assert example["gold_dependent_head_index"] == 1
+    assert example["gold_dependent_relation"] == "advcl"
+    assert example["governor_pos"] == "verb"
+    assert example["dependent_pos"] == "noun"
+    assert example["token_distance"] == 1
+    assert example["parse_status"]["complete"] is True
+    fp_profile = report["per_relation"]["xcomp"]["false_positive_profile"]
+    assert fp_profile["same_gold_head_wrong_relation"] == 1
     assert "Researchers" not in repr(report)
     assert report["raw_text_or_token_surfaces_in_report"] is False
     assert report["test_split_parsed_for_partitioning"] is True
