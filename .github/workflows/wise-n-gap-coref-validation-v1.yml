@@ -20,6 +20,7 @@ on:
     paths:
       - "benchmarks/gap_coref_eval_v1.py"
       - "benchmarks/gap_candidate_ranker_v1.py"
+      - "benchmarks/english_2gib_runtime_smoke_v1.py"
       - "tests/test_gap_coref_eval_v1.py"
       - "tests/test_gap_candidate_ranker_v1.py"
       - "wise_n/document_meaning_v1.py"
