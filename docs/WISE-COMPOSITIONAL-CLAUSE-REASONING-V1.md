@@ -17,7 +17,8 @@ Implemented relation families:
 - `xcomp`: open complement;
 - `csubj`: subject clause;
 - `advcl`: adverbial subordination, with a conservative marker mapping for
-  causal, conditional, concessive and temporal markers;
+  causal, conditional, concessive and temporal markers; ambiguous `while`,
+  `since` and `as` readings retain a neutral ambiguous-subordination type;
 - `acl:relcl`: relative clause linked to the explicit antecedent mention;
 - `conj`: coordination;
 - `parataxis`: paratactic clause relation.
@@ -52,7 +53,12 @@ Implemented scope:
 
 `tests/test_clause_composition_v1.py` covers complement clauses, causal and
 conditional subordination, relative-clause attachment, negation, modality,
-rejection of adjacency-only links, source-text mismatch and idempotence.
+ambiguous subordinators, rejection of adjacency-only links, source-text
+mismatch and idempotence. `tests/test_clause_dependency_hypotheses_v1.py`
+covers transfer-generated complement, adverbial, subject, relative, infinitive,
+coordination and parataxis hypotheses, including conservative abstention.
+The integrated adapter and quality-metric tests verify that clause composition
+does not contaminate nominal argument-attachment scores.
 The workflow `.github/workflows/wise-compositional-clause-reasoning-v1.yml`
 runs focused tests and the full WISE regression suite under a 2 GiB virtual
 memory limit.
@@ -60,8 +66,11 @@ memory limit.
 ## What this does not solve
 
 The upstream transfer analyzer remains a bounded learned/heuristic dependency
-hypothesis generator, not a full grammar-driven parser. This stage therefore
-composes only relations that analyzer already supplies. It does not yet
+hypothesis generator, not a full grammar-driven parser. Marker rules do not
+resolve all attachment ambiguity: for example, object relatives after complex
+noun phrases and noun-complement clauses can remain unresolved. Clause
+hypotheses are reported separately from nominal argument-attachment F1 so
+they cannot inflate or contaminate that metric. It does not yet
 produce a packed parse forest, resolve arbitrary attachment ambiguity, infer
 long-distance dependencies, identify every clause boundary, resolve
 predicate-specific semantic roles, disambiguate all predicate senses, or
