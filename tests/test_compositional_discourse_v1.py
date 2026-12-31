@@ -321,11 +321,14 @@ def test_untyped_long_distance_antecedent_is_candidate_not_selected():
 
 
 def test_prepositional_since_is_not_misread_as_a_causal_clause():
-    text = "He worked since 2020."
+    text = "He worked since 2020 and rested."
     meaning = _meaning(
         "u-since-preposition",
         text,
-        event_specs=(("e-worked", "work", "worked", (), "asserted"),),
+        event_specs=(
+            ("e-worked", "work", "worked", (), "asserted"),
+            ("e-rested", "rest", "rested", (), "asserted"),
+        ),
     )
     tokens = list(_tokens(text))
     since = next(item for item in tokens if item.surface == "since")
@@ -370,3 +373,18 @@ def test_coordination_between_noun_phrases_is_not_a_clause_link():
 
     links = [item for item in document.clause_links if item.relation == "coordinate_clause_candidate"]
     assert len(links) == 1
+
+
+
+def test_scare_quotes_without_reporting_or_internal_event_are_not_quoted_speech():
+    text = 'The so-called "widget" arrived.'
+    meaning = _meaning(
+        "u-scare-quote",
+        text,
+        event_specs=(("e-arrived", "arrive", "arrived", (), "asserted"),),
+    )
+    document = compose_document([meaning], token_sequences=[_tokens(text)])
+
+    assert not any(item.scope == "quoted" for item in document.speech_acts)
+    assert any(item.scope == "outer" and item.act_type == "statement"
+               for item in document.speech_acts)
