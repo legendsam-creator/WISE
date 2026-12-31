@@ -37,7 +37,7 @@ def _tokens(text: str):
             else "VERB" if low in verbs or low.endswith(("ed", "ing"))
             else "SCONJ" if low in subordinators
             else "CCONJ" if low in coordinators
-            else "ADP" if low in {"to", "as"}
+            else "ADP" if low in {"to", "as", "in"}
             else "DET" if low in {"a", "an", "the"}
             else "PRON" if low in {"he", "she", "it", "they", "we", "i", "you", "who", "which", "them"}
             else "ADJ" if low in {"desirable", "likely", "ready", "decreased"}
@@ -647,5 +647,27 @@ def test_prepositional_to_before_adjectival_participle_is_not_an_infinitive():
 
     assert not any(
         item.relation == "infinitival_complement_candidate"
+        for item in document.clause_links
+    )
+
+
+def test_coordination_allows_short_prepositional_fronted_adjunct():
+    text = "The team arrived and in August left."
+    meaning = _meaning(
+        "u-coord-pp-adjunct",
+        text,
+        entities=(("m-team-pp", "team", "entity-team-pp", "team", ("entity_type:group",), "nsubj"),),
+        event_specs=(
+            ("e-arrive-pp", "arrive", "arrived", (("m-team-pp", "nsubj"),), "asserted"),
+            ("e-leave-pp", "leave", "left", (("m-team-pp", "nsubj"),), "asserted"),
+        ),
+    )
+    document = compose_document([meaning], token_sequences=[_tokens(text)])
+
+    assert any(
+        item.relation == "coordinate_clause_candidate"
+        and item.marker == "and"
+        and item.source_event_id == "e-arrive-pp"
+        and item.target_event_id == "e-leave-pp"
         for item in document.clause_links
     )
