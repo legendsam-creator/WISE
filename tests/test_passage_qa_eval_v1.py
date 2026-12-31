@@ -68,7 +68,8 @@ def test_score_predictions_measures_exactness_abstention_and_traceability():
         (_record(),), {"q-1": prediction}, {"doc-1": document}
     )
     metrics = report["overall"]
-    assert metrics["exact_accuracy_all"] == 1.0\n    assert metrics["prediction_status_counts"] if "prediction_status_counts" in metrics else True
+    assert metrics["exact_accuracy_all"] == 1.0
+    assert metrics["documents"] == 1
     assert metrics["coverage"] == 1.0
     assert metrics["selective_risk"] == 0.0
     assert metrics["evidence_traceability"] == 1.0
@@ -88,6 +89,7 @@ def test_score_predictions_counts_false_answers_on_unanswerable_questions():
     )
     report = score_predictions((row,), {"q-1": prediction}, {"doc-1": document})
     metrics = report["overall"]
-    assert metrics["false_answer_on_unanswerable"] == 1\n    assert metrics["exact_accuracy_all"] == 0.0
+    assert metrics["false_answer_on_unanswerable"] == 1
+    assert metrics["exact_accuracy_all"] == 0.0
     assert metrics["selective_risk"] == 1.0
     assert metrics["evidence_traceability"] == 0.0
