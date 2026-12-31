@@ -703,6 +703,32 @@ def _clause_links(
                     ))
                     direct_dependency_seen.add(key)
 
+    def canonical_lexical_event(
+        event_id: str,
+    ) -> tuple[str, object] | None:
+        token = event_tokens.get(event_id)
+        if token is None:
+            return None
+        if str(getattr(token, "upos", "")).upper() != "AUX":
+            return event_id, token
+        # Auxiliary event frames are not independent clause predicates when
+        # the dependency evidence links them to a lexical VERB head.
+        lexical_parents = [
+            (parent_index, confidence)
+            for parent_index, relation, confidence
+            in incoming_dependencies.get(int(token.index), ())
+            if relation.split(":", 1)[0] in {"aux", "cop"}
+            and str(getattr(token_by_index.get(parent_index), "upos", "")).upper()
+            == "VERB"
+        ]
+        for parent_index, _confidence in sorted(
+            lexical_parents, key=lambda item: (-item[1], item[0])
+        ):
+            candidates = verbal_events_by_token_index.get(parent_index, ())
+            if candidates:
+                return sorted(candidates)[0], token_by_index[parent_index]
+        return event_id, token
+
     def event_has_subject_after(event_id: str, cue_token: object) -> bool | None:
         event = event_by_id.get(event_id)
         if event is None:
@@ -920,6 +946,10 @@ def _clause_links(
         # an argument of the embedded predicate.
         relative_antecedent_id = None
         if relation == "relative_clause_candidate" and right is not None:
+            lexical_target = canonical_lexical_event(right[0])
+            if lexical_target is None:
+                continue
+            right = lexical_target
             antecedents = [
                 mention for mention in meaning.mentions
                 if mention.mention_type != "predicate"
@@ -929,29 +959,48 @@ def _clause_links(
             ]
             antecedent_events = []
             for antecedent in antecedents:
-                for event_id, event_token in event_tokens.items():
-                    event = event_by_id.get(event_id)
-                    if event is None or event_id == right[0]:
-                        continue
-                    if not any(
-                        participant.mention_id == antecedent.mention_id
-                        for participant in event.participants
-                    ):
-                        continue
-                    antecedent_events.append((
-                        int(token.start) - int(antecedent.end),
-                        abs(int(event_token.start) - int(antecedent.start)),
-                        int(event_token.index),
-                        event_id,
-                        event_token,
-                        antecedent.mention_id,
-                    ))
+                head_start = (
+                    antecedent.head_start
+                    if antecedent.head_start is not None else antecedent.start
+                )
+                head_end = (
+                    antecedent.head_end
+                    if antecedent.head_end is not None else antecedent.end
+                )
+                head_token = token_by_span.get((int(head_start), int(head_end)))
+                if head_token is None:
+                    continue
+                canonical = canonical_matrix_event(
+                    int(head_token.index), right[0]
+                )
+                if canonical is None:
+                    continue
+                matrix_id, _path, path_confidence = canonical
+                matrix_token = event_tokens[matrix_id]
+                if (
+                    int(antecedent.start) <= int(matrix_token.start)
+                    and int(matrix_token.end) <= int(antecedent.end)
+                ):
+                    continue
+                antecedent_events.append((
+                    -path_confidence,
+                    int(token.start) - int(antecedent.end),
+                    abs(int(matrix_token.start) - int(antecedent.start)),
+                    int(matrix_token.index),
+                    matrix_id,
+                    matrix_token,
+                    antecedent.mention_id,
+                ))
             if antecedent_events:
                 (
-                    _marker_distance, _predicate_distance, _index,
+                    _path_score, _marker_distance, _predicate_distance, _index,
                     matrix_id, matrix_token, relative_antecedent_id,
-                ) = min(antecedent_events, key=lambda item: item[:3])
+                ) = min(antecedent_events, key=lambda item: item[:4])
                 left = (matrix_id, matrix_token)
+            else:
+                # Without a recoverable nominal-governor path, do not invent
+                # an event endpoint from simple left/right proximity.
+                continue
         if relation == "complement_clause_candidate" and right is not None:
             if event_has_subject_after(right[0], token) is False:
                 later = sorted(
