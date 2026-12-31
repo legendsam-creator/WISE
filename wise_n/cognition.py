@@ -325,12 +325,12 @@ class ReasoningAuditor:
                     "conclusion_not_marked_derived", "error",
                     f"Conclusion {step.conclusion_id!r} must have origin='derived'.", step.step_id,
                 ))
-            elif step.conclusion_id in produced:
+            elif conclusion is not None and step.conclusion_id in produced:
                 findings.append(AuditFinding(
                     "duplicate_conclusion", "error",
                     f"Claim {step.conclusion_id!r} is produced by more than one inference step.", step.step_id,
                 ))
-            else:
+            elif conclusion is not None:
                 produced.add(step.conclusion_id)
                 available.add(step.conclusion_id)
 
