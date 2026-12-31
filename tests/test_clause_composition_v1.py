@@ -286,7 +286,7 @@ def test_relative_clause_attaches_to_the_explicit_antecedent_mention():
 
 def test_ambiguous_subordinator_keeps_neutral_relation_type():
     text = "Researchers worked while engineers tested."
-    meaning = _graph(text, [("worked", "work", 12, 18), ("tested", "test", 36, 42)])
+    meaning = _graph(text, [("worked", "work", 12, 18), ("tested", "test", 35, 41)])
     analysis = _analysis(text, [
         _token(0, "Researchers", 0, 11, "NOUN"),
         _token(1, "worked", 12, 18, "VERB"),
