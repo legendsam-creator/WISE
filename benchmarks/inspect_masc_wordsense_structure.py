@@ -11,6 +11,7 @@ import hashlib
 import json
 import re
 import zipfile
+import unicodedata
 from collections import Counter, defaultdict
 from pathlib import PurePosixPath
 from xml.etree import ElementTree as ET
@@ -97,6 +98,19 @@ def _xml_summary(name: str, raw: bytes) -> dict:
     return {
         "path": name,
         "sha256": digest,
+        "orig_text_structure": _orig_text_structure(raw) if any(
+            _local_name(element.tag) == "f"
+            and (element.attrib.get("name") or element.attrib.get("key") or "").casefold() == "orig-text"
+            for element in root.iter()
+        ) else {
+            "orig_text_occurrence_count": 0,
+            "orig_text_token_count_buckets": {},
+            "orig_text_character_length_buckets": {},
+            "comparable_span_width_count": 0,
+            "span_width_buckets": {},
+            "span_width_equals_text_length_count": 0,
+            "span_width_equals_text_length_minus_one_count": 0,
+        },
         "size_bytes": len(raw),
         "root_element": _local_name(root.tag),
         "root_attribute_names": sorted(root_attributes),
@@ -118,6 +132,84 @@ def _xml_summary(name: str, raw: bytes) -> dict:
             for key, value in sorted(feature_value_classes.items())
         },
     }
+
+
+def _feature_scalar(element: ET.Element) -> str | None:
+    for key in ("value", "val", "v"):
+        if key in element.attrib:
+            return element.attrib[key].strip()
+    values = []
+    for child in element.iter():
+        if child is element:
+            continue
+        for key in ("value", "val", "v"):
+            if key in child.attrib:
+                values.append(child.attrib[key].strip())
+                break
+        else:
+            if not list(child) and child.text and child.text.strip():
+                values.append(child.text.strip())
+    if not values and element.text and element.text.strip():
+        values.append(element.text.strip())
+    unique = list(dict.fromkeys(values))
+    return unique[0] if len(unique) == 1 else None
+
+
+def _orig_text_structure(raw: bytes) -> dict:
+    root = ET.fromstring(raw)
+    token_counts = Counter()
+    char_length_buckets = Counter()
+    span_width_buckets = Counter()
+    span_width_equals_text_length = 0
+    span_width_equals_text_length_minus_one = 0
+    span_width_comparable = 0
+    missing_context = 0
+    for fs in (element for element in root.iter() if _local_name(element.tag) == "fs"):
+        direct = {}
+        for child in list(fs):
+            if _local_name(child.tag) != "f":
+                continue
+            feature = child.attrib.get("name") or child.attrib.get("key") or ""
+            if feature:
+                direct.setdefault(feature.casefold(), []).append(_feature_scalar(child))
+        contexts = [value for value in direct.get("orig-text", []) if value]
+        if not contexts:
+            continue
+        context = contexts[0]
+        token_counts[str(min(len(context.split()), 8))] += 1
+        char_length_buckets[
+            "1-8" if len(context) <= 8 else
+            "9-24" if len(context) <= 24 else
+            "25-64" if len(context) <= 64 else
+            "65-160" if len(context) <= 160 else "161+"
+        ] += 1
+        starts = [x for x in direct.get("orig-start", []) if x and x.isdigit()]
+        ends = [x for x in direct.get("orig-end", []) if x and x.isdigit()]
+        if starts and ends:
+            width = int(ends[0]) - int(starts[0])
+            if width >= 0:
+                span_width_comparable += 1
+                span_width_buckets[
+                    "0" if width == 0 else
+                    "1-8" if width <= 8 else
+                    "9-24" if width <= 24 else
+                    "25-64" if width <= 64 else "65+"
+                ] += 1
+                span_width_equals_text_length += width == len(context)
+                span_width_equals_text_length_minus_one += width == max(0, len(context) - 1)
+    return {
+        "orig_text_occurrence_count": sum(token_counts.values()),
+        "orig_text_token_count_buckets": dict(sorted(token_counts.items())),
+        "orig_text_character_length_buckets": dict(sorted(char_length_buckets.items())),
+        "comparable_span_width_count": span_width_comparable,
+        "span_width_buckets": dict(sorted(span_width_buckets.items())),
+        "span_width_equals_text_length_count": span_width_equals_text_length,
+        "span_width_equals_text_length_minus_one_count": span_width_equals_text_length_minus_one,
+    }
+
+
+def _normalize_context_key(value: str) -> str:
+    return " ".join(unicodedata.normalize("NFKC", value).casefold().split())
 
 
 def _line_shape(line: str) -> dict:
@@ -206,6 +298,11 @@ def inspect_archive(path: str) -> dict:
                 or ".ann." in item.filename.casefold()
             )
         ]
+        fullset_text_items = [
+            item for item in files
+            if "/data/full_set/" in item.filename.casefold()
+            and item.filename.casefold().endswith(".txt")
+        ]
         docs = [
             item for item in files
             if PurePosixPath(item.filename).name.casefold() in {
@@ -229,6 +326,31 @@ def inspect_archive(path: str) -> dict:
             summary = _xml_summary(item.filename, raw)
             summary["family"] = family
             xml_summaries.append(summary)
+
+        fullset_text_summaries = []
+        fullset_text_index: dict[tuple[str, str], list[dict]] = defaultdict(list)
+        for item in fullset_text_items:
+            text = _decode_document(archive.read(item))
+            lines = [line for line in text.splitlines() if line.strip()]
+            item_path = PurePosixPath(item.filename)
+            round_name = item_path.parent.parent.name.casefold()
+            lemma = item_path.stem.casefold()
+            summary = {
+                "path": item.filename,
+                "sha256": hashlib.sha256(archive.read(item)).hexdigest(),
+                "line_count": len(text.splitlines()),
+                "nonempty_line_count": len(lines),
+                "row_width_counts": dict(Counter(
+                    str(len(_line_shape(line).get("field_classes", [])))
+                    for line in lines
+                )),
+            }
+            fullset_text_summaries.append(summary)
+            fullset_text_index[(round_name, lemma)].append({
+                "path": item.filename,
+                "line_keys": Counter(_normalize_context_key(line) for line in lines),
+                "line_count": len(lines),
+            })
 
         agreement_summaries = []
         agreement_categories: Counter[str] = Counter()
@@ -282,6 +404,29 @@ def inspect_archive(path: str) -> dict:
             if not separator or not round_id.casefold().startswith("round"):
                 continue
             round_id, lemma = round_id.casefold(), lemma.casefold()
+            source_candidates = fullset_text_index.get((round_id, lemma), [])
+            context_text = _decode_document(archive.read(next(
+                candidate for candidate in files
+                if candidate.filename == item["path"]
+            )))
+            context_lines = [line for line in context_text.splitlines() if line.strip()]
+            source_match_count = source_ambiguous_count = source_unmatched_count = 0
+            source_file = None
+            source_rows = None
+            if len(source_candidates) == 1:
+                source_file = source_candidates[0]["path"]
+                source_rows = source_candidates[0]["line_count"]
+                source_keys = source_candidates[0]["line_keys"]
+                for line in context_lines:
+                    count = source_keys.get(_normalize_context_key(line), 0)
+                    if count == 1:
+                        source_match_count += 1
+                    elif count > 1:
+                        source_ambiguous_count += 1
+                    else:
+                        source_unmatched_count += 1
+            else:
+                source_unmatched_count = len(context_lines)
             tables = agreement_tables_by_key.get((round_id, lemma), [])
             if not tables:
                 sentence_index_pairings.append({
@@ -291,6 +436,11 @@ def inspect_archive(path: str) -> dict:
                     "agreement_table_file": None,
                     "sentence_index_rows": item["nonempty_line_count"],
                     "agreement_table_rows": None,
+                    "fullset_text_file": source_file,
+                    "fullset_text_rows": source_rows,
+                    "context_rows_exactly_found_in_fullset": source_match_count,
+                    "context_rows_with_duplicate_fullset_match": source_ambiguous_count,
+                    "context_rows_not_found_in_fullset": source_unmatched_count,
                     "status": "agreement_table_missing",
                 })
                 continue
@@ -310,6 +460,11 @@ def inspect_archive(path: str) -> dict:
                     "agreement_table_file": table["path"],
                     "sentence_index_rows": item["nonempty_line_count"],
                     "agreement_table_rows": table_rows,
+                    "fullset_text_file": source_file,
+                    "fullset_text_rows": source_rows,
+                    "context_rows_exactly_found_in_fullset": source_match_count,
+                    "context_rows_with_duplicate_fullset_match": source_ambiguous_count,
+                    "context_rows_not_found_in_fullset": source_unmatched_count,
                     "status": status,
                 })
 
@@ -343,6 +498,30 @@ def inspect_archive(path: str) -> dict:
             for key, value in sorted(aggregate_feature_classes.items())
         },
         "xml_files": xml_summaries,
+        "xml_orig_text_structure_totals": {
+            "orig_text_occurrence_count": sum(
+                x["orig_text_structure"]["orig_text_occurrence_count"] for x in xml_summaries
+            ),
+            "orig_text_token_count_buckets": dict(sum(
+                (Counter(x["orig_text_structure"]["orig_text_token_count_buckets"]) for x in xml_summaries),
+                Counter(),
+            )),
+            "orig_text_character_length_buckets": dict(sum(
+                (Counter(x["orig_text_structure"]["orig_text_character_length_buckets"]) for x in xml_summaries),
+                Counter(),
+            )),
+            "comparable_span_width_count": sum(
+                x["orig_text_structure"]["comparable_span_width_count"] for x in xml_summaries
+            ),
+            "span_width_equals_text_length_count": sum(
+                x["orig_text_structure"]["span_width_equals_text_length_count"] for x in xml_summaries
+            ),
+            "span_width_equals_text_length_minus_one_count": sum(
+                x["orig_text_structure"]["span_width_equals_text_length_minus_one_count"] for x in xml_summaries
+            ),
+        },
+        "fullset_text_file_count": len(fullset_text_summaries),
+        "fullset_text_files": fullset_text_summaries,
         "agreement_file_count": len(agreement_summaries),
         "agreement_category_counts": dict(sorted(agreement_categories.items())),
         "agreement_files": agreement_summaries,
@@ -354,7 +533,7 @@ def inspect_archive(path: str) -> dict:
         "limitations": [
             "This is a schema discovery pass, not yet the final per-annotator gold export.",
             "No sentence text or raw annotation rows are included in this report.",
-            "Sentence-index pairing counts are a structural check; actual joins are accepted only after exact row-count validation in the parser.",
+            "Sentence-index pairing counts are structural checks; exact context rows are compared with matching Full_set sentence corpora where available, but these checks do not prove original-document identity or character-offset alignment.",
             "Round 5 agreement is kept distinct because its MASI distance metric differs from the alpha tables.",
         ],
     }
