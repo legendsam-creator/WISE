@@ -640,11 +640,9 @@ def build_drs(document: DocumentMeaning) -> DRSRepresentation:
             operator_records[(utterance.utterance_id, operator.operator_id)] = (
                 operator.kind, operator.value, operator.target_id, operator.evidence_ids
             )
-        for item in mrs.scope_candidates:
-            if item.source == "surface_adjacent_quantifier_candidate":
-                operator_records[(utterance.utterance_id, item.scope_id)] = (
-                    item.kind, item.value, item.target_id, item.evidence_ids
-                )
+        # Surface-derived quantifier cues stay in the MRS candidate layer.
+        # DRS box placement requires an explicit WISE ScopeOperator, because
+        # guessing quantifier scope would incorrectly affect accessibility.
 
     for utterance in document.utterances:
         parent_by_scope: dict[str, str] = {}
