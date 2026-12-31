@@ -478,8 +478,10 @@ def evaluate_masc(
         evidence_totals["graphs_with_orphan_evidence"] += int(
             bool(audit.orphan_evidence_ids)
         )
-        evidence_totals["generated_semantic_role_facts"] += sum(
-            item.predicate == "semantic_role" for item in reasoning.derived_facts
+        evidence_totals["accepted_semantic_roles"] += len(reasoning.semantic_roles)
+        evidence_totals["recorded_semantic_role_proofs"] += sum(
+            item.predicate == "recorded_semantic_role"
+            for item in reasoning.derived_facts
         )
         evidence_totals["generated_syntax_participant_facts"] += sum(
             item.predicate == "participant_in" for item in reasoning.derived_facts
@@ -543,8 +545,9 @@ def evaluate_masc(
                 if evidence_totals["evidence_records"] else 0.0
             ),
             "all_graphs_non_executable": evidence_totals["executable_results"] == 0,
+            "runtime_semantic_roles_accepted": evidence_totals["accepted_semantic_roles"],
             "semantic_roles_remain_candidates": (
-                evidence_totals["generated_semantic_role_facts"] == 0
+                evidence_totals["accepted_semantic_roles"] == 0
             ),
             "candidate_and_syntax_evidence_are_audited": True,
         },
