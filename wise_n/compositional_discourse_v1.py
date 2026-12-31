@@ -26,10 +26,6 @@ _CONDITIONAL = frozenset({"if", "unless", "provided", "assuming", "suppose", "su
 _CAUSAL = frozenset({"because", "since", "as"})
 _CONCESSIVE = frozenset({"although", "though", "whereas"})
 _TEMPORAL = frozenset({"when", "while", "before", "after", "until", "once", "whenever"})
-_REDUCED_ADVERBIAL_LEMMAS = frozenset({
-    "based", "given", "considering", "compared", "assuming", "provided",
-    "depending", "resulting", "using", "involving", "excluding", "base",
-})
 _COMPLEMENT = frozenset({"that", "whether", "if"})
 _QUESTION_COMPLEMENT_TAKERS = frozenset({
     "ask", "wonder", "know", "consider", "determine", "examine", "investigate",
@@ -780,75 +776,6 @@ def _clause_links(
             relation=relation,
             marker=marker,
             confidence=confidence,
-            evidence_ids=(evidence,),
-        ))
-
-    # Reduced participial adjuncts ("..., based on earlier work") have no
-    # subordinator. Attach only when a comma separates adjacent matrix and
-    # participial events and the participle has its own non-subject argument.
-    ordered_for_adjuncts = sorted(
-        event_tokens.items(), key=lambda item: int(item[1].index)
-    )
-    predicate_for_adjuncts = {
-        event.event_id: next(
-            (item for item in meaning.predicates if item.predicate_id == event.predicate_id),
-            None,
-        )
-        for event in meaning.events
-    }
-    for (matrix_id, matrix_token), (adjunct_id, adjunct_token) in zip(
-        ordered_for_adjuncts, ordered_for_adjuncts[1:]
-    ):
-        adjunct_predicate = predicate_for_adjuncts.get(adjunct_id)
-        adjunct_event = event_by_id.get(adjunct_id)
-        if (
-            adjunct_predicate is None
-            or adjunct_predicate.lemma.casefold() not in _REDUCED_ADVERBIAL_LEMMAS
-            or str(getattr(adjunct_token, "upos", "")).upper() != "VERB"
-            or adjunct_event is None
-            or not any(
-                (participant.grammatical_role or "").split(":", 1)[0]
-                in {"obj", "obl", "nmod"}
-                for participant in adjunct_event.participants
-            )
-        ):
-            continue
-        between = [
-            item for item in rows
-            if int(matrix_token.index) < int(item.index) < int(adjunct_token.index)
-        ]
-        if not any(_surface(item, meaning.text) == "," for item in between):
-            continue
-        if any(
-            str(getattr(item, "upos", "")).upper() in {"CCONJ", "SCONJ"}
-            or (
-                str(getattr(item, "upos", "")).upper() == "PUNCT"
-                and _surface(item, meaning.text) in _HARD_BOUNDARIES
-            )
-            for item in between
-        ):
-            continue
-        evidence = add_evidence(MeaningEvidence(
-            evidence_id=_stable_id(
-                "evidence-reduced-adverbial", meaning.utterance_id, matrix_id, adjunct_id
-            ),
-            kind="reduced_adverbial_clause_hypothesis",
-            value=adjunct_predicate.lemma,
-            source="wise_document_clause_composer",
-            confidence=0.40,
-            start=int(adjunct_token.start),
-            end=int(adjunct_token.end),
-            source_ref=f"utterance:{meaning.utterance_id}",
-        ))
-        links.append(ClauseLink(
-            link_id=_stable_id(
-                "clause-link-reduced-adverbial", meaning.utterance_id, matrix_id, adjunct_id
-            ),
-            source_event_id=matrix_id,
-            target_event_id=adjunct_id,
-            relation="adverbial_clause_candidate",
-            marker=adjunct_predicate.lemma.casefold(),
-            confidence=0.40,
             evidence_ids=(evidence,),
         ))
 
