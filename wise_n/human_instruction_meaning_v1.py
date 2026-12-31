@@ -189,7 +189,11 @@ class HumanInstructionMeaningLearner:
     """Non-neural intent + BIO-slot learner that emits non-executable meaning graphs."""
 
     def __init__(self, *, negative_token_ratio: int = 6) -> None:
-        if isinstance(negative_token_ratio, bool) or negative_token_ratio < 1:
+        if (
+            isinstance(negative_token_ratio, bool)
+            or not isinstance(negative_token_ratio, int)
+            or negative_token_ratio < 1
+        ):
             raise ValueError("negative_token_ratio must be a positive integer")
         self.negative_token_ratio = negative_token_ratio
         self.intent_model = SparseLabelMemory(min_score=0.0, min_margin=0.0)

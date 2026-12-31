@@ -73,7 +73,9 @@ def test_reasoner_abstains_when_a_high_support_slot_pattern_is_missing():
     learner = HumanInstructionMeaningLearner().fit(rows)
     learner.expected_slots_by_intent["travel_book_flight"] = ("destination",)
     learner.intent_threshold = (0.0, 0.0)
-    learner.slot_threshold = (0.0, 0.0)
+    # Deliberately force slot abstention so this test isolates the reasoner's
+    # missing-required-information check from the token classifier's accuracy.
+    learner.slot_threshold = (1.01, 1.01)
     meaning = learner.interpret("book flight", utterance_id="missing-destination")
     assessment = InstructionMeaningReasoner(
         learner.expected_slots_by_intent
@@ -85,7 +87,9 @@ def test_reasoner_abstains_when_a_high_support_slot_pattern_is_missing():
         "abstain_no_supported_intent",
         "abstain_unresolved_spans",
     }
-    assert "not executable" not in assessment.explanation.lower() or assessment.status == "candidate_meaning_complete"
+    if assessment.status == "abstain_expected_slot_missing":
+        assert assessment.missing_expected_slots == ("destination",)
+        assert "strongly associates" in assessment.explanation
 
 
 def test_empty_or_non_string_input_is_rejected():
@@ -100,11 +104,15 @@ def test_intent_unknown_prediction_preserves_full_utterance_as_unresolved():
         _row("set alarm for six", "alarm_set", "set alarm for [time : six]"),
     ]
     learner = HumanInstructionMeaningLearner().fit(rows)
+    learner.intent_threshold = (1.01, 1.01)
     meaning = learner.interpret(
         "utterly unknown request with unfamiliar vocabulary",
         utterance_id="unknown",
     )
-    # Depending on sparse overlap, the model may yield a weak candidate; it must
-    # never promote the graph to an executable task.
+    reasoner = InstructionMeaningReasoner(learner.expected_slots_by_intent)
+    assessment = reasoner.reason(meaning)
     assert meaning.executable is False
+    assert not meaning.predicates
+    assert assessment.status == "abstain_no_supported_intent"
+    assert meaning.unresolved[0].surface == meaning.text
     assert all(item.end <= len(meaning.text) for item in meaning.unresolved)

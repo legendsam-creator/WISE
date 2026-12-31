@@ -56,7 +56,7 @@ def _metrics(predicted: set, gold: set) -> dict:
 
 
 def _evaluate(rows, learner, reasoner) -> dict:
-    total = intent_correct = intent_accepted = exact_frames = 0
+    total = intent_correct_count = intent_accepted_count = exact_frames = 0
     accepted_intent_correct = 0
     reasoner_complete = reasoner_correct = 0
     abstained_wrong_frames = 0
@@ -76,16 +76,14 @@ def _evaluate(rows, learner, reasoner) -> dict:
         )
         intent = meaning.predicates[0].lemma if meaning.predicates else None
         gold_intent = str(row.intent)
-        intent_accepted = intent is not None
-        intent_correct = intent == gold_intent
-        if intent_accepted:
-            intent_accepted += 1
-            accepted_intent_correct += int(intent_correct)
-        intent_correct_total = int(intent_correct)
-        intent_correct += 0
-        globals()["__never_used__"] = None
-        domain_stats["intent_correct"] += intent_correct_total
-        domain_stats["intent_accepted"] += int(intent_accepted)
+        was_intent_accepted = intent is not None
+        is_intent_correct = intent == gold_intent
+        intent_accepted_count += int(was_intent_accepted)
+        intent_correct_count += int(is_intent_correct)
+        if was_intent_accepted:
+            accepted_intent_correct += int(is_intent_correct)
+        domain_stats["intent_correct"] += int(is_intent_correct)
+        domain_stats["intent_accepted"] += int(was_intent_accepted)
 
         predicted = _predicted_slots(meaning)
         gold = {
@@ -94,7 +92,7 @@ def _evaluate(rows, learner, reasoner) -> dict:
         }
         predicted_slots.update((index, *item) for item in predicted)
         gold_slots.update((index, *item) for item in gold)
-        exact = intent_correct_total == 1 and predicted == gold
+        exact = is_intent_correct and predicted == gold
         exact_frames += int(exact)
         domain_stats["exact_frames"] += int(exact)
 
@@ -110,25 +108,42 @@ def _evaluate(rows, learner, reasoner) -> dict:
     return {
         "examples": total,
         "intent": {
-            "candidate_accuracy": sum(v["intent_correct"] for v in per_domain.values()) / total if total else 0.0,
-            "coverage": intent_accepted / total if total else 0.0,
-            "selective_accuracy": accepted_intent_correct / intent_accepted if intent_accepted else 0.0,
+            "candidate_accuracy": intent_correct_count / total if total else 0.0,
+            "coverage": intent_accepted_count / total if total else 0.0,
+            "selective_accuracy": (
+                accepted_intent_correct / intent_accepted_count
+                if intent_accepted_count else 0.0
+            ),
         },
         "slot_spans": slot_metrics,
         "exact_meaning_frame_accuracy": exact_frames / total if total else 0.0,
         "reasoner": {
             "candidate_complete_coverage": reasoner_complete / total if total else 0.0,
-            "selective_exact_frame_accuracy": reasoner_correct / reasoner_complete if reasoner_complete else 0.0,
+            "selective_exact_frame_accuracy": (
+                reasoner_correct / reasoner_complete if reasoner_complete else 0.0
+            ),
             "incorrect_frames_abstained": abstained_wrong_frames,
             "policy": "candidate-only; checks evidence and training-supported expected slot patterns; never executes",
         },
         "per_domain": {
             domain: {
                 **values,
-                "intent_accuracy": values["intent_correct"] / values["examples"] if values["examples"] else 0.0,
-                "exact_meaning_frame_accuracy": values["exact_frames"] / values["examples"] if values["examples"] else 0.0,
-                "reasoner_coverage": values["reasoner_complete"] / values["examples"] if values["examples"] else 0.0,
-                "reasoner_selective_accuracy": values["reasoner_correct"] / values["reasoner_complete"] if values["reasoner_complete"] else 0.0,
+                "intent_accuracy": (
+                    values["intent_correct"] / values["examples"]
+                    if values["examples"] else 0.0
+                ),
+                "exact_meaning_frame_accuracy": (
+                    values["exact_frames"] / values["examples"]
+                    if values["examples"] else 0.0
+                ),
+                "reasoner_coverage": (
+                    values["reasoner_complete"] / values["examples"]
+                    if values["examples"] else 0.0
+                ),
+                "reasoner_selective_accuracy": (
+                    values["reasoner_correct"] / values["reasoner_complete"]
+                    if values["reasoner_complete"] else 0.0
+                ),
             }
             for domain, values in sorted(per_domain.items())
         },
