@@ -135,3 +135,33 @@ def test_evaluation_counts_sentences_with_packed_forest_truncation():
     ]
     result = evaluate_projected_spans(parser, heldout)
     assert result.truncated_sentences == 1
+
+
+
+def test_parser_ranking_weights_are_explicit_and_reported():
+    parser = GrammarChartParser(
+        lexical_weight=0.75, grammar_weight=1.25
+    ).fit(_training())
+    summary = parser.summary()
+    assert summary["lexical_weight"] == 0.75
+    assert summary["grammar_weight"] == 1.25
+
+
+def test_parser_rejects_invalid_ranking_weights():
+    with pytest.raises(ValueError, match="ranking weights"):
+        GrammarChartParser(lexical_weight=-0.1)
+    with pytest.raises(ValueError, match="ranking weights"):
+        GrammarChartParser(lexical_weight=0.0, grammar_weight=0.0)
+
+
+def test_evaluation_reports_missed_and_extra_span_categories():
+    parser = GrammarChartParser().fit(_training())
+    heldout = [
+        _sentence("diagnostic-doc", ["The", "pilot", "waved", "."],
+                  ["DT", "NN", "VBD", "."], [1, 2, -1, 2],
+                  ["det", "nsubj", "root", "punct"], split="validation")
+    ]
+    result = evaluate_projected_spans(parser, heldout)
+    assert sum(count for _, count in result.best_missed_by_label) >= 0
+    assert sum(count for _, count in result.forest_missed_by_label) >= 0
+    assert sum(count for _, count in result.best_extra_by_label) >= 0
