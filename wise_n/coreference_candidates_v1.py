@@ -74,22 +74,27 @@ def build_coreference_candidates(
     sentences: Sequence[CoreferenceSentence],
     *,
     subject_mention_ids: frozenset[str] = frozenset(),
-    max_antecedents: int = 8,
+    max_antecedents: int | None = None,
 ) -> CoreferenceDocumentCandidates:
     """Build broad antecedent lists; preserve all candidates and resolve none."""
     if not document_id:
         raise ValueError("document_id is required")
-    if not 1 <= max_antecedents <= 32:
-        raise ValueError("max_antecedents must be between 1 and 32")
+    if max_antecedents is not None and not 1 <= max_antecedents <= 32:
+        raise ValueError("max_antecedents must be between 1 and 32 when supplied")
 
     mentions = []
     pronouns = []
     for sentence_index, sentence in enumerate(sentences):
         forest = sentence.forest
-        np_spans = sorted(
-            (start, end) for start, end, label in forest.best_spans()
+        # Candidate generation is high-recall: include nominal spans from the
+        # full packed chart, not only the single best derivation. The latter
+        # can omit a plausible antecedent when another parse wins Viterbi.
+        span_source = getattr(forest, "spans", None)
+        source_spans = span_source() if callable(span_source) else forest.best_spans()
+        np_spans = sorted({
+            (start, end) for start, end, label in source_spans
             if label == "NP" and end > start
-        )
+        })
         pos_by_index = {}
         for item in forest.alternatives:
             if item.end == item.start + 1 and item.symbol in {
@@ -161,7 +166,9 @@ def build_coreference_candidates(
                 anaphor.mention_id, antecedent.mention_id, score, tuple(evidence)
             ))
         ranked.sort(key=lambda item: (-item.ranking_score, item.antecedent_id))
-        retained = tuple(ranked[:max_antecedents])
+        retained = tuple(
+            ranked if max_antecedents is None else ranked[:max_antecedents]
+        )
         candidate_sets.append(CoreferenceCandidateSet(
             anaphor, retained, "candidate_set" if retained else "no_antecedent_candidate"
         ))
