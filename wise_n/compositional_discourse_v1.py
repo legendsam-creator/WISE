@@ -571,7 +571,7 @@ def _clause_links(
     }
     incoming_dependencies: dict[int, list[tuple[int, str, float]]] = defaultdict(list)
     for item in meaning.evidence:
-        if item.kind != "grammatical_argument":
+        if item.kind not in {"grammatical_argument", "grammatical_clause"}:
             continue
         relation = str(item.value or "").split(";", 1)[0].casefold()
         reference = str(item.source_ref or "")
