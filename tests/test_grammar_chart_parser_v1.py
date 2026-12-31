@@ -5,6 +5,8 @@ import pytest
 from wise_n.grammar_chart_parser_v1 import (
     GrammarChartParser,
     evaluate_projected_spans,
+    category,
+    phrase_category,
     projected_gold_spans,
 )
 
@@ -260,3 +262,46 @@ def test_chart_retains_relative_clause_and_adverbial_function_labels():
     # Public phrase-span evaluation strips function suffixes but the packed
     # forest itself retains them for grammar-driven semantic composition.
     assert any(label == "S" for _start, _end, label in forest.spans())
+
+
+
+def test_start_symbol_is_learned_from_single_root_training_sentences():
+    fragment = _sentence(
+        "train-fragment", ["Silence"], ["NN"], [-1], ["root"]
+    )
+    parser = GrammarChartParser().fit(_training() + [fragment])
+
+    assert parser.start_counts["S"] == 2
+    assert parser.start_counts["FRAG_NP"] == 1
+    assert parser.start_by_symbol["S"].probability == pytest.approx(2 / 3)
+    assert parser.start_by_symbol["FRAG_NP"].probability == pytest.approx(1 / 3)
+    assert parser.parse(["Silence"]).complete
+    assert (0, 1, "FRAG_NP") in parser.parse(["Silence"]).best_spans()
+
+
+def test_unseen_sentence_root_category_cannot_bypass_start_symbol():
+    parser = GrammarChartParser().fit(_training())
+
+    # "pilot" can form a subject NP, but the training grammar only licenses
+    # verbal S roots. A full-span NP is not automatically a sentence parse.
+    forest = parser.parse(["pilot"])
+    assert not forest.complete
+    assert not forest.roots
+
+
+def test_phrase_categories_are_typed_instead_of_collapsed_to_frag():
+    assert phrase_category("DET", "det") == "DP|det"
+    assert phrase_category("NUM", "nummod") == "NUMP|nummod"
+    assert phrase_category("CCONJ", "cc") == "CONJP|cc"
+    assert phrase_category("PUNCT", "punct") == "PUNCTP|punct"
+    assert phrase_category("X", "dep") == "XP|dep"
+    assert category("NOUN", "root", True) == "FRAG_NP"
+    assert category("VERB", "root", True) == "S"
+
+
+def test_research_defaults_do_not_apply_deployment_search_caps():
+    parser = GrammarChartParser()
+    summary = parser.summary()
+    assert parser.top_k is None
+    assert parser.max_chart_items is None
+    assert summary["research_search_unbounded"] is True
