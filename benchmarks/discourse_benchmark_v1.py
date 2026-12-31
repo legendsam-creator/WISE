@@ -1261,6 +1261,24 @@ def _evaluate_clause_links(
                 continue
             if relation is None:
                 continue
+            # Low-confidence reduced-relative hypotheses are retained in the
+            # symbolic graph but abstain from benchmark scoring until stronger
+            # antecedent evidence is available. The same gate applies to weak
+            # prepositional adverbial guesses; explicit participant evidence
+            # and the passive-purpose infinitive path remain eligible.
+            if (
+                link.relation in {
+                    "relative_clause_candidate",
+                    "implicit_relative_clause_candidate",
+                }
+                and float(link.confidence) < 0.50
+            ):
+                continue
+            if (
+                link.relation == "adverbial_clause_candidate"
+                and float(link.confidence) < 0.50
+            ):
+                continue
             edge_key = (head_id, child_id, relation)
             predicted.add(edge_key)
             marker_key = link.marker or "<implicit>"
