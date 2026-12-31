@@ -73,6 +73,7 @@ def evaluate(records: Iterable[dict], analyzer: EnglishLinguisticTransfer) -> di
     pronominal_sources: set[tuple] = set()
     bridge_edge_count = split_edge_count = 0
     cataphoric_pronoun_count = unresolved_pronoun_count = 0
+    cataphora_candidate_link_count = 0
     utterance_index_by_id: dict[str, int] = {}
     paragraph_index_by_id: dict[str, int] = {}
     document_count = utterance_count = paragraph_count = 0
@@ -108,6 +109,11 @@ def evaluate(records: Iterable[dict], analyzer: EnglishLinguisticTransfer) -> di
             paragraph_index_by_id[meanings[index].utterance_id] = current_paragraph
 
         for link in document.discourse_references:
+            if link.relation == "cataphora_candidate":
+                # GUM's current antecedent score is prior-mention-only; keep
+                # future-reference hypotheses out of that metric.
+                cataphora_candidate_link_count += 1
+                continue
             source_index = utterance_index[link.source_utterance_id]
             target_index = utterance_index[link.target_utterance_id]
             source = next(
@@ -303,6 +309,9 @@ def evaluate(records: Iterable[dict], analyzer: EnglishLinguisticTransfer) -> di
             "bridge_edges_excluded_from_coreference": bridge_edge_count,
             "split_edges_excluded_from_coreference": split_edge_count,
             "cataphoric_pronouns_outside_prior_antecedent_scope": cataphoric_pronoun_count,
+            "cataphora_candidate_links_excluded_from_prior_coreference_scoring": (
+                cataphora_candidate_link_count
+            ),
             "pronouns_without_same_entity_mentions": unresolved_pronoun_count,
         },
         "abstention": {
