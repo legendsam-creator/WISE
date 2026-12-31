@@ -101,7 +101,7 @@ class DocumentMeaning:
         utterance_map = {item.utterance_id: item for item in self.utterances}
         if len(utterance_map) != len(self.utterances):
             raise ValueError("document utterance IDs must be unique")
-        if self.text != "\\n".join(item.text for item in self.utterances):
+        if self.text != "\n".join(item.text for item in self.utterances):
             raise ValueError("document text must be the ordered utterance texts joined by newlines")
         evidence_map = {item.evidence_id: item for item in self.evidence}
         if len(evidence_map) != len(self.evidence):
