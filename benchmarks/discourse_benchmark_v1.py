@@ -742,6 +742,85 @@ def _evaluate_coreference(
         "entity_types": "WISE train-fitted predictions (not test gold types)",
     })
 
+    # The GUM "ana" link label also covers definite descriptions and
+    # other nominal anaphors. Report the pronoun subset separately because
+    # WISE's current resolver intentionally handles third-person pronouns,
+    # not all entity-mention chains or first/second-person speaker deixis.
+    pronoun_ana = [
+        item for item in gold_ana
+        if item.surface.casefold().strip(".,!?;:()[]{}\\\"'“”‘’")
+        in _THIRD_PERSON_PRONOUNS
+    ]
+    pr_scored = pr_candidate_sources = pr_candidate_cover = 0
+    pr_top1_correct = pr_selected = pr_selected_correct = pr_selected_wrong = 0
+    for source in pronoun_ana:
+        valid_antecedents = _entity_antecedents(source, all_mentions)
+        if not valid_antecedents:
+            continue
+        pr_scored += 1
+        options = source_status.get(source.mention_id, [])
+        if not options:
+            continue
+        pr_candidate_sources += 1
+        if any(
+            target is not None and target.mention_id in valid_antecedents
+            for _candidate, target in options
+        ):
+            pr_candidate_cover += 1
+        ranked = sorted(
+            options,
+            key=lambda pair: (
+                -pair[0].confidence,
+                pair[1].start_char if pair[1] is not None else 10**9,
+            ),
+        )
+        top_target = ranked[0][1]
+        if top_target is not None and top_target.mention_id in valid_antecedents:
+            pr_top1_correct += 1
+        selected_options = [
+            (candidate, target) for candidate, target in options
+            if candidate.status == "selected"
+        ]
+        if selected_options:
+            pr_selected += 1
+            if any(
+                target is not None and target.mention_id in valid_antecedents
+                for _candidate, target in selected_options
+            ):
+                pr_selected_correct += 1
+            else:
+                pr_selected_wrong += 1
+    metrics.update({
+        "pronominal_gold_anaphoric_mentions": len(pronoun_ana),
+        "pronominal_scored_anaphoric_mentions": pr_scored,
+        "pronominal_candidate_sources": pr_candidate_sources,
+        "pronominal_candidate_recall": (
+            round(pr_candidate_cover / pr_scored, 4) if pr_scored else 0.0
+        ),
+        "pronominal_candidate_top1_correct": pr_top1_correct,
+        "pronominal_candidate_top1_precision": (
+            round(pr_top1_correct / pr_candidate_sources, 4)
+            if pr_candidate_sources else 0.0
+        ),
+        "pronominal_candidate_top1_recall": (
+            round(pr_top1_correct / pr_scored, 4) if pr_scored else 0.0
+        ),
+        "pronominal_selected_mentions": pr_selected,
+        "pronominal_selected_correct": pr_selected_correct,
+        "pronominal_selected_wrong": pr_selected_wrong,
+        "pronominal_selective_coverage": (
+            round(pr_selected / pr_scored, 4) if pr_scored else 0.0
+        ),
+        "pronominal_selective_accuracy": (
+            round(pr_selected_correct / pr_selected, 4) if pr_selected else 0.0
+        ),
+        "nonpronominal_anaphoric_mentions": len(gold_ana) - len(pronoun_ana),
+        "first_second_person_anaphoric_mentions": sum(
+            item.surface.casefold().strip(".,!?;:()[]{}\\\"'“”‘’")
+            in _FIRST_SECOND_PERSON for item in gold_ana
+        ),
+    })
+
     threshold_rows = []
     for threshold in (0.50, 0.60, 0.70, 0.78, 0.85, 0.90):
         tp = fp = selected_at_threshold = 0
@@ -1140,8 +1219,13 @@ def evaluate_split(
         for name in ("gold_anaphoric_mentions", "scored_anaphoric_mentions",
                      "selected_mentions", "selected_correct", "selected_wrong",
                      "candidate_sources", "candidate_sources_with_valid_antecedent",
-                     "candidate_top1_correct", "ambiguous_sources",
-                     "abstentions_without_candidates", "candidate_misses", "gold_cataphoric_mentions",
+                     "candidate_top1_correct", "pronominal_gold_anaphoric_mentions",
+                     "pronominal_scored_anaphoric_mentions", "pronominal_candidate_sources",
+                     "pronominal_candidate_top1_correct", "pronominal_selected_mentions",
+                     "pronominal_selected_correct", "pronominal_selected_wrong",
+                     "nonpronominal_anaphoric_mentions", "first_second_person_anaphoric_mentions",
+                     "ambiguous_sources", "abstentions_without_candidates",
+                     "candidate_misses", "gold_cataphoric_mentions",
                      "gold_split_antecedent_mentions", "predicted_selected_links_all_sources"):
             coref_counts[name] += int(coref.get(name, 0))
         for name in ("eligible_sentences", "covered_sentences", "correct"):
@@ -1186,6 +1270,30 @@ def evaluate_split(
         "candidate_top1_recall": round(
             coref_counts["candidate_top1_correct"] / coref_scored, 4
         ) if coref_scored else 0.0,
+        "pronominal_gold_anaphoric_mentions": coref_counts["pronominal_gold_anaphoric_mentions"],
+        "pronominal_scored_anaphoric_mentions": coref_counts["pronominal_scored_anaphoric_mentions"],
+        "pronominal_candidate_sources": coref_counts["pronominal_candidate_sources"],
+        "pronominal_candidate_recall": round(
+            coref_counts["pronominal_candidate_sources"] / coref_counts["pronominal_scored_anaphoric_mentions"], 4
+        ) if coref_counts["pronominal_scored_anaphoric_mentions"] else 0.0,
+        "pronominal_candidate_top1_correct": coref_counts["pronominal_candidate_top1_correct"],
+        "pronominal_candidate_top1_precision": round(
+            coref_counts["pronominal_candidate_top1_correct"] / coref_counts["pronominal_candidate_sources"], 4
+        ) if coref_counts["pronominal_candidate_sources"] else 0.0,
+        "pronominal_candidate_top1_recall": round(
+            coref_counts["pronominal_candidate_top1_correct"] / coref_counts["pronominal_scored_anaphoric_mentions"], 4
+        ) if coref_counts["pronominal_scored_anaphoric_mentions"] else 0.0,
+        "pronominal_selected_mentions": coref_counts["pronominal_selected_mentions"],
+        "pronominal_selected_correct": coref_counts["pronominal_selected_correct"],
+        "pronominal_selected_wrong": coref_counts["pronominal_selected_wrong"],
+        "pronominal_selective_coverage": round(
+            coref_counts["pronominal_selected_mentions"] / coref_counts["pronominal_scored_anaphoric_mentions"], 4
+        ) if coref_counts["pronominal_scored_anaphoric_mentions"] else 0.0,
+        "pronominal_selective_accuracy": round(
+            coref_counts["pronominal_selected_correct"] / coref_counts["pronominal_selected_mentions"], 4
+        ) if coref_counts["pronominal_selected_mentions"] else 0.0,
+        "nonpronominal_anaphoric_mentions": coref_counts["nonpronominal_anaphoric_mentions"],
+        "first_second_person_anaphoric_mentions": coref_counts["first_second_person_anaphoric_mentions"],
         "ambiguous_sources": coref_counts["ambiguous_sources"],
         "abstentions_without_candidates": coref_counts["abstentions_without_candidates"],
         "candidate_misses": coref_counts["candidate_misses"],
