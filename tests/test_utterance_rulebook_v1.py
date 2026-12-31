@@ -1,0 +1,242 @@
+from __future__ import annotations
+
+from wise_n.utterance_meaning_v1 import (
+    EntityNode,
+    EventFrame,
+    MeaningCandidate,
+    MeaningEvidence,
+    MeaningMention,
+    PredicateNode,
+    RoleAssignment,
+    SemanticRelation,
+    UtteranceMeaning,
+)
+from wise_n.utterance_rulebook_v1 import (
+    UtteranceRuleReasoner,
+    meaning_to_rule_facts,
+    wordnet_relation_candidates,
+)
+
+
+def _taxonomy_meaning(*, include_hypothesis=False):
+    evidence = (
+        MeaningEvidence("ev-zm", "human_relation", "zorbit is a mammal", "reviewed_fixture"),
+        MeaningEvidence("ev-ma", "human_relation", "mammal is an animal", "reviewed_fixture"),
+        MeaningEvidence("ev-al", "human_relation", "animal is living", "reviewed_fixture"),
+    )
+    relations = (
+        SemanticRelation("r-zm", "zorbit", "subclass_of", "mammal",
+                         claim_status="asserted", evidence_ids=("ev-zm",)),
+        SemanticRelation("r-ma", "mammal", "subclass_of", "animal",
+                         claim_status="asserted", evidence_ids=("ev-ma",)),
+        SemanticRelation("r-al", "animal", "subclass_of", "living",
+                         claim_status="asserted", evidence_ids=("ev-al",)),
+    )
+    if include_hypothesis:
+        evidence += (
+            MeaningEvidence("ev-zx", "unreviewed", "zorbit is a dragon", "model_hypothesis"),
+        )
+        relations += (
+            SemanticRelation("r-zx", "zorbit", "subclass_of", "dragon",
+                             claim_status="hypothesized", evidence_ids=("ev-zx",)),
+        )
+    return UtteranceMeaning(
+        "zorbit-chain",
+        "A zorbit is a mammal; mammals are animals; animals are living.",
+        entities=(
+            EntityNode("zorbit", "zorbit"),
+            EntityNode("mammal", "mammal"),
+            EntityNode("animal", "animal"),
+            EntityNode("living", "living thing"),
+            EntityNode("dragon", "dragon"),
+        ),
+        relations=relations,
+        evidence=evidence,
+    )
+
+
+def test_unfamiliar_concept_inherits_only_supported_category_relations():
+    meaning = _taxonomy_meaning(include_hypothesis=True)
+    result = UtteranceRuleReasoner().reason(meaning)
+    claims = {(item.predicate, item.arguments) for item in result.derived_facts}
+
+    assert ("subclass_of", ("zorbit", "animal")) in claims
+    assert ("subclass_of", ("zorbit", "living")) in claims
+    assert ("is_a", ("zorbit", "living")) in claims
+    assert ("alive", ("zorbit",)) in claims
+    assert ("needs", ("zorbit", "water")) in claims
+    assert ("subclass_of", ("zorbit", "dragon")) not in claims
+    assert result.executable is False
+
+    inherited = next(
+        item for item in result.derived_facts
+        if item.predicate == "needs" and item.arguments == ("zorbit", "water")
+    )
+    assert {"r-zm", "r-ma", "r-al"}.issubset(inherited.source_ids)
+    assert {"ev-zm", "ev-ma", "ev-al"}.issubset(inherited.evidence_ids)
+    assert meaning.relations[-1].claim_status == "hypothesized"  # input was not mutated
+
+
+def test_negative_and_hypothesized_relations_are_not_promoted_to_positive_facts():
+    meaning = UtteranceMeaning(
+        "polarity-test",
+        "",
+        entities=(EntityNode("a", "a"), EntityNode("b", "b")),
+        relations=(
+            SemanticRelation("negative", "a", "subclass_of", "b",
+                             polarity="negative", claim_status="asserted"),
+            SemanticRelation("hypothesis", "b", "subclass_of", "a",
+                             claim_status="hypothesized"),
+            SemanticRelation("cause", "a", "causes", "b",
+                             claim_status="asserted"),
+        ),
+    )
+    projected = meaning_to_rule_facts(meaning)
+    assert ("-subclass_of", next(k for k, v in projected.atom_to_node_id.items() if v == "a"),
+            next(k for k, v in projected.atom_to_node_id.items() if v == "b")) in projected.facts
+    assert not any(fact[0] == "subclass_of" for fact in projected.facts)
+    assert {item.reason for item in projected.candidate_claims} >= {
+        "claim_not_asserted_or_inferred", "non_transitive_relation"
+    }
+    result = UtteranceRuleReasoner().reason(meaning)
+    assert not any(item.predicate == "subclass_of" for item in result.derived_facts)
+
+
+def test_synonym_and_antonym_are_symmetric_but_not_transitive():
+    meaning = UtteranceMeaning(
+        "lexical-relations",
+        "",
+        entities=(
+            EntityNode("a", "alpha"), EntityNode("b", "beta"),
+            EntityNode("c", "gamma"),
+        ),
+        relations=(
+            SemanticRelation("s1", "a", "synonym", "b", claim_status="asserted"),
+            SemanticRelation("s2", "b", "synonym", "c", claim_status="asserted"),
+            SemanticRelation("a1", "a", "antonym", "c", claim_status="asserted"),
+        ),
+    )
+    result = UtteranceRuleReasoner().reason(meaning)
+    claims = {(item.predicate, item.arguments) for item in result.derived_facts}
+    assert ("synonym", ("b", "a")) in claims
+    assert ("synonym", ("c", "b")) in claims
+    assert ("synonym", ("a", "c")) not in claims
+    assert ("antonym", ("c", "a")) in claims
+
+
+def test_grammatical_subject_is_not_promoted_to_semantic_agent():
+    text = "Ruth gave Ben a book."
+    ruth_start = text.index("Ruth")
+    meaning = UtteranceMeaning(
+        "role-separation",
+        text,
+        mentions=(
+            MeaningMention("m-ruth", "Ruth", ruth_start, ruth_start + 4,
+                           grounding_status="unresolved"),
+        ),
+        predicates=(PredicateNode("p-give", "give"),),
+        events=(
+            EventFrame(
+                "e-give", "p-give",
+                (RoleAssignment("m-ruth", "unresolved", "nsubj"),),
+                status="candidate",
+            ),
+        ),
+    )
+    projected = meaning_to_rule_facts(meaning)
+    assert len(projected.grammatical_roles) == 1
+    assert projected.semantic_roles == ()
+    assert any(fact[0] == "grammatical_role" for fact in projected.facts)
+    assert not any(fact[0] == "semantic_role" for fact in projected.facts)
+
+
+def test_selected_semantic_role_keeps_a_separate_evidence_path():
+    text = "Ruth gave Ben a book."
+    meaning = UtteranceMeaning(
+        "selected-role",
+        text,
+        mentions=(
+            MeaningMention("m-ruth", "Ruth", 0, 4, grounding_status="unresolved"),
+        ),
+        predicates=(PredicateNode("p-give", "give"),),
+        events=(
+            EventFrame(
+                "e-give", "p-give",
+                (RoleAssignment("m-ruth", "giver", "nsubj",
+                                evidence_ids=("ev-role",)),),
+                status="selected",
+                evidence_ids=("ev-event",),
+            ),
+        ),
+        evidence=(
+            MeaningEvidence("ev-role", "role_review", "Ruth is the giver", "annotator"),
+            MeaningEvidence("ev-event", "event_review", "selected event", "annotator"),
+        ),
+    )
+    projected = meaning_to_rule_facts(meaning)
+    assert len(projected.semantic_roles) == 1
+    assert len(projected.grammatical_roles) == 1
+    result = UtteranceRuleReasoner().reason(meaning)
+    record = next(
+        item for item in result.derived_facts
+        if item.predicate == "recorded_semantic_role"
+    )
+    assert record.arguments[2] == "giver"
+    assert {"ev-role", "ev-event"}.issubset(record.evidence_ids)
+
+
+def test_ambiguous_lexical_senses_remain_candidates():
+    candidate_a = MeaningCandidate("sense-bank-river", "river bank", "sense", "wordnet", 0.52)
+    candidate_b = MeaningCandidate("sense-bank-finance", "financial bank", "sense", "wordnet", 0.48)
+    text = "bank"
+    meaning = UtteranceMeaning(
+        "ambiguous-bank",
+        text,
+        mentions=(
+            MeaningMention(
+                "m-bank", "bank", 0, 4, grounding_status="ambiguous",
+                candidates=(candidate_a, candidate_b),
+            ),
+        ),
+    )
+    result = UtteranceRuleReasoner().reason(meaning)
+    assert result.unresolved_mention_ids == ("m-bank",)
+    assert not result.derived_facts
+    assert {item.target_id for item in result.candidate_claims if item.kind == "mention_candidate"} == {
+        "sense-bank-river", "sense-bank-finance"
+    }
+
+
+def test_wordnet_lookup_is_bounded_and_candidate_only():
+    from wise_n.wordnet_semantics_v15 import (
+        LexicalEntry, LexicalSense, WordNetLexicalGraph, WordNetRelation, WordNetSynset,
+    )
+
+    graph = WordNetLexicalGraph(
+        version="test",
+        license="test",
+        entries=(
+            LexicalEntry("entry-cat", "cat", "n"),
+            LexicalEntry("entry-animal", "animal", "n"),
+        ),
+        senses=(
+            LexicalSense("sense-cat", "cat%1", "entry-cat", "cat", "n", "synset-cat"),
+            LexicalSense("sense-animal", "animal%1", "entry-animal", "animal", "n", "synset-animal"),
+        ),
+        synsets=(
+            WordNetSynset("synset-cat", "n", None, ("feline animal",), (), ("entry-cat",)),
+            WordNetSynset("synset-animal", "n", None, ("living organism",), (), ("entry-animal",)),
+        ),
+        relations=(
+            WordNetRelation("synset-cat", "synset-animal", "hypernym", "synset"),
+        ),
+    )
+    meaning = UtteranceMeaning(
+        "cat-lookup", "cat",
+        mentions=(MeaningMention("m-cat", "cat", 0, 3),),
+    )
+    found = wordnet_relation_candidates(meaning, graph, max_relations=1)
+    assert len(found) == 1
+    assert found[0].relation == "hypernym"
+    assert found[0].source_version == "test"
+    assert not hasattr(found[0], "accepted")
