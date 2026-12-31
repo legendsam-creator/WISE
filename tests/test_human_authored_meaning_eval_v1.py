@@ -343,6 +343,16 @@ def test_gold_masc_role_evidence_enters_shared_reasoning_projection():
     )
     assert sum(1 for fact in projected.facts if fact[0] == "semantic_role") == 2
 
+    reasoned = UtteranceRuleReasoner().reason(meaning)
+    assert reasoned.executable is False
+    assert len(reasoned.semantic_roles) == 2
+    assert sum(
+        item.predicate == "semantic_role" for item in reasoned.derived_facts
+    ) == 2
+    assert reasoned.evidence_audit.orphan_evidence_ids == ()
+    assert all(item.source_relations == () for item in reasoned.derived_facts
+               if item.predicate == "semantic_role")
+
 
 def test_masc_archive_loader_skips_format_guide_and_parses_annotation_file(tmp_path):
     import zipfile
