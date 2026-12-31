@@ -680,7 +680,7 @@ def test_clause_relation_channel_handles_comma_which_and_auxiliary_chain():
 def test_clause_relation_channel_handles_with_nominal_participial_adverbial():
     analyzer = EnglishLinguisticTransfer()
     tokens = _transfer_tokens([
-        ("levels", "level", "NOUN", "plural", 0),
+        ("levels", "level", "VERB", "present", 0),
         ("off", "off", "ADV", "unspecified", 7),
         (",", ",", "PUNCT", "unspecified", 10),
         ("with", "with", "ADP", "unspecified", 12),
