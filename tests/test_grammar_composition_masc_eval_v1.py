@@ -5,6 +5,7 @@ import pytest
 from benchmarks.diagnose_grammar_composition_masc_v1 import (
     FAMILY_RELATIONS,
     _build_parser,
+    _canonical_masc_relation,
     evaluate_validation,
 )
 from wise_n.grammar_chart_parser_v1 import Alternative, PackedForest
@@ -63,6 +64,11 @@ def _validation_sentence():
     return sentence, forest
 
 
+def test_masc_conll_coordination_labels_are_not_conflated():
+    assert _canonical_masc_relation("COORD") == "conj"
+    assert _canonical_masc_relation("CONJ") is None
+
+
 def test_diagnostic_parser_bounds_are_explicit_and_reported():
     parser = _build_parser(top_k=32, max_chart_items=30_000)
     summary = parser.summary()
@@ -106,7 +112,7 @@ def test_validation_metrics_report_construction_precision_recall_and_f1():
     assert ccomp["correct"] == 1
     assert report["gold_relation_counts_validation"]["ccomp"] == 1
     assert "ccomp" not in report["target_relations_without_gold_support"]
-    assert report["gold_relation_label_normalization"]["method"] == "casefold_only"
+    assert report["gold_relation_label_normalization"]["method"] == "casefold_only_before_source_scheme_mapping"
     advcl = report["per_relation"]["advcl"]
     assert advcl["missed"] == 1
     assert advcl["missed_attachment_examples"][0]["relation"] == "advcl"
