@@ -46,6 +46,7 @@ def main() -> int:
     cli.add_argument("--archive", required=True)
     cli.add_argument("--report", required=True)
     cli.add_argument("--top-k", type=int, default=8)
+    cli.add_argument("--max-chart-items", type=int, default=250_000)
     cli.add_argument("--evaluation-split", choices=("validation", "test"), default="validation")
     args = cli.parse_args()
     sentences, parse_failures = load_archive(Path(args.archive))
@@ -58,7 +59,9 @@ def main() -> int:
     overlap = sorted(train_docs & evaluation_docs)
     if overlap:
         raise RuntimeError("document leakage between training and evaluation")
-    parser = GrammarChartParser(top_k=args.top_k).fit(train)
+    parser = GrammarChartParser(
+        top_k=args.top_k, max_chart_items=args.max_chart_items
+    ).fit(train)
     evaluation = evaluate_projected_spans(parser, evaluation_rows)
     report = {
         "schema": "WISE.GrammarChartParserEvaluation.v1",
@@ -92,6 +95,11 @@ def main() -> int:
             "best_parse_recall": evaluation.recall,
             "best_parse_f1": evaluation.f1,
             "packed_forest_oracle_span_recall": evaluation.oracle_span_recall,
+            "truncated_sentences": evaluation.truncated_sentences,
+            "truncated_sentence_rate": (
+                evaluation.truncated_sentences / evaluation.sentences
+                if evaluation.sentences else 0.0
+            ),
         },
         "source_parse_failures": parse_failures,
         "raw_text_in_report": False,
