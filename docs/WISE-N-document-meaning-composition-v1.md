@@ -95,12 +95,15 @@ aggregate metrics are retained.
 
 | Partition | Documents | Sentences | Paragraphs | Antecedent F1 | Precision | Recall | Gold-source coverage |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Development | 10 | 341 | 95 | 9.77% | 15.64% | 7.10% | 51.68% |
-| Test | 10 | 419 | 136 | 6.62% | 10.94% | 4.74% | 45.25% |
+| Development | 10 | 341 | 95 | 9.61% | 14.87% | 7.10% | 51.68% |
+| Test | 10 | 419 | 136 | 6.39% | 9.81% | 4.74% | 45.25% |
 
-Speech-act accuracy was 100% on development and 99.67% on test. Candidate
-generation coverage was 90.34% and 93.30%, respectively. Automatic antecedent
-selection remained zero on both partitions.
+These are the all-candidate top-seven precision/recall/F1 scores. When scoring
+only sources with human-annotated anaphoric links, pronominal F1 is 9.77% on
+development and 6.62% on test. Speech-act accuracy was 100% on development and
+99.67% on test. Candidate-generation coverage was 90.34% and 93.30%,
+respectively. Gold-antecedent candidate coverage was 51.68% and 45.25%.
+Automatic antecedent selection remained zero on both partitions.
 
 The paragraph-memory change raised the test set's cross-paragraph true
 candidate links from 3 to 32 (against 1,915 gold cross-paragraph links).
