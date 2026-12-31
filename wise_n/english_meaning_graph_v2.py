@@ -161,6 +161,7 @@ class PredicateRoleCandidate:
     participant_upos: str
     support_count: int
     support_documents: int
+    support_evidence_refs: tuple[str, ...] = ()
 
 
 class PredicateRoleFrameLearner:
@@ -180,6 +181,9 @@ class PredicateRoleFrameLearner:
         self.max_candidates = max_candidates
         self._counts: dict[tuple[str, str, str], Counter[tuple[str, str]]] = defaultdict(Counter)
         self._documents: dict[tuple[str, str, str], dict[tuple[str, str], set[str]]] = defaultdict(
+            lambda: defaultdict(set)
+        )
+        self._evidence_refs: dict[tuple[str, str, str], dict[tuple[str, str], set[str]]] = defaultdict(
             lambda: defaultdict(set)
         )
         self.training_documents: set[str] = set()
@@ -205,6 +209,18 @@ class PredicateRoleFrameLearner:
         label = (str(roleset), str(role))
         self._counts[key][label] += 1
         self._documents[key][label].add(str(document_id))
+        document_fingerprint = hashlib.sha256(
+            str(document_id).encode("utf-8")
+        ).hexdigest()[:24]
+        example_payload = "\\0".join((
+            key[0], key[1], key[2], label[0], label[1], document_fingerprint,
+        ))
+        example_fingerprint = hashlib.sha256(
+            example_payload.encode("utf-8")
+        ).hexdigest()[:24]
+        self._evidence_refs[key][label].add(
+            f"{document_fingerprint}.{example_fingerprint}"
+        )
         self.training_documents.add(str(document_id))
         self.training_examples += 1
 
@@ -276,6 +292,9 @@ class PredicateRoleFrameLearner:
                 participant_upos=key[2],
                 support_count=count,
                 support_documents=documents,
+                support_evidence_refs=tuple(sorted(
+                    self._evidence_refs[key][(roleset, role)]
+                )),
             ))
         rows.sort(key=lambda item: (
             -item.support_documents, -item.support_count, item.roleset, item.role
@@ -551,10 +570,15 @@ def build_utterance_meaning_v2(
 
     def add_relation(
         source_id: str, label: str, target_id: str, relation_type: str,
-        claim_status: str, evidence_id: str, *, confidence: float | None = None,
+        claim_status: str, evidence_id: str | tuple[str, ...],
+        *, confidence: float | None = None,
     ) -> None:
+        evidence_ids = (
+            (evidence_id,) if isinstance(evidence_id, str)
+            else tuple(sorted(set(evidence_id)))
+        )
         identifier = _stable_id(
-            "relation", wid, source_id, label, target_id, relation_type, evidence_id
+            "relation", wid, source_id, label, target_id, relation_type, evidence_ids
         )
         relations[identifier] = SemanticRelation(
             relation_id=identifier,
@@ -565,7 +589,7 @@ def build_utterance_meaning_v2(
             polarity="positive",
             claim_status=claim_status,
             confidence=confidence,
-            evidence_ids=(evidence_id,),
+            evidence_ids=evidence_ids,
         )
 
     # First construct source-grounded token mentions and ranked lexical senses.
@@ -903,13 +927,26 @@ def build_utterance_meaning_v2(
                         source_ref=f"predicate={predicate_token.lemma};training_documents={candidate.support_documents}",
                         confidence=None,
                     )
+                    training_support_evidence_ids = tuple(
+                        add_evidence(
+                            "human_role_frame_training_support",
+                            f"predicate={candidate.lemma};roleset={candidate.roleset};"
+                            f"role={candidate.role};"
+                            f"independent_document_support={candidate.support_documents};"
+                            f"opaque_training_ref={reference}",
+                            "MASC-CONLL/CoNLL-2008 document-disjoint training split",
+                            source_ref=f"masc_training_support:{reference}",
+                            confidence=None,
+                        )
+                        for reference in candidate.support_evidence_refs
+                    )
                     add_relation(
                         event.event_id,
                         f"candidate_propbank_role:{candidate.roleset}:{candidate.role}",
                         mention_id,
                         "predicate_specific_role_candidate",
                         "hypothesized",
-                        role_evidence_id,
+                        tuple((role_evidence_id, *training_support_evidence_ids)),
                     )
                     propbank_candidate_count += 1
 
