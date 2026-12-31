@@ -732,10 +732,20 @@ def compose_document(utterances: Sequence[UtteranceMeaning], *,
                 # Keep the seven-candidate budget. Up to two slots are reserved
                 # for overt same-sentence cataphora cues; remaining slots retain
                 # local anaphora and salient earlier-paragraph focus.
-                future_limit = 2 if candidate_budget <= 7 else candidate_budget
+                if candidate_budget > 7:
+                    future_limit = candidate_budget
+                    local_quota = 5
+                elif paragraph_focus_candidates and future_candidates:
+                    # Keep long-distance paragraph memory represented when
+                    # same-sentence cataphora is also available.
+                    future_limit = 1
+                    local_quota = 4
+                else:
+                    future_limit = 2 if future_candidates else 0
+                    local_quota = 5
                 future_selected = future_candidates[:future_limit]
                 remaining_slots = candidate_budget - len(future_selected)
-                local_slots = min(5, remaining_slots)
+                local_slots = min(local_quota, remaining_slots)
                 focus_slots = min(2, remaining_slots - local_slots)
                 candidates = (
                     future_selected + local_candidates[:local_slots]
