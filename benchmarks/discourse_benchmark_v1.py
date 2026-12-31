@@ -1140,8 +1140,9 @@ def _evaluate_clause_links(
             head = gold_tokens.get(item[0])
             child = gold_tokens.get(item[1])
             if len(error_examples) < 12 and head is not None and child is not None:
-                event_by_id = {value.event_id: value for value in meaning.events}
-                mention_by_id = {value.mention_id: value for value in meaning.mentions}
+                sentence_meaning = meaning_by_sentence[sentence.sentence_id][0]
+                event_by_id = {value.event_id: value for value in sentence_meaning.events}
+                mention_by_id = {value.mention_id: value for value in sentence_meaning.mentions}
                 target_event = event_by_id.get(link.target_event_id) if link is not None else None
                 participants = []
                 if target_event is not None:
