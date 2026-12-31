@@ -383,16 +383,18 @@ def adapt_prepared_sentence(
             and row[0].child_index in tokens
             and tokens[row[0].child_index].upos in {"NOUN", "PROPN"}
         ]
-        local_negation = any(
-            str(row[0].relation).casefold() == "neg"
-            or tokens[row[0].child_index].surface.casefold() in {"not", "n't", "never"}
-            for row in rows if row[0].child_index in tokens
-        )
-        conditional_markers = {"if", "unless", "whether"}
         clause_words = {
             source_text[int(token.start):int(token.end)].casefold()
             for token in tokens.values()
         }
+        local_negation = (
+            bool(clause_words & {"not", "n't", "never"})
+            or any(
+                str(row[0].relation).casefold() == "neg"
+                for row in rows
+            )
+        )
+        conditional_markers = {"if", "unless", "whether"}
         local_modality = bool(clause_words & modal_lemmas)
         conditional = bool(clause_words & conditional_markers)
         if copular and len(subject_rows) == 1 and len(complement_rows) == 1 and not (
