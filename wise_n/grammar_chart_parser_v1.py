@@ -128,7 +128,6 @@ class GrammarChartParser:
         self.documents = set()
         self.rules = ()
         self.binary = {}
-        self.binary_by_left = {}
         self.unary = {}
         self.fitted = False
 
@@ -191,13 +190,6 @@ class GrammarChartParser:
             if len(rule.rhs) == 2: binary[rule.rhs].append(rule)
             elif len(rule.rhs) == 1: unary[rule.rhs[0]].append(rule)
         self.binary = {k:tuple(v) for k,v in binary.items()}
-        by_left = defaultdict(list)
-        for (left_symbol, right_symbol), values in self.binary.items():
-            by_left[left_symbol].append((right_symbol, values))
-        self.binary_by_left = {
-            key: tuple(sorted(values, key=lambda item:item[0]))
-            for key, values in by_left.items()
-        }
         self.unary = {k:tuple(v) for k,v in unary.items()}
         self.fitted = bool(self.rules)
         return self
@@ -322,9 +314,11 @@ class GrammarChartParser:
                         for left_symbol, left_alternatives in tuple(left_cell.items()):
                             if budget_exhausted:
                                 break
-                            for right_symbol, rules in self.binary_by_left.get(left_symbol, ()):
-                                right_alternatives = right_cell.get(right_symbol)
-                                if not right_alternatives:
+                            # Probe only symbols actually present in the right
+                            # chart cell; do not scan every grammar continuation.
+                            for right_symbol, right_alternatives in tuple(right_cell.items()):
+                                rules = self.binary.get((left_symbol, right_symbol), ())
+                                if not rules:
                                     continue
                                 for left in tuple(left_alternatives):
                                     for right in tuple(right_alternatives):
