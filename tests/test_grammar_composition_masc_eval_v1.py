@@ -1,0 +1,134 @@
+from types import SimpleNamespace
+
+import pytest
+
+from benchmarks.diagnose_grammar_composition_masc_v1 import (
+    FAMILY_RELATIONS,
+    evaluate_validation,
+)
+from wise_n.grammar_chart_parser_v1 import Alternative, PackedForest
+
+
+class FakeParser:
+    def __init__(self, forest):
+        self.forest = forest
+
+    def parse(self, tokens):
+        assert tuple(tokens) == self.forest.tokens
+        return self.forest
+
+    def summary(self):
+        return {"schema": "fake-parser-for-unit-test"}
+
+
+def _alternative(identifier, symbol, start, end, head, left=None, right=None):
+    return Alternative(
+        alternative_id=identifier,
+        symbol=symbol,
+        start=start,
+        end=end,
+        score=0.0,
+        rule_id=f"rule-{identifier}",
+        left_id=left.alternative_id if left else None,
+        right_id=right.alternative_id if right else None,
+        left=left,
+        right=right,
+        head_index=head,
+    )
+
+
+def _validation_sentence():
+    tokens = ("Researchers", "said", "leave")
+    ccomp = _alternative("ccomp", "S|ccomp", 2, 3, 2)
+    xcomp = _alternative("xcomp", "S|xcomp", 0, 1, 0)
+    root = _alternative("root", "S", 0, 3, 1, ccomp, xcomp)
+    forest = PackedForest(
+        schema="WISE.GrammarChartParser.v1",
+        tokens=tokens,
+        alternatives=(root, ccomp, xcomp),
+        roots=("root",),
+        complete=True,
+        truncated=False,
+    )
+    sentence = SimpleNamespace(
+        document_id="validation-doc",
+        sentence_id="validation-doc:1",
+        tokens=tokens,
+        pos=("NOUN", "VERB", "VERB"),
+        heads=(1, -1, 1),
+        dependency_relations=("advcl", "root", "ccomp"),
+        split="validation",
+    )
+    return sentence, forest
+
+
+def test_validation_metrics_report_construction_precision_recall_and_f1():
+    sentence, forest = _validation_sentence()
+    report = evaluate_validation(
+        FakeParser(forest),
+        [sentence],
+        training_documents={"train-doc"},
+        max_errors_per_family=10,
+    )
+
+    embedded = report["per_construction"]["embedded_predicates"]
+    assert embedded["predicted"] == 2
+    assert embedded["gold"] == 1
+    assert embedded["correct"] == 1
+    assert embedded["false_positives"] == 1
+    assert embedded["missed"] == 0
+    assert embedded["precision"] == pytest.approx(0.5)
+    assert embedded["recall"] == pytest.approx(1.0)
+    assert embedded["f1"] == pytest.approx(2 / 3)
+
+    adverbial = report["per_construction"]["adverbial_attachment"]
+    assert adverbial["predicted"] == 0
+    assert adverbial["gold"] == 1
+    assert adverbial["missed"] == 1
+    assert adverbial["recall"] == 0.0
+    assert adverbial["missed_attachment_examples"][0]["relation"] == "advcl"
+
+
+def test_validation_error_examples_contain_ids_and_indices_not_source_text():
+    sentence, forest = _validation_sentence()
+    report = evaluate_validation(
+        FakeParser(forest),
+        [sentence],
+        training_documents={"train-doc"},
+    )
+    example = report["per_construction"]["embedded_predicates"][
+        "false_positive_examples"
+    ][0]
+    assert example["sentence_id"] == "validation-doc:1"
+    assert example["governor_token_index"] == 1
+    assert example["dependent_token_index"] == 0
+    assert "Researchers" not in repr(report)
+    assert report["raw_text_or_token_surfaces_in_report"] is False
+
+
+def test_validation_evaluator_rejects_train_test_or_other_split_rows():
+    sentence, forest = _validation_sentence()
+    sentence.split = "test"
+    with pytest.raises(ValueError, match="only MASC validation"):
+        evaluate_validation(
+            FakeParser(forest),
+            [sentence],
+            training_documents={"train-doc"},
+        )
+
+
+def test_validation_evaluator_rejects_document_overlap():
+    sentence, forest = _validation_sentence()
+    with pytest.raises(ValueError, match="document overlap"):
+        evaluate_validation(
+            FakeParser(forest),
+            [sentence],
+            training_documents={"validation-doc"},
+        )
+
+
+def test_construction_families_are_explicit():
+    assert FAMILY_RELATIONS["embedded_predicates"] == {"ccomp", "xcomp", "csubj"}
+    assert "acl:relcl" in FAMILY_RELATIONS["relative_clauses"]
+    assert {"advcl", "advmod", "obl"} <= FAMILY_RELATIONS["adverbial_attachment"]
+    assert {"conj", "parataxis"} <= FAMILY_RELATIONS["coordination"]
