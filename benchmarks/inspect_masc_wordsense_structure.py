@@ -79,6 +79,13 @@ def _xml_summary(name: str, raw: bytes) -> dict:
         if tag.casefold() in {"f", "feature"}:
             feature_name = element.attrib.get("name") or element.attrib.get("key") or "<unnamed>"
             feature_names[feature_name] += 1
+            for attribute_name, attribute_value in element.attrib.items():
+                if attribute_name.rsplit("}", 1)[-1].casefold() in {"value", "val", "v"}:
+                    value_class = (
+                        "annotator_like_id" if feature_name.casefold() == "annotator"
+                        else _safe_value_class(str(attribute_value))
+                    )
+                    feature_value_classes[feature_name][value_class] += 1
             for child in list(element):
                 child_name = _local_name(child.tag)
                 feature_child_tags[feature_name][child_name] += 1
@@ -242,6 +249,43 @@ def inspect_archive(path: str) -> dict:
             agreement_summaries.append(_agreement_file_summary(name, archive.read(item)))
             agreement_summaries[-1]["category"] = category
 
+        agreement_by_path = {item["path"]: item for item in agreement_summaries}
+        sentence_index_pairings = []
+        for item in agreement_summaries:
+            if item["category"] != "sentence_index_or_context_list":
+                continue
+            match = re.fullmatch(
+                r"(round\\d+(?:\\.\\d+)?)-(.+)-sentences\\.txt",
+                PurePosixPath(item["path"]).name,
+                re.I,
+            )
+            if not match:
+                continue
+            round_id, lemma = match.group(1), match.group(2)
+            table_path = str(PurePosixPath(item["path"]).parent / f"{lemma}.txt")
+            table = agreement_by_path.get(table_path)
+            if table is None:
+                status = "agreement_table_missing"
+                table_rows = None
+            else:
+                table_rows = table["nonempty_line_count"]
+                delta = table_rows - item["nonempty_line_count"]
+                if delta == 0:
+                    status = "row_count_matches"
+                elif delta == 1:
+                    status = "row_count_matches_with_possible_annotator_header"
+                else:
+                    status = "row_count_mismatch"
+            sentence_index_pairings.append({
+                "round": round_id,
+                "lemma": lemma,
+                "sentence_index_file": item["path"],
+                "agreement_table_file": table_path if table else None,
+                "sentence_index_rows": item["nonempty_line_count"],
+                "agreement_table_rows": table_rows,
+                "status": status,
+            })
+
         doc_summaries = [
             _documentation_excerpt(item.filename, archive.read(item))
             for item in docs
@@ -275,10 +319,15 @@ def inspect_archive(path: str) -> dict:
         "agreement_file_count": len(agreement_summaries),
         "agreement_category_counts": dict(sorted(agreement_categories.items())),
         "agreement_files": agreement_summaries,
+        "sentence_index_pairings": sentence_index_pairings,
+        "sentence_index_pairing_status_counts": dict(Counter(
+            item["status"] for item in sentence_index_pairings
+        )),
         "documentation": doc_summaries,
         "limitations": [
             "This is a schema discovery pass, not yet the final per-annotator gold export.",
             "No sentence text or raw annotation rows are included in this report.",
+            "Sentence-index pairing counts are a structural check; actual joins are accepted only after exact row-count validation in the parser.",
             "Round 5 agreement is kept distinct because its MASI distance metric differs from the alpha tables.",
         ],
     }
