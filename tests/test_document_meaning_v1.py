@@ -52,7 +52,7 @@ def test_document_clause_composition_retains_event_links_and_connective():
     text = "Ruth left because Ben called."
     mentions = (
         _mention("m-left", "left", 5, 9, "predicate"),
-        _mention("m-called", "called", 23, 29, "predicate"),
+        _mention("m-called", "called", 22, 28, "predicate"),
     )
     predicates = (
         PredicateNode("p-left", "leave", mention_id="m-left"),
