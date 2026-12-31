@@ -28,8 +28,8 @@ def _stable_problem(evidence_reliability=0.95):
         Alternative(
             "option_a",
             {
-                "normal": {"cost": 40, "benefit": 85},
-                "stress": {"cost": 60, "benefit": 60},
+                "normal": {"cost": 20, "benefit": 95},
+                "stress": {"cost": 45, "benefit": 85},
             },
             reversibility=0.8,
         ),
