@@ -805,6 +805,12 @@ def _clause_links(
                 embedded_event = event_by_id.get(embedded_id)
                 if embedded_event is None:
                     continue
+                # Relative clauses require an actual verbal predicate. The
+                # event extractor can occasionally promote nominal/adjectival
+                # tokens (for example "moderation" or "graduate") to events;
+                # do not turn those into clause attachments.
+                if str(getattr(embedded_token, "upos", "")).upper() != "VERB":
+                    continue
                 subject_participants = [
                     item for item in embedded_event.participants
                     if (item.grammatical_role or "").split(":", 1)[0]
