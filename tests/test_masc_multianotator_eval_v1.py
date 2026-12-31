@@ -338,13 +338,11 @@ def test_archive_maps_xml_votes_and_joins_sentence_index_rows_without_exporting_
 
     iaa_votes = loaded["iaa_judgments"]
     assert len(iaa_votes) == 4
-    assert {vote["sentence_index_ordinal"] for vote in iaa_votes} == {1, 2}
-    assert all(vote["sentence_index_record"] for vote in iaa_votes)
-    by_item = {}
-    for vote in iaa_votes:
-        by_item.setdefault(vote["item_index"], set()).add(vote["sentence_context_ref"])
-    assert all(len(refs) == 1 for refs in by_item.values())
-    assert loaded["iaa"]["sentence_index_diagnostics"]["tables_joined_to_sentence_index"] == 1
+    # Row-count compatibility is not proof of item identity. These rows
+    # have no explicit item-ID column, so no context may be attached.
+    assert all("sentence_index_record" not in vote for vote in iaa_votes)
+    assert loaded["iaa"]["sentence_index_diagnostics"]["sentence_index_missing_explicit_item_ids"] == 1
+    assert loaded["iaa"]["sentence_index_diagnostics"].get("tables_joined_to_sentence_index", 0) == 0
 
     report = parser.parse_archive(str(archive_path))
     exported = json.dumps(report)
@@ -879,3 +877,41 @@ demolish-v sense list
         "WordNet Sense Inventory", "demolish-v sense list"
     ]
     assert "annotators: 101" not in json.dumps(diagnostic)
+
+
+def test_sentence_index_join_requires_sequential_explicit_item_ids():
+    files = {
+        "masc_wordsense/data/IAA/round3/README.data.round3": (
+            b"annotators: 107, 108\\n"
+        ),
+        "masc_wordsense/data/IAA/round3/try-v.txt": (
+            b"107\\t108\\n1\\t1\\t2\\n2\\t2\\t1\\n"
+        ),
+        "masc_wordsense/data/IAA/round3/round3-try-v-sentences.txt": (
+            b"first context\\nsecond context\\n"
+        ),
+    }
+    result = parser._parse_iaa(files)
+    diagnostics = result["sentence_index_diagnostics"]
+    assert diagnostics["tables_joined_to_sentence_index"] == 1
+    assert diagnostics["votes_joined_to_sentence_index"] == 4
+    assert {vote["sentence_index_ordinal"] for vote in result["judgments"]} == {1, 2}
+
+
+def test_sentence_index_join_rejects_row_count_match_without_item_ids():
+    files = {
+        "masc_wordsense/data/IAA/round3/README.data.round3": (
+            b"annotators: 107, 108\\n"
+        ),
+        "masc_wordsense/data/IAA/round3/try-v.txt": (
+            b"107\\t108\\n1\\t2\\n2\\t1\\n"
+        ),
+        "masc_wordsense/data/IAA/round3/round3-try-v-sentences.txt": (
+            b"first context\\nsecond context\\n"
+        ),
+    }
+    result = parser._parse_iaa(files)
+    diagnostics = result["sentence_index_diagnostics"]
+    assert diagnostics["sentence_index_missing_explicit_item_ids"] == 1
+    assert diagnostics.get("tables_joined_to_sentence_index", 0) == 0
+    assert all("sentence_index_record" not in vote for vote in result["judgments"])
