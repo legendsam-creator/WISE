@@ -1047,15 +1047,15 @@ class DiscourseRelationAdapter(SparseCategoricalCorpusAdapter):
             }
             predicted_type = super().predict(model["relation_type"], relation_features)
             predicted_nuclearity = super().predict(model["nuclearity"], nuclearity_features)
+            conditional_model = model["relation_by_type"].get(str(item.target["relation_type"]))
+            if conditional_model is not None:
+                conditional_relation = super().predict(conditional_model, relation_features)
+                if conditional_relation is not None:
+                    relation_conditional_answered += 1
+                    relation_conditional_correct += conditional_relation == item.target["relation"]
             if predicted_type is not None:
                 type_answered += 1
                 type_correct += predicted_type == item.target["relation_type"]
-                conditional_model = model["relation_by_type"].get(str(item.target["relation_type"]))
-                if conditional_model is not None:
-                    conditional_relation = super().predict(conditional_model, relation_features)
-                    if conditional_relation is not None:
-                        relation_conditional_answered += 1
-                        relation_conditional_correct += conditional_relation == item.target["relation"]
                 predicted_model = model["relation_by_type"].get(str(predicted_type))
                 if predicted_model is not None:
                     predicted_relation = super().predict(predicted_model, relation_features)
