@@ -584,7 +584,23 @@ def _clause_links(
             upos == "SCONJ" or (marker in {"before", "after", "until"} and upos == "ADP")
         ):
             relation = "temporal_clause_candidate"
-        elif marker in {"who", "whom", "whose", "which", "that"} and upos in {"PRON", "DET"}:
+        elif marker == "that" and upos in {"PRON", "DET"}:
+            left_for_that = _nearest_event(token, event_tokens, left=True)
+            left_event_for_that = event_by_id.get(left_for_that[0]) if left_for_that else None
+            left_predicate_for_that = next(
+                (item for item in meaning.predicates
+                 if left_event_for_that is not None
+                 and item.predicate_id == left_event_for_that.predicate_id),
+                None,
+            )
+            if (
+                left_predicate_for_that is not None
+                and left_predicate_for_that.lemma.casefold() in _COMPLEMENT_TAKERS
+            ):
+                relation = "complement_clause_candidate"
+            else:
+                relation = "relative_clause_candidate"
+        elif marker in {"who", "whom", "whose", "which"} and upos in {"PRON", "DET"}:
             relation = "relative_clause_candidate"
         elif marker in _COMPLEMENT and upos == "SCONJ":
             relation = "complement_clause_candidate"
@@ -624,12 +640,13 @@ def _clause_links(
         # This handles object, oblique and subject antecedents without
         # requiring the upstream adapter to represent "who/which" as an
         # explicit event participant.
+        relative_antecedent_id = None
         if relation == "relative_clause_candidate" and right is not None:
             antecedents = [
                 mention for mention in meaning.mentions
                 if mention.mention_type != "predicate"
                 and mention.end <= int(token.start)
-                and token.start - mention.end <= 120
+                and token.start - mention.end <= 20
                 and mention.surface.casefold().strip(".,!?;:()[]{}\\\"'“”‘’") not in _PRONOUNS
             ]
             antecedent_events = []
@@ -650,6 +667,9 @@ def _clause_links(
                     antecedent_events, key=lambda item: (item[0], item[1])
                 )
                 left = (matrix_id, matrix_token)
+                relative_antecedent_id = max(
+                    antecedents, key=lambda item: item.end
+                ).mention_id
         if relation == "complement_clause_candidate" and right is not None:
             if event_has_subject_after(right[0], token) is False:
                 later = sorted(
@@ -719,9 +739,19 @@ def _clause_links(
                 continue
 
         if relation == "relative_clause_candidate":
-            # A relative marker alone is not sufficient: the antecedent
-            # selection above must have found an event participant.
             if left is None or right is None or left[0] == right[0]:
+                continue
+            antecedent = mention_by_id.get(relative_antecedent_id or "")
+            embedded_event = event_by_id.get(right[0])
+            has_antecedent_gap = bool(
+                antecedent is not None and embedded_event is not None
+                and any(
+                    participant.mention_id == antecedent.mention_id
+                    for participant in embedded_event.participants
+                )
+            )
+            marker_is_argument = event_uses_relative_marker(right[0], token) is True
+            if not (has_antecedent_gap or marker_is_argument):
                 continue
             confidence = min(confidence, 0.58)
         elif relation not in {
