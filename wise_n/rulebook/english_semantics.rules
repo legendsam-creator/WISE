@@ -1,0 +1,35 @@
+% Conservative English relation closure.
+% Only source-supported, asserted/inferred positive facts enter these predicates.
+% No semantic role is inferred from grammatical subject/object labels.
+
+% Taxonomic hierarchy. A narrower class is a subclass of its parent.
+subclass_of(X, Z) :- subclass_of(X, Y), subclass_of(Y, Z).
+is_a(X, Y) :- instance_of(X, Y).
+is_a(X, Y) :- subclass_of(X, Y).
+is_a(X, Z) :- is_a(X, Y), subclass_of(Y, Z).
+
+% Proper part/whole. These rules are limited to explicit part_of / has_part edges.
+part_of(X, Z) :- part_of(X, Y), part_of(Y, Z).
+has_part(Y, X) :- part_of(X, Y).
+part_of(X, Y) :- has_part(Y, X).
+
+% Relations with symmetric meaning, but no transitive closure.
+corefers_with(X, Y) :- corefers_with(Y, X).
+synonym(X, Y) :- synonym(Y, X).
+antonym(X, Y) :- antonym(Y, X).
+
+% Explicit temporal precedence is transitive and after is its inverse.
+before(X, Y) :- after(Y, X).
+after(X, Y) :- before(Y, X).
+before(X, Z) :- before(X, Y), before(Y, Z).
+after(X, Z) :- after(X, Y), after(Y, Z).
+
+% Entailment composes transitively. Causation deliberately does not.
+entails(X, Z) :- entails(X, Y), entails(Y, Z).
+
+% Participant membership can be recovered without converting syntax into role meaning.
+participant_in(E, M) :- grammatical_role(E, M, R).
+participant_in(E, M) :- semantic_role(E, M, R).
+recorded_grammatical_role(E, M, R) :- grammatical_role(E, M, R).
+recorded_semantic_role(E, M, R) :- semantic_role(E, M, R).
+
