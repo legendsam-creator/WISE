@@ -41,6 +41,7 @@ _COMPLEMENT_TAKERS = _BARE_COMPLEMENT_TAKERS | frozenset({
     "suggest", "show", "indicate", "demonstrate", "reveal", "prove",
     "imply", "ensure", "confirm", "predict", "conclude", "estimate",
     "assume", "propose", "specify", "note", "observe", "find",
+    "wish", "express", "state",
 })
 _REPORTING = frozenset({
     "say", "tell", "ask", "wonder", "claim", "report", "reply", "explain", "argue",
@@ -525,7 +526,13 @@ def _clause_links(
         aligned_subjects = [item for item in aligned_subjects if item is not None]
         if not aligned_subjects:
             return None
-        return any(item.start >= cue_end for item in aligned_subjects)
+        predicate_token = event_tokens.get(event_id)
+        if predicate_token is None:
+            return None
+        return any(
+            item.start >= cue_end and item.end <= int(predicate_token.start)
+            for item in aligned_subjects
+        )
 
     def event_uses_relative_marker(event_id: str, cue_token: object) -> bool | None:
         event = event_by_id.get(event_id)
@@ -654,10 +661,16 @@ def _clause_links(
         if left is None or right is None:
             continue
 
-        # Complement clauses can contain intervening adjunct clauses. If the
-        # nearest event after the complementizer has no subject evidence, scan
-        # forward for the first event with an independently aligned subject.
-        if relation == "complement_clause_candidate" and event_has_subject_after(right[0], token) is False:
+        # Embedded clauses can contain intervening nominal/adverbial
+        # modifiers. Prefer the first following event whose own subject is
+        # aligned after the connector and before its predicate.
+        if relation in {
+            "complement_clause_candidate",
+            "conditional_clause_candidate",
+            "causal_clause_candidate",
+            "concessive_clause_candidate",
+            "temporal_clause_candidate",
+        } and event_has_subject_after(right[0], token) is not True:
             later = sorted(
                 (
                     (event_id, event_token)
@@ -670,6 +683,23 @@ def _clause_links(
             )
             if later:
                 right = later[0]
+
+        if relation == "complement_clause_candidate" and marker == "that":
+            left_event = event_by_id.get(left[0])
+            left_predicate = next(
+                (
+                    item for item in meaning.predicates
+                    if left_event is not None and item.predicate_id == left_event.predicate_id
+                ),
+                None,
+            )
+            if (
+                left_predicate is None
+                or left_predicate.lemma.casefold() not in (
+                    _COMPLEMENT_TAKERS | _QUESTION_COMPLEMENT_TAKERS
+                )
+            ):
+                continue
 
         if relation in {"infinitival_complement_candidate", "purpose_clause_candidate"} and (
             str(getattr(right[1], "upos", "")).upper() not in {"VERB", "AUX"}
