@@ -1,0 +1,775 @@
+"""Compositional morphology and context-sensitive meaning for WISE v1.9.
+
+This module connects three evidence sources:
+- UD-derived inflectional rules (surface form -> lemma),
+- OEWN lexical/morphosemantic structure (senses, synonyms and derivation),
+- SemCor-style contextual observations scored by the v1.9 Lenticular engine.
+
+Morphology proposes meanings; it does not prove them. Contextual selection preserves
+competing views and abstains when evidence is weak. Multiword expressions are looked
+up as lexical units before any word-by-word composition is attempted.
+"""
+from __future__ import annotations
+
+import re
+from collections import defaultdict
+from dataclasses import dataclass
+from typing import Iterable, Sequence
+
+from .lenticular_semantic_v19 import (
+    EvidenceAtom,
+    EvidenceProbe,
+    InterpretationView,
+    LenticularCase,
+    LenticularDecision,
+    LenticularEvidenceModel,
+    LenticularSemanticEngine,
+    ParticipantAnchor,
+    ViewTrainingExample,
+)
+from .linguistic_analysis_v15 import MorphemeRuleLearner
+from .word_sense_v16 import WordSenseExample, candidate_synset_ids
+from .wordnet_semantics_v15 import WordNetLexicalGraph, normalize_lemma
+
+COMPOSITIONAL_MEANING_SCHEMA = "WISE.CompositionalMeaning.v1"
+
+_TOKEN = re.compile(r"[^\W_]+(?:['’][^\W_]+)?", re.UNICODE)
+_STOP = frozenset(
+    "a an the and or but if then of to in on at by for from with is are was were "
+    "be been being do does did has have had can could would should will shall may "
+    "might must this that these those it its they them their he she we you i me "
+    "my your our as very more most all any each every some such than so too also "
+    "there here".split()
+)
+_NEGATION = frozenset({"not", "no", "never", "without", "neither", "none", "n't"})
+
+_RELATION_OPERATORS = {
+    "agent": ("agent", "person or thing that performs the action"),
+    "instrument": ("instrument", "tool or means used to perform the action"),
+    "by_means_of": ("instrument", "means used to perform the action"),
+    "undergoer": ("patient", "person or thing undergoing the action"),
+    "result": ("result", "result produced by the action"),
+    "location": ("location", "place associated with the action"),
+    "destination": ("destination", "destination of the action"),
+    "source": ("source", "source of the action"),
+    "state": ("state", "state or condition associated with the base"),
+    "property": ("property", "property associated with the base"),
+    "event": ("event", "event or process associated with the base"),
+    "manner": ("manner", "manner associated with the base"),
+}
+
+# These are productive English-language priors, not claims that every matching
+# spelling is a morpheme. A candidate is emitted only when the remaining stem
+# has lexical evidence in OEWN. Context must still validate the proposal.
+_PREFIX_RULES = (
+    ("inter", "between", "between or among", ("n", "v", "a"), ("n", "v", "a")),
+    ("trans", "across", "across or through", ("n", "v", "a"), ("n", "v", "a")),
+    ("anti", "opposition", "against or opposed to", ("n", "a"), ("n", "a")),
+    ("multi", "plurality", "having many", ("n", "a"), ("n", "a")),
+    ("under", "insufficient_degree", "below or not enough", ("n", "v", "a"), ("n", "v", "a")),
+    ("over", "excess_degree", "too much or excessively", ("n", "v", "a"), ("n", "v", "a")),
+    ("post", "after", "after or subsequent to", ("n", "v", "a"), ("n", "v", "a")),
+    ("pre", "before", "before or in advance of", ("n", "v", "a"), ("n", "v", "a")),
+    ("sub", "below", "under or subordinate to", ("n", "v", "a"), ("n", "v", "a")),
+    ("non", "negation", "not or absence of", ("n", "a"), ("n", "a")),
+    ("mis", "incorrect_action", "wrongly or badly", ("v", "n"), ("v", "n")),
+    ("dis", "reversal_or_negation", "opposite, reversal or removal", ("v", "n", "a"), ("v", "n", "a")),
+    ("un", "negation", "not or opposite of", ("a", "v"), ("a", "v")),
+    ("re", "repetition", "again or back", ("v", "n"), ("v", "n")),
+    ("co", "together", "jointly or together", ("n", "v", "a"), ("n", "v", "a")),
+    ("bi", "two", "two or twice", ("n", "a"), ("n", "a")),
+)
+
+_SUFFIX_RULES = (
+    ("ness", "state", "state or quality of being", ("a",), ("n",)),
+    ("less", "absence", "without or lacking", ("n",), ("a",)),
+    ("ful", "characterized_by", "full of or characterized by", ("n",), ("a",)),
+    ("able", "capability", "capable of or able to be", ("v",), ("a",)),
+    ("ible", "capability", "capable of or able to be", ("v",), ("a",)),
+    ("er", "agent", "person or thing that performs the action", ("v",), ("n",)),
+    ("or", "agent", "person or thing that performs the action", ("v",), ("n",)),
+    ("ee", "undergoer", "person affected by the action", ("v",), ("n",)),
+    ("ment", "event_or_result", "action, process or result of", ("v",), ("n",)),
+    ("ation", "event_or_result", "action, process or result of", ("v",), ("n",)),
+    ("tion", "event_or_result", "action, process or result of", ("v",), ("n",)),
+    ("sion", "event_or_result", "action, process or result of", ("v",), ("n",)),
+    ("ly", "manner", "in a manner that is", ("a",), ("r",)),
+    ("ize", "cause_or_become", "cause to become or make", ("n", "a"), ("v",)),
+    ("ise", "cause_or_become", "cause to become or make", ("n", "a"), ("v",)),
+    ("ish", "approximation", "somewhat or having qualities of", ("n", "a"), ("a",)),
+    ("ist", "practitioner", "person associated with or practising", ("n",), ("n",)),
+    ("ism", "system_or_doctrine", "system, practice or doctrine of", ("n", "a"), ("n",)),
+    ("ship", "state_or_relation", "state, status or relationship of", ("n",), ("n",)),
+    ("hood", "state_or_group", "state, condition or group associated with", ("n",), ("n",)),
+)
+
+_OPERATION_TEXT = {
+    "repetition": "again: ",
+    "negation": "not: ",
+    "opposition": "against: ",
+    "reversal_or_negation": "reverse or remove: ",
+    "incorrect_action": "do incorrectly: ",
+    "before": "before: ",
+    "after": "after: ",
+    "between": "between: ",
+    "across": "across: ",
+    "below": "below or subordinate to: ",
+    "insufficient_degree": "not enough or below: ",
+    "excess_degree": "excessively: ",
+    "together": "jointly: ",
+    "two": "two or twice: ",
+    "plurality": "many: ",
+    "agent": "agent that performs: ",
+    "instrument": "instrument used for: ",
+    "patient": "participant affected by: ",
+    "result": "result of: ",
+    "location": "place associated with: ",
+    "destination": "destination of: ",
+    "source": "source of: ",
+    "state": "state or quality of: ",
+    "property": "property of: ",
+    "event": "event or process of: ",
+    "manner": "in the manner of: ",
+    "absence": "without: ",
+    "characterized_by": "characterized by: ",
+    "capability": "capable of: ",
+    "event_or_result": "event, process or result of: ",
+    "cause_or_become": "cause to become: ",
+    "approximation": "somewhat like: ",
+    "practitioner": "person practising or associated with: ",
+    "system_or_doctrine": "system or doctrine of: ",
+    "state_or_relation": "state or relation of: ",
+    "state_or_group": "state or group of: ",
+    "agent_or_instrument": "agent or instrument for: ",
+    "undergoer": "participant affected by: ",
+}
+
+@dataclass(frozen=True)
+class DerivationalRule:
+    affix: str
+    relation: str
+    base_pos: str
+    derived_pos: str
+    support: int
+    confidence: float
+    source: str = "oewn_morphosemantic_relation"
+
+
+class DerivationalAffixLearner:
+    """Learn suffix-to-semantic-role patterns from OEWN sense relations."""
+
+    def __init__(self, *, min_support: int = 2) -> None:
+        if min_support < 1:
+            raise ValueError("min_support must be positive")
+        self.min_support = int(min_support)
+        self._pairs: dict[tuple[str, str, str, str], set[tuple[str, str]]] = defaultdict(set)
+
+    @staticmethod
+    def _suffix_pair(left: str, right: str) -> tuple[str, str, str] | None:
+        a, b = normalize_lemma(left), normalize_lemma(right)
+        if " " in a or " " in b or a == b:
+            return None
+        if len(a) < len(b):
+            base, derived = a, b
+        else:
+            base, derived = b, a
+        if len(base) < 3 or not derived.startswith(base):
+            return None
+        affix = derived[len(base):]
+        if not 1 <= len(affix) <= 6 or not affix.isalpha():
+            return None
+        return base, derived, affix
+
+    def fit(self, graph: WordNetLexicalGraph) -> "DerivationalAffixLearner":
+        for source in graph.senses.values():
+            for edge in graph.relations_for_sense(source.sense_id):
+                target = graph.senses.get(edge.target_id) if edge.target_level == "sense" else None
+                relation = edge.relation.casefold().replace("-", "_")
+                if target is None or relation not in _RELATION_OPERATORS:
+                    continue
+                pair = self._suffix_pair(source.lemma, target.lemma)
+                if pair is None:
+                    continue
+                base, derived, affix = pair
+                base_senses = graph.senses_for(base)
+                derived_senses = graph.senses_for(derived)
+                base_pos = next((item.part_of_speech for item in base_senses if item.lemma == base), None)
+                derived_pos = next((item.part_of_speech for item in derived_senses if item.lemma == derived), None)
+                if base_pos is None or derived_pos is None:
+                    # Use the source/target POS when the lexical index has a form variant.
+                    base_pos = source.part_of_speech if source.lemma == base else target.part_of_speech
+                    derived_pos = target.part_of_speech if target.lemma == derived else source.part_of_speech
+                self._pairs[(affix, relation, base_pos, derived_pos)].add((base, derived))
+        return self
+
+    @property
+    def rules(self) -> tuple[DerivationalRule, ...]:
+        output = []
+        for (affix, relation, base_pos, derived_pos), pairs in self._pairs.items():
+            support = len(pairs)
+            if support < self.min_support:
+                continue
+            output.append(DerivationalRule(
+                affix=affix,
+                relation=relation,
+                base_pos=base_pos,
+                derived_pos=derived_pos,
+                support=support,
+                confidence=min(0.97, 0.60 + 0.04 * support),
+            ))
+        return tuple(sorted(
+            output,
+            key=lambda item: (-item.support, item.affix, item.relation, item.base_pos),
+        ))
+
+    def summary(self) -> dict:
+        return {
+            "observed_affix_relation_pairs": sum(len(value) for value in self._pairs.values()),
+            "promoted_rules": len(self.rules),
+            "minimum_distinct_lexical_pairs": self.min_support,
+            "rules": [
+                {
+                    "affix": item.affix,
+                    "relation": item.relation,
+                    "base_pos": item.base_pos,
+                    "derived_pos": item.derived_pos,
+                    "support": item.support,
+                    "confidence": round(item.confidence, 4),
+                }
+                for item in self.rules
+            ],
+        }
+
+
+@dataclass(frozen=True)
+class MeaningCandidate:
+    view_id: str
+    lemma: str
+    part_of_speech: str
+    gloss: str
+    source: str
+    synset_id: str | None
+    morphemes: tuple[str, ...] = ()
+    operation: str | None = None
+    matched_context_terms: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class MeaningAnalysis:
+    schema: str
+    expression: str
+    normalized_expression: str
+    inflectional_lemma: str | None
+    inflectional_rule: str | None
+    candidates: tuple[MeaningCandidate, ...]
+    decision: LenticularDecision
+    next_observation: str | None
+    status: str
+
+    def to_dict(self) -> dict:
+        return {
+            "schema": self.schema,
+            "expression": self.expression,
+            "normalized_expression": self.normalized_expression,
+            "inflectional_lemma": self.inflectional_lemma,
+            "inflectional_rule": self.inflectional_rule,
+            "status": self.status,
+            "selected_candidate_id": self.decision.selected_view_id,
+            "next_observation": self.next_observation,
+            "candidates": [
+                {
+                    "candidate_id": item.view_id,
+                    "lemma": item.lemma,
+                    "part_of_speech": item.part_of_speech,
+                    "gloss": item.gloss,
+                    "source": item.source,
+                    "synset_id": item.synset_id,
+                    "morphemes": list(item.morphemes),
+                    "operation": item.operation,
+                    "matched_context_terms": list(item.matched_context_terms),
+                }
+                for item in self.candidates
+            ],
+            "ranking": [
+                {
+                    "candidate_id": item.view_id,
+                    "support_probability": item.support_probability,
+                    "posterior_probability": item.posterior_probability,
+                    "signature": item.signature_key,
+                }
+                for item in self.decision.ranked_views
+            ],
+        }
+
+
+def _tokens(value: str) -> frozenset[str]:
+    return frozenset(
+        match.group(0).casefold().replace("’", "'")
+        for match in _TOKEN.finditer(value)
+        if match.group(0).casefold() not in _STOP
+    )
+
+
+def _candidate_terms(graph: WordNetLexicalGraph, synset_id: str, gloss: str, sense_id: str | None) -> frozenset[str]:
+    terms = set(_tokens(gloss))
+    if sense_id:
+        for synonym in graph.synonyms_for_sense(sense_id):
+            terms.update(_tokens(synonym))
+        for parent, _depth in graph.related_synsets(sense_id, relation="hypernym", max_hops=1):
+            for definition in parent.definitions:
+                terms.update(_tokens(definition))
+    return frozenset(terms)
+
+
+def _wordnet_candidates(
+    graph: WordNetLexicalGraph,
+    expression: str,
+    part_of_speech: str | None,
+    context_terms: frozenset[str],
+) -> list[MeaningCandidate]:
+    senses = graph.senses_for(expression, part_of_speech)
+    by_synset: dict[str, object] = {}
+    for sense in senses:
+        by_synset.setdefault(sense.synset_id, sense)
+    candidates = []
+    target_terms = _tokens(expression.replace("_", " "))
+    for synset_id, sense in sorted(by_synset.items()):
+        synset = graph.synsets.get(synset_id)
+        if synset is None:
+            continue
+        gloss = " ".join(synset.definitions + synset.examples)
+        terms = _candidate_terms(graph, synset_id, gloss, sense.sense_id) - target_terms
+        overlap = tuple(sorted(terms & context_terms))
+        candidates.append(MeaningCandidate(
+            view_id=f"sense:{synset_id}",
+            lemma=normalize_lemma(expression),
+            part_of_speech=sense.part_of_speech,
+            gloss=gloss,
+            source="open_english_wordnet",
+            synset_id=synset_id,
+            matched_context_terms=overlap,
+        ))
+    return candidates
+
+
+class CompositionalMeaningEngine:
+    """Generate word/phrase meaning candidates and rank them with LSE v1.9."""
+
+    def __init__(
+        self,
+        graph: WordNetLexicalGraph,
+        *,
+        inflectional_morphology: MorphemeRuleLearner | None = None,
+        evidence_model: LenticularEvidenceModel | None = None,
+        minimum_posterior: float = 0.75,
+        minimum_margin: float = 0.20,
+        max_candidates: int = 32,
+    ) -> None:
+        if max_candidates < 1:
+            raise ValueError("max_candidates must be positive")
+        self.graph = graph
+        self.inflectional_morphology = inflectional_morphology
+        self.derivational_morphology = DerivationalAffixLearner().fit(graph)
+        self.evidence_model = evidence_model
+        self.minimum_posterior = minimum_posterior
+        self.minimum_margin = minimum_margin
+        self.max_candidates = max_candidates
+
+    def _inflect(self, expression: str) -> tuple[str, str | None, str | None]:
+        if self.inflectional_morphology is None or " " in expression or not expression.isalpha():
+            return expression, None, None
+        predicted = self.inflectional_morphology.predict(expression)
+        if predicted is None or predicted.lemma == expression:
+            return expression, None, None
+        rule = (
+            f"{predicted.surface_suffix}->{predicted.lemma_suffix}"
+            if predicted.surface_suffix else "exact_annotated_lemma"
+        )
+        return predicted.lemma, predicted.feature_family, rule
+
+    def _derivational_candidates(
+        self,
+        expression: str,
+        part_of_speech: str | None,
+        context_terms: frozenset[str],
+    ) -> list[MeaningCandidate]:
+        if " " in expression or not expression.isalpha():
+            return []
+        proposals: list[tuple[str, str, str, tuple[str, ...], tuple[str, ...], float, int, str]] = []
+
+        for affix, operation, _description, base_pos, derived_pos in _PREFIX_RULES:
+            if not expression.startswith(affix):
+                continue
+            stem = expression[len(affix):]
+            if len(stem) < 3:
+                continue
+            for pos in base_pos:
+                if part_of_speech and part_of_speech not in derived_pos:
+                    continue
+                if self.graph.senses_for(stem, pos):
+                    proposals.append((stem, affix, operation, base_pos, derived_pos, 0.62, 0, "prefix_prior"))
+
+        # Data-backed suffix rules take precedence over broad suffix priors.
+        learned_by_key: dict[tuple[str, str, str], list[DerivationalRule]] = defaultdict(list)
+        for rule in self.derivational_morphology.rules:
+            learned_by_key[(rule.affix, rule.base_pos, rule.derived_pos)].append(rule)
+
+        for affix, operation, _description, base_pos, derived_pos in _SUFFIX_RULES:
+            if not expression.endswith(affix):
+                continue
+            stem = expression[:-len(affix)]
+            if len(stem) < 3:
+                continue
+            for pos in base_pos:
+                if part_of_speech and part_of_speech not in derived_pos:
+                    continue
+                if not self.graph.senses_for(stem, pos):
+                    continue
+                learned = learned_by_key.get((affix, pos, derived_pos[0]), ())
+                if learned:
+                    for rule in learned:
+                        learned_operation = _RELATION_OPERATORS[rule.relation][0]
+                        proposals.append((
+                            stem, affix, learned_operation, (pos,), (rule.derived_pos,),
+                            rule.confidence, rule.support, "oewn_morphosemantic_relation",
+                        ))
+                else:
+                    proposals.append((
+                        stem, affix, operation, base_pos, derived_pos,
+                        0.60, 0, "productive_suffix_prior",
+                    ))
+
+        results: dict[str, MeaningCandidate] = {}
+        for stem, affix, operation, _base_pos, derived_pos, confidence, support, source in proposals:
+            for base_pos in _base_pos:
+                if part_of_speech and part_of_speech not in derived_pos:
+                    continue
+                for sense in self.graph.senses_for(stem, base_pos):
+                    synset = self.graph.synsets.get(sense.synset_id)
+                    if synset is None:
+                        continue
+                    base_gloss = " ".join(synset.definitions + synset.examples)
+                    paraphrase = _OPERATION_TEXT.get(operation, "derived meaning of: ")
+                    gloss = paraphrase + base_gloss
+                    candidate_id = f"morph:{affix}:{operation}:{sense.synset_id}"
+                    terms = _candidate_terms(self.graph, sense.synset_id, gloss, sense.sense_id)
+                    overlap = tuple(sorted(terms & context_terms))
+                    results.setdefault(candidate_id, MeaningCandidate(
+                        view_id=candidate_id,
+                        lemma=normalize_lemma(expression),
+                        part_of_speech=derived_pos[0],
+                        gloss=gloss,
+                        source=source,
+                        synset_id=sense.synset_id,
+                        morphemes=(expression[:len(expression)-len(stem)], stem)
+                        if expression.startswith(affix) else (stem, affix),
+                        operation=operation,
+                        matched_context_terms=overlap,
+                    ))
+        return list(results.values())
+
+    def _case(
+        self,
+        expression: str,
+        candidates: Sequence[MeaningCandidate],
+        context_terms: frozenset[str],
+        context_features: Sequence[str],
+        *,
+        document_id: str,
+        sentence_id: str,
+        target_id: str,
+    ) -> LenticularCase:
+        case_id = f"{document_id}:{sentence_id}:{target_id}:{normalize_lemma(expression)}"
+        predicate_id = f"meaning:{case_id}"
+        left_id, right_id = f"target:{case_id}", f"context:{case_id}"
+        participants = (
+            ParticipantAnchor(left_id, expression, frozenset({"lexical_target"})),
+            ParticipantAnchor(right_id, "context", frozenset({"context_evidence"})),
+        )
+        views = []
+        for candidate in candidates:
+            evidence = []
+            def add(kind: str, value: str, source: str, confidence: float = 1.0) -> None:
+                evidence.append(EvidenceAtom(kind, value, source, confidence, document_id))
+
+            add("candidate_pos", candidate.part_of_speech, "oewn_lexical_entry", 0.95)
+            add("candidate_source", candidate.source, "candidate_provenance", 0.8)
+            terms = _candidate_terms(
+                self.graph,
+                candidate.synset_id or "",
+                candidate.gloss,
+                next((
+                    sense.sense_id for sense in self.graph.senses.values()
+                    if candidate.synset_id and sense.synset_id == candidate.synset_id
+                ), None),
+            ) if candidate.synset_id else _tokens(candidate.gloss)
+            for term in sorted(terms)[:32]:
+                add("candidate_semantic_term", term, "oewn_gloss_or_synonym", 0.65)
+            for term in candidate.matched_context_terms:
+                add("semantic_overlap", term, "context_gloss_overlap", 1.0)
+            for term in sorted(context_terms)[:32]:
+                add("context_term", term, "observed_context", 0.35)
+            for feature in sorted(set(context_features))[:48]:
+                add("context_structure", feature, "ud_or_local_context", 0.5)
+            if candidate.operation:
+                add("morph_operation", candidate.operation, "morphological_composition", 0.95)
+                for morpheme in candidate.morphemes:
+                    add("morpheme", morpheme, "morphological_composition", 0.8)
+            views.append(InterpretationView(
+                view_id=candidate.view_id,
+                predicate_id=predicate_id,
+                predicate_lemma=normalize_lemma(expression).replace(" ", "_"),
+                participant_ids=(left_id, right_id),
+                roles=("lexical_target", "candidate_meaning"),
+                evidence=tuple(evidence),
+            ))
+        return LenticularCase(case_id, document_id, participants, tuple(views))
+
+    @staticmethod
+    def _probes(candidates: Sequence[MeaningCandidate]) -> tuple[EvidenceProbe, ...]:
+        terms_by_view = {
+            item.view_id: _tokens(item.gloss) | frozenset(item.matched_context_terms)
+            for item in candidates
+        }
+        vocabulary = set().union(*terms_by_view.values()) if terms_by_view else set()
+        probes = []
+        for term in sorted(vocabulary):
+            present = [view_id for view_id, terms in terms_by_view.items() if term in terms]
+            absent = len(terms_by_view) - len(present)
+            if not present or not absent:
+                continue
+            likelihoods = tuple(
+                (view_id, 0.80 if term in terms else 0.20)
+                for view_id, terms in sorted(terms_by_view.items())
+            )
+            probes.append(EvidenceProbe(f"context-term:{term}", likelihoods))
+        return tuple(probes[:12])
+
+    def analyse(
+        self,
+        expression: str,
+        context: str = "",
+        part_of_speech: str | None = None,
+        *,
+        context_features: Sequence[str] = (),
+        document_id: str = "interactive",
+        sentence_id: str = "sentence-0",
+        target_id: str = "target-0",
+    ) -> MeaningAnalysis:
+        if not isinstance(expression, str) or not expression.strip():
+            raise ValueError("expression must be non-empty text")
+        if not isinstance(context, str):
+            raise TypeError("context must be text")
+        normalized = normalize_lemma(expression)
+        inflected_lemma, morphology_family, morphology_rule = self._inflect(normalized)
+        context_terms = _tokens(context) - _tokens(expression)
+        candidates = _wordnet_candidates(
+            self.graph, inflected_lemma, part_of_speech, context_terms
+        )
+        candidates.extend(self._derivational_candidates(
+            inflected_lemma, part_of_speech, context_terms
+        ))
+        # Stable de-duplication and a hard candidate bound keep inference small.
+        unique = {item.view_id: item for item in candidates}
+        candidates = list(unique.values())[:self.max_candidates]
+        if morphology_family:
+            context_features = tuple(context_features) + (f"morph:inflection:{morphology_family}",)
+        case = self._case(
+            inflected_lemma,
+            candidates,
+            context_terms,
+            context_features,
+            document_id=document_id,
+            sentence_id=sentence_id,
+            target_id=target_id,
+        )
+        probes = self._probes(candidates)
+        decision = LenticularSemanticEngine(
+            self.evidence_model,
+            minimum_posterior=self.minimum_posterior,
+            minimum_margin=self.minimum_margin,
+        ).evaluate(case, probes=probes)
+        selected = decision.selected_view_id
+        status = decision.status if candidates else "no_lexical_or_compositional_candidate"
+        next_observation = (
+            decision.next_probe.probe_id.removeprefix("context-term:")
+            if decision.next_probe else None
+        )
+        return MeaningAnalysis(
+            COMPOSITIONAL_MEANING_SCHEMA,
+            expression,
+            normalized,
+            inflected_lemma if inflected_lemma != normalized else None,
+            morphology_rule,
+            tuple(candidates),
+            decision,
+            next_observation,
+            status,
+        )
+
+
+def build_meaning_case(
+    example: WordSenseExample,
+    graph: WordNetLexicalGraph,
+) -> LenticularCase | None:
+    """Convert one annotated SemCor token into same-target competing sense views."""
+    candidate_ids = candidate_synset_ids(graph, example.lemma, example.part_of_speech)
+    if len(candidate_ids) < 2 or example.gold_synset_id not in candidate_ids:
+        return None
+    engine = CompositionalMeaningEngine(graph)
+    context_terms = frozenset(example.context_terms) - _tokens(example.lemma)
+    candidates = _wordnet_candidates(
+        graph, example.lemma, example.part_of_speech, context_terms
+    )
+    if len(candidates) < 2:
+        return None
+    return engine._case(
+        example.lemma,
+        candidates,
+        context_terms,
+        example.context_features,
+        document_id=example.document_id,
+        sentence_id=example.sentence_id,
+        target_id=str(example.token_index),
+    )
+
+
+def build_meaning_training_examples(
+    examples: Iterable[WordSenseExample],
+    graph: WordNetLexicalGraph,
+) -> tuple[tuple[ViewTrainingExample, ...], dict[str, int]]:
+    """Create positive/negative candidate-view labels from gold SemCor senses."""
+    output: list[ViewTrainingExample] = []
+    stats = defaultdict(int)
+    for example in examples:
+        stats["annotations_seen"] += 1
+        case = build_meaning_case(example, graph)
+        if case is None:
+            stats["skipped_no_ambiguous_candidate_set"] += 1
+            continue
+        gold_view = f"sense:{example.gold_synset_id}"
+        if gold_view not in {view.view_id for view in case.views}:
+            stats["skipped_gold_not_candidate"] += 1
+            continue
+        for view in case.views:
+            output.append(ViewTrainingExample(
+                document_id=example.document_id,
+                view=view,
+                supported=view.view_id == gold_view,
+            ))
+        stats["ambiguous_examples_used"] += 1
+        stats["candidate_views"] += len(case.views)
+    stats["positive_view_examples"] = sum(item.supported for item in output)
+    stats["negative_view_examples"] = sum(not item.supported for item in output)
+    return tuple(output), dict(stats)
+
+
+def fit_meaning_evidence_model(
+    examples: Iterable[WordSenseExample],
+    graph: WordNetLexicalGraph,
+    *,
+    forbidden_document_ids: Iterable[str] = (),
+) -> tuple[LenticularEvidenceModel, dict[str, int]]:
+    training_examples, stats = build_meaning_training_examples(examples, graph)
+    model = LenticularEvidenceModel(alpha=1.0, min_documents_per_class=2)
+    model.fit(
+        training_examples,
+        forbidden_document_ids=forbidden_document_ids,
+    )
+    stats["training_documents"] = len(model.training_documents)
+    return model, stats
+
+
+def evaluate_meaning_examples(
+    examples: Sequence[WordSenseExample],
+    graph: WordNetLexicalGraph,
+    model: LenticularEvidenceModel,
+    *,
+    minimum_posterior: float = 0.75,
+    minimum_margin: float = 0.20,
+    training_lemma_pos: frozenset[tuple[str, str]] = frozenset(),
+) -> dict:
+    engine = CompositionalMeaningEngine(
+        graph,
+        evidence_model=model,
+        minimum_posterior=minimum_posterior,
+        minimum_margin=minimum_margin,
+    )
+    considered = candidate_covered = ambiguous = top1_correct = selected = selected_correct = 0
+    unseen_lemma = unseen_covered = unseen_ambiguous = unseen_top1_correct = 0
+    unseen_selected = unseen_selected_correct = 0
+    for example in examples:
+        considered += 1
+        is_unseen = example.lemma_key not in training_lemma_pos
+        candidate_ids = candidate_synset_ids(graph, example.lemma, example.part_of_speech)
+        if example.gold_synset_id not in candidate_ids:
+            continue
+        candidate_covered += 1
+        if len(candidate_ids) < 2:
+            continue
+        case = build_meaning_case(example, graph)
+        if case is None:
+            continue
+        ambiguous += 1
+        decision = engine._case(
+            example.lemma,
+            _wordnet_candidates(
+                graph,
+                example.lemma,
+                example.part_of_speech,
+                frozenset(example.context_terms) - _tokens(example.lemma),
+            ),
+            frozenset(example.context_terms) - _tokens(example.lemma),
+            example.context_features,
+            document_id=example.document_id,
+            sentence_id=example.sentence_id,
+            target_id=str(example.token_index),
+        )
+        ranked = LenticularSemanticEngine(
+            model,
+            minimum_posterior=0.01,
+            minimum_margin=0.0,
+        ).evaluate(decision)
+        gold_view = f"sense:{example.gold_synset_id}"
+        is_top1_correct = bool(ranked.ranked_views and ranked.ranked_views[0].view_id == gold_view)
+        top1_correct += int(is_top1_correct)
+        if is_unseen:
+            unseen_lemma += 1
+            unseen_covered += 1
+            unseen_ambiguous += 1
+            unseen_top1_correct += int(is_top1_correct)
+        if ranked.ranked_views:
+            best = ranked.ranked_views[0]
+            second = ranked.ranked_views[1].posterior_probability if len(ranked.ranked_views) > 1 else 0.0
+            accepted = (
+                best.support_probability >= 0.5
+                and best.posterior_probability >= minimum_posterior
+                and best.posterior_probability - second >= minimum_margin
+            )
+            if accepted:
+                selected += 1
+                correct = best.view_id == gold_view
+                selected_correct += int(correct)
+                if is_unseen:
+                    unseen_selected += 1
+                    unseen_selected_correct += int(correct)
+    false_selected = selected - selected_correct
+    return {
+        "annotated_examples": considered,
+        "gold_candidate_coverage": candidate_covered / considered if considered else 0.0,
+        "ambiguous_candidate_examples": ambiguous,
+        "ranked_top1_accuracy": top1_correct / ambiguous if ambiguous else None,
+        "selected_predictions": selected,
+        "selected_coverage": selected / ambiguous if ambiguous else 0.0,
+        "selective_precision": selected_correct / selected if selected else None,
+        "selective_recall": selected_correct / ambiguous if ambiguous else 0.0,
+        "false_selection_rate": false_selected / ambiguous if ambiguous else 0.0,
+        "unseen_lemma": {
+            "ambiguous_examples": unseen_ambiguous,
+            "ranked_top1_accuracy": unseen_top1_correct / unseen_ambiguous if unseen_ambiguous else None,
+            "selected_predictions": unseen_selected,
+            "selected_coverage": unseen_selected / unseen_ambiguous if unseen_ambiguous else 0.0,
+            "selective_precision": unseen_selected_correct / unseen_selected if unseen_selected else None,
+            "selective_recall": unseen_selected_correct / unseen_ambiguous if unseen_ambiguous else 0.0,
+        },
+    }
