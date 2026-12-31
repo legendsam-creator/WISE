@@ -53,8 +53,8 @@ Implemented scope:
 
 `tests/test_clause_composition_v1.py` covers complement clauses, causal and
 conditional subordination, relative-clause attachment, negation, modality,
-ambiguous subordinators, rejection of adjacency-only links, source-text
-mismatch and idempotence. `tests/test_clause_dependency_hypotheses_v1.py`
+ambiguous subordinators, competing attachment alternatives, rejection of
+adjacency-only links, source-text mismatch and idempotence. `tests/test_clause_dependency_hypotheses_v1.py`
 covers transfer-generated complement, adverbial, subject, relative, infinitive,
 coordination and parataxis hypotheses, including conservative abstention.
 The integrated adapter and quality-metric tests verify that clause composition
@@ -72,7 +72,9 @@ those focused suites and the complete regression suite on the research branch.
 The upstream transfer analyzer remains a bounded learned/heuristic dependency
 hypothesis generator, not a full grammar-driven parser. Marker rules do not
 resolve all attachment ambiguity: for example, object relatives after complex
-noun phrases and noun-complement clauses can remain unresolved. Clause
+noun phrases and noun-complement clauses can remain unresolved. The packed
+forest preserves competing incoming clause attachments but is not yet a full
+chart parse forest spanning all token/POS and constituent alternatives. Clause
 hypotheses are reported separately from nominal argument-attachment F1 so
 they cannot inflate or contaminate that metric. It does not yet
 produce a packed parse forest, resolve arbitrary attachment ambiguity, infer
