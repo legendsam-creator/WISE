@@ -464,27 +464,43 @@ def _clause_links(
     mention_by_id = {item.mention_id: item for item in meaning.mentions}
     event_by_id = {item.event_id: item for item in meaning.events}
 
-    def event_has_subject_after(event_id: str, cue_token: object) -> bool:
+    def event_has_subject_after(event_id: str, cue_token: object) -> bool | None:
         event = event_by_id.get(event_id)
         if event is None:
-            return False
+            return None
+        subjects = [
+            participant for participant in event.participants
+            if (participant.grammatical_role or "").split(":", 1)[0] in {"nsubj", "csubj"}
+        ]
+        # No subject annotation means unavailable evidence, not evidence
+        # against the clause. The caller preserves only a low-confidence
+        # hypothesis in that case.
+        if not subjects:
+            return None
         cue_end = int(cue_token.end)
-        for participant in event.participants:
-            role = (participant.grammatical_role or "").split(":", 1)[0]
-            mention = mention_by_id.get(participant.mention_id)
-            if role in {"nsubj", "csubj"} and mention is not None and mention.start >= cue_end:
-                return True
-        return False
+        aligned_subjects = [
+            mention_by_id.get(participant.mention_id) for participant in subjects
+        ]
+        aligned_subjects = [item for item in aligned_subjects if item is not None]
+        if not aligned_subjects:
+            return None
+        return any(item.start >= cue_end for item in aligned_subjects)
 
-    def event_uses_relative_marker(event_id: str, cue_token: object) -> bool:
+    def event_uses_relative_marker(event_id: str, cue_token: object) -> bool | None:
         event = event_by_id.get(event_id)
-        if event is None:
-            return False
+        if event is None or not event.participants:
+            return None
         cue_start, cue_end = int(cue_token.start), int(cue_token.end)
-        return any(
-            (mention := mention_by_id.get(participant.mention_id)) is not None
-            and mention.start == cue_start and mention.end == cue_end
+        aligned_mentions = [
+            mention_by_id.get(participant.mention_id)
             for participant in event.participants
+        ]
+        aligned_mentions = [item for item in aligned_mentions if item is not None]
+        if not aligned_mentions:
+            return None
+        return any(
+            item.start == cue_start and item.end == cue_end
+            for item in aligned_mentions
         )
 
     for position, token in enumerate(rows):
@@ -558,8 +574,11 @@ def _clause_links(
         if relation == "relative_clause_candidate":
             # Do not confuse complementizers/demonstratives with relative
             # pronouns. The cue must be attached to the subordinate event.
-            if not event_uses_relative_marker(right[0], token):
+            relative_attachment = event_uses_relative_marker(right[0], token)
+            if relative_attachment is False:
                 continue
+            if relative_attachment is None:
+                confidence = min(confidence, 0.45)
         elif relation not in {
             "coordinate_clause_candidate",
             "infinitival_complement_candidate",
@@ -568,8 +587,11 @@ def _clause_links(
             # its connector. This rejects nominal phrases such as "because of
             # the storm" and "after the meeting" when a later matrix event is
             # the only event to the right.
-            if not event_has_subject_after(right[0], token):
+            subordinate_subject = event_has_subject_after(right[0], token)
+            if subordinate_subject is False:
                 continue
+            if subordinate_subject is None:
+                confidence = min(confidence, 0.45)
 
         # Coordination markers also link clauses, not just objects. Require
         # explicit subjects or a documented shared-subject inheritance.
