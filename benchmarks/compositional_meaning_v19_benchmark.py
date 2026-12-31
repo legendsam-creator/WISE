@@ -266,6 +266,8 @@ def evaluate(semcor_root: Path, wordnet_path: Path, ud_train_path: Path) -> dict
             "non_neural": True,
             "cross_lemma_transfer_features": True,
             "transferable_gloss_scores_are_probabilities": False,
+            "transferable_context_scores_are_probabilities": False,
+            "transfer_rank_ties_and_no_evidence_abstain": True,
             "selection_thresholds_unchanged": True,
             "external_pretrained_models": False,
             "morphology_generates_candidates_not_truth": True,
@@ -281,6 +283,7 @@ def evaluate(semcor_root: Path, wordnet_path: Path, ud_train_path: Path) -> dict
             "Static affix priors are candidate generators; irregular forms, lexicalized meanings and exceptions require direct lexical evidence or further observations.",
             "The current contextual feature representation includes local word order, POS and POS-derived relation hypotheses; it is not a full dependency parser or discourse model.",
             "LSE probe likelihoods are heuristic contrasts derived from candidate gloss terms, not empirically calibrated observation probabilities.",
+            "The transferable context ranker expands only monosemous context anchors and uses shallow WordNet gloss/hypernym evidence; it does not resolve ambiguous context words or discourse.",
             "The benchmark does not modify TaskIR or authorize execution; meaning selection is a linguistic inference layer only.",
         ],
     }
