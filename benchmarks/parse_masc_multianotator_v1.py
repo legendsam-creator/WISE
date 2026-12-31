@@ -453,7 +453,7 @@ def _readme_structure_diagnostics(files: dict[str, bytes], round_dir: str) -> di
     inside_map = False
     field_counts = Counter()
     for line in text.splitlines():
-        header = re.search(r"senses\\s*[, ]\\s*([A-Za-z0-9_-]+)\\s*:", line, re.I)
+        header = re.search(r"senses\s*[, ]\s*([A-Za-z0-9_-]+)\s*:", line, re.I)
         if header:
             current_lemma = header.group(1).casefold()
             inside_map = False
@@ -475,7 +475,7 @@ def _readme_structure_diagnostics(files: dict[str, bytes], round_dir: str) -> di
             counts["comment_lines_after_inventory_header"] += 1
             continue
         stripped = line.strip()
-        if all(ch in "|+-_=*:/ \\t" for ch in stripped):
+        if all(ch in "|+-_=*:/ \t" for ch in stripped):
             counts["separator_lines_after_inventory_header"] += 1
             continue
         fields = _readme_fields(line)
@@ -495,7 +495,7 @@ def _readme_structure_diagnostics(files: dict[str, bytes], round_dir: str) -> di
             counts["rows_with_fewer_than_two_fields"] += 1
         if "|" in line:
             counts["candidate_rows_with_pipe"] += 1
-        if "\\t" in line:
+        if "\t" in line:
             counts["candidate_rows_with_tab"] += 1
     return {
         "readme_found": True,
