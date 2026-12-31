@@ -245,26 +245,29 @@ def _quote_boundaries(utterance: UtteranceMeaning, evidence: list[MeaningEvidenc
         for match in re.finditer(re.escape(opening) + "|" + re.escape(closing),
                                  utterance.text):
             token = match.group(0)
+            completed_start = None
             if opening == closing:
                 if stack:
-                    start = stack.pop()
+                    completed_start = stack.pop()
                 else:
                     stack.append(match.start())
             elif token == opening:
                 stack.append(match.start())
             elif stack:
-                start = stack.pop()
-                ev = _id("evidence-quote", utterance.utterance_id, start, match.end())
+                completed_start = stack.pop()
+            if completed_start is not None:
+                ev = _id("evidence-quote", utterance.utterance_id,
+                         completed_start, match.end())
                 evidence.append(MeaningEvidence(
                     evidence_id=ev, kind="quotation_boundary_candidate",
                     value="paired quotation delimiters;speaker attribution unresolved",
                     source="WISE.DocumentComposition.v1", confidence=0.95,
-                    start=offset + start, end=offset + match.end(),
+                    start=offset + completed_start, end=offset + match.end(),
                     source_ref=f"utterance:{utterance.utterance_id}",
                 ))
                 output.append(QuoteBoundary(
-                    utterance.utterance_id, offset + start, offset + match.end(),
-                    opening, closing, (ev,),
+                    utterance.utterance_id, offset + completed_start,
+                    offset + match.end(), opening, closing, (ev,),
                 ))
     return sorted(output, key=lambda item: (item.start, item.end))
 
