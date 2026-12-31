@@ -105,65 +105,116 @@ def _load_masc_archive(path: Path, diagnostics: dict | None = None) -> tuple[Gol
     return tuple(parsed)
 
 
-def _load_semcor_model_splits(path: Path) -> tuple[dict[str, list], dict]:
-    """Load sparse SemCor lexical layers and keep source documents disjoint."""
+def _load_semcor_model_splits(
+    path: Path,
+) -> tuple[dict[str, Iterable], dict, frozenset[str]]:
+    """Stream SemCor train documents; retain only dev/test sentence examples."""
     try:
         import yaml
     except ImportError as exc:
         raise RuntimeError("PyYAML is required for SemCor model fitting") from exc
     from benchmarks.semcor_wsd_v16 import _selective_semcor_loader
     from wise_n.word_sense_v16 import (
+        document_split,
         examples_from_semcor_document,
-        split_examples_by_document,
     )
 
     loader = _selective_semcor_loader(yaml)
-    examples = []
     stats = Counter()
-    document_count = 0
-    with zipfile.ZipFile(path) as archive:
+    document_sets = {name: set() for name in ("train", "dev", "test")}
+    example_counts = Counter()
+    dev_examples = []
+    test_examples = []
+    train_lemmas: set[str] = set()
+    train_document_names: set[str] = set()
+
+    def annotation_members(archive):
         for item in archive.infolist():
             if item.is_dir() or not item.filename.casefold().endswith((".yaml", ".yml")):
                 continue
             name = PurePosixPath(item.filename).as_posix()
             if "/data/" not in f"/{name}/" and not name.startswith("data/"):
                 continue
+            yield item, name
+
+    with zipfile.ZipFile(path) as archive:
+        for item, name in annotation_members(archive):
+            document_id = PurePosixPath(name).stem
+            genre = PurePosixPath(name).parent.name
+            split = document_split(document_id, genre)
             document = yaml.load(archive.read(item).decode("utf-8"), Loader=loader)
             rows, file_stats = examples_from_semcor_document(
-                document,
-                document_id=PurePosixPath(name).stem,
-                genre=PurePosixPath(name).parent.name,
+                document, document_id=document_id, genre=genre
             )
-            examples.extend(rows)
             stats.update(file_stats)
-            document_count += 1
-    if not examples:
-        raise RuntimeError("SemCor archive contained no contextual sense examples")
-    splits = split_examples_by_document(examples)
-    document_sets = {
-        split: {(row.genre, row.document_id) for row in rows}
-        for split, rows in splits.items()
-    }
+            stats["documents"] += 1
+            document_key = (genre, document_id)
+            document_sets[split].add(document_key)
+            example_counts[split] += len(rows)
+
+            if split == "train":
+                train_document_names.add(document_id)
+                train_lemmas.update(row.lemma for row in rows)
+            elif split == "dev":
+                dev_examples.extend(rows)
+            else:
+                test_examples.extend(rows)
+
+            # Do not hold the current decoded YAML mapping or the per-document
+            # list after it has been aggregated into the correct split.
+            del document, rows
+
+    if not example_counts["train"] or not dev_examples or not test_examples:
+        raise RuntimeError("SemCor train/dev/test split must all contain examples")
+    names = ("train", "dev", "test")
     if any(
         document_sets[left] & document_sets[right]
-        for index, left in enumerate(("train", "dev", "test"))
-        for right in ("train", "dev", "test")[index + 1:]
+        for index, left in enumerate(names)
+        for right in names[index + 1:]
     ):
         raise ValueError("SemCor source documents overlap between splits")
-    return splits, {
-        "documents": document_count,
+
+    # Reopen the archive when fitting and yield one training document at a
+    # time. SparseSenseDisambiguator.fit consumes the iterable in one pass.
+    def iter_training_examples():
+        train_loader = _selective_semcor_loader(yaml)
+        with zipfile.ZipFile(path) as archive:
+            for item, name in annotation_members(archive):
+                document_id = PurePosixPath(name).stem
+                genre = PurePosixPath(name).parent.name
+                if document_split(document_id, genre) != "train":
+                    continue
+                document = yaml.load(
+                    archive.read(item).decode("utf-8"), Loader=train_loader
+                )
+                rows, _file_stats = examples_from_semcor_document(
+                    document, document_id=document_id, genre=genre
+                )
+                yield from rows
+                del document, rows
+
+    splits = {
+        "train": iter_training_examples(),
+        "dev": dev_examples,
+        "test": test_examples,
+    }
+    stats_report = {
+        "documents": stats["documents"],
         "sentences": stats["sentences"],
         "annotations": stats["annotations"],
-        "usable_examples": len(examples),
+        "usable_examples": sum(example_counts.values()),
         "split": {
             split: {
                 "documents": len(document_sets[split]),
-                "examples": len(splits[split]),
+                "examples": example_counts[split],
             }
-            for split in ("train", "dev", "test")
+            for split in names
         },
         "no_document_overlap": True,
+        "train_examples_streamed": True,
+        "train_examples_retained_in_memory": 0,
     }
+    return splits, stats_report, frozenset(train_lemmas)
 
 
 def _fit_semcor_context_model(splits: dict[str, list], graph: WordNetLexicalGraph):
@@ -656,7 +707,9 @@ def run(
     masc_archive_diagnostics: dict = {}
     sentences = _load_masc_archive(masc_archive, masc_archive_diagnostics)
 
-    semcor_splits, semcor_model_stats = _load_semcor_model_splits(semcor_archive)
+    semcor_splits, semcor_model_stats, semcor_train_lemmas = (
+        _load_semcor_model_splits(semcor_archive)
+    )
     ud_sentences = read_conllu(ud_train)
     if not ud_sentences:
         raise ValueError("pinned UD English Web Treebank training split is empty")
@@ -670,13 +723,10 @@ def run(
     sense_model, sense_parameters, sense_training_report = _fit_semcor_context_model(
         semcor_splits, graph
     )
-    semcor_train_lemmas = frozenset(
-        normalize_lemma(item.lemma) for item in semcor_splits["train"]
-    )
     semcor_document_split = semcor_model_stats["split"]
     # The fitted model contains aggregated training statistics. Retain only
     # held-out test examples after training and parameter selection.
-    semcor_splits["train"] = []
+    semcor_splits["train"] = ()
     semcor_splits["dev"] = []
     gc.collect()
 
