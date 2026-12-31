@@ -1114,6 +1114,10 @@ class SparseSenseDisambiguator:
         examples: Iterable[WordSenseExample],
         graph: WordNetLexicalGraph,
     ) -> dict[str, int]:
+        # A model may be refitted with additional training evidence. Drop the
+        # graph-builder snapshot so the next utterance records the new state.
+        if hasattr(self, "_wise_sense_model_snapshot_v1"):
+            delattr(self, "_wise_sense_model_snapshot_v1")
         stats = Counter()
         for example in examples:
             stats["training_annotations_seen"] += 1
