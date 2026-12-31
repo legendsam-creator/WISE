@@ -128,27 +128,37 @@ jobs:
               files = sorted(
                   name for name in archive.namelist()
                   if not name.endswith("/") and name.casefold().endswith(".conll")
+                  and "__MACOSX/" not in name and not Path(name).name.startswith("._")
               )
               print({"conll_file_count": len(files), "first_paths": files[:20]})
               total_widths = collections.Counter()
               for name in files:
                   raw = archive.read(name)
                   widths = collections.Counter()
+                  tab_widths = collections.Counter()
+                  nonempty_by_column = collections.Counter()
                   numeric_first = collections.Counter()
                   nonempty = 0
                   for line in raw.decode("iso-8859-1").splitlines():
                       if not line.strip() or line.lstrip().startswith("#"):
                           continue
                       fields = line.split()
+                      tab_fields = line.rstrip("\r\n").split("\t")
                       widths[len(fields)] += 1
-                      numeric_first[str(fields[0].isdigit())] += 1
+                      tab_widths[len(tab_fields)] += 1
+                      numeric_first[str(tab_fields[0].isdigit())] += 1
+                      for index, field in enumerate(tab_fields):
+                          if field.strip():
+                              nonempty_by_column[index] += 1
                       nonempty += 1
                   total_widths.update(widths)
                   print({
                       "path": name,
                       "bytes": len(raw),
                       "nonempty_rows": nonempty,
-                      "field_widths": dict(sorted(widths.items())),
+                      "whitespace_field_widths": dict(sorted(widths.items())),
+                      "tab_field_widths": dict(sorted(tab_widths.items())),
+                      "nonempty_tab_columns": dict(sorted(nonempty_by_column.items())),
                       "first_field_numeric": dict(numeric_first),
                   })
               print({"archive_field_widths": dict(sorted(total_widths.items()))})

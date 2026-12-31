@@ -296,7 +296,7 @@ def _read_masc(path: Path, store: LearningStore) -> dict[str, Any]:
         "rows_inserted": inserted,
         "test_documents_parsed": 0,
         "annotation_scheme": (
-            "CoNLL-2008 gold HEAD/DEPREL + predicate-indexed PropBank/NomBank APRED"
+            "CoNLL-2008 gold HEAD/DEPREL + predicate-indexed PropBank/NomBank ARG"
         ),
         "license_note": "Attribute MASC/ANC; source archive and sentence text are not redistributed.",
     }

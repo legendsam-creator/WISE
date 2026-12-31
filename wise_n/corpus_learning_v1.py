@@ -245,11 +245,11 @@ def masc_conll2008_experiences(
     text: str, *, document_id: str, split: str,
     source: str = "MASC-PropBank-NomBank-CoNLL", negatives_per_token: int = 2,
 ) -> tuple[LearningExperience, ...]:
-    """Import MASC's CoNLL-2008 gold dependencies and predicate-indexed APRED roles.
+    """Import the 12-column-base CoNLL-2008 MASC syntax and predicate ARG tags.
 
-    CoNLL-2008 has ten syntactic columns (ID through DEPREL), a PRED roleset
-    column, then one APRED column per predicate. This is not the later
-    CoNLL-2009 layout with separate PHEAD/PDEPREL/FILLPRED fields.
+    Base fields: ID, FORM, LEMMA, GPOS, PPOS, SPLIT_FORM, SPLIT_LEMMA,
+    PPOSS, HEAD, DEPREL, PRED. One ARG column follows for each predicate
+    declared in PRED. Tabs are preserved so empty PRED/ARG cells never shift.
     """
     if split not in {"train", "dev", "test"} or negatives_per_token < 1:
         raise ValueError("invalid split or negative-candidate budget")
@@ -262,24 +262,22 @@ def masc_conll2008_experiences(
         nonlocal current, sentence_id, sentence_ordinal
         if not current:
             return
-        # The first ten fields contain the gold syntactic representation.
-        # PRED and trailing APRED columns may be omitted when empty.
         if any(len(row) < 10 for row in current):
             widths = dict(sorted(Counter(len(row) for row in current).items()))
             raise ValueError(
                 f"MASC CoNLL row is missing a required gold dependency column; "
-                f"observed whitespace-column widths={widths}"
+                f"observed tab-column widths={widths}"
             )
         predicates = []
         for index, row in enumerate(current):
-            roleset = row[10] if len(row) > 10 else "_"
-            if roleset not in {"", "_"}:
+            roleset = row[10].strip() if len(row) > 10 else "_"
+            if roleset not in {"", "_", "*"}:
                 predicates.append((index, roleset))
         required_width = 11 + len(predicates)
         observed_width = max(len(row) for row in current)
         if observed_width > required_width:
             raise ValueError(
-                "MASC CoNLL sentence has more APRED columns than declared PRED rolesets"
+                "MASC CoNLL sentence has more ARG columns than declared PRED rolesets"
             )
         for row in current:
             row.extend(["_"] * (required_width - len(row)))
@@ -310,7 +308,7 @@ def masc_conll2008_experiences(
             for arg_index, arg in enumerate(current):
                 if pred_index == arg_index:
                     continue
-                role = arg[11 + pred_col]
+                role = arg[11 + pred_col].strip()
                 if role in {"", "_", "*", "V"}:
                     continue
                 ref = f"{prefix}/predicate-{pred[0]}-{roleset}/argument-{arg[0]}"
@@ -325,9 +323,12 @@ def masc_conll2008_experiences(
                     },
                     target={"roleset": roleset, "role": role},
                     source=source, ref=ref, document_id=document_id, split=split,
-                    metadata={"sentence_id": resolved_sentence_id, "predicate_id": pred[0],
-                              "argument_id": arg[0],
-                              "annotation_scheme": "MASC CoNLL-2008 PropBank/NomBank APRED"},
+                    metadata={
+                        "sentence_id": resolved_sentence_id,
+                        "predicate_id": pred[0],
+                        "argument_id": arg[0],
+                        "annotation_scheme": "MASC CoNLL-2008 PropBank/NomBank ARG",
+                    },
                 ))
         current = []
         sentence_id = None
@@ -342,12 +343,9 @@ def masc_conll2008_experiences(
         elif line.startswith("#"):
             continue
         else:
-            # Keep tab positions intact: APRED is column-indexed, so an empty
-            # APRED cell cannot be collapsed without shifting later predicates.
-            current.append(
-                line.rstrip("\r\n").split("\t")
-                if "\t" in line else line.split()
-            )
+            if "\t" not in line:
+                raise ValueError("MASC CoNLL-2008 rows must be tab-separated")
+            current.append(line.rstrip("\r\n").split("\t"))
     return tuple(sorted(output, key=lambda x: x.example_id))
 
 def read_corpus_split_manifest(path: str | Path, split: str) -> tuple[str, ...]:
