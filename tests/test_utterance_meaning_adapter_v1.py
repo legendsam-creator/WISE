@@ -581,3 +581,31 @@ def test_condition_scope_is_preserved_and_does_not_assert_taxonomy():
     assert meaning.events[0].claim_status == "hypothesized"
     assert any(item.kind == "condition" for item in meaning.scope_operators)
     assert meaning.relations == ()
+
+
+def test_role_hypotheses_reach_reasoner_as_candidates_not_asserted_facts():
+    from wise_n.utterance_rulebook_v1 import UtteranceRuleReasoner
+
+    sentence = "The researcher will study in Nairobi."
+    prepared, _, _ = _prepared(
+        sentence,
+        [("researcher", "Person", 1), ("Nairobi", "Place", 5)],
+        [
+            _argument(3, 1, "nsubj"),
+            _argument(3, 5, "obl", marker="in"),
+        ],
+    )
+
+    meaning = adapt_prepared_sentence(prepared)
+    result = UtteranceRuleReasoner().reason(meaning)
+
+    role_candidates = {
+        item.label for item in result.candidate_claims
+        if item.kind == "semantic_relation"
+        and item.source_id == meaning.relations[0].relation_id
+    }
+    assert role_candidates == {
+        "role_candidate:location", "role_candidate:time"
+    }
+    assert result.semantic_roles == ()
+    assert not any(item.predicate == "semantic_role" for item in result.derived_facts)
