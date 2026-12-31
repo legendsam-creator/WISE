@@ -290,6 +290,32 @@ def test_unseen_sentence_root_category_cannot_bypass_start_symbol():
     assert not forest.roots
 
 
+def test_root_reachability_prunes_only_grammar_islands_outside_start_derivations():
+    training = _training() + [
+        _sentence(
+            "multi-root-island",
+            ["signal", "!"],
+            ["NN", "."],
+            [-1, -1],
+            ["root", "root"],
+        )
+    ]
+    parser = GrammarChartParser().fit(training)
+    summary = parser.summary()
+
+    assert "S" in parser.reachable_symbols
+    assert "FRAG_PUNCTP" not in parser.reachable_symbols
+    assert summary["root_unreachable_rule_count"] > 0
+    assert summary["root_reachable_rule_count"] == len(parser.reachable_rule_ids)
+
+    # A POS class used in a reachable sentence rule still remains available,
+    # while the orphan fragment root cannot be built as a complete parse.
+    assert parser.parse(["The", "pilot", "waved", "."]).complete
+    island = parser.parse(["!"])
+    assert not island.complete
+    assert all(item.symbol != "FRAG_PUNCTP" for item in island.alternatives)
+
+
 def test_phrase_categories_are_typed_instead_of_collapsed_to_frag():
     assert phrase_category("DET", "det") == "DP|det"
     assert phrase_category("NUM", "nummod") == "NUMP|nummod"

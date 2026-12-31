@@ -52,10 +52,15 @@ categories with no root prior.
   cap, global packed-node cap, or sentence-length cap is applied unless a
   caller explicitly supplies one. Optional bounds remain available for later
   deployment profiling.
+- Grammar induction computes an exact root-reachability closure from learned
+  `START` categories. Only productive productions reachable in a complete
+  licensed derivation are expanded; lexical POS leaves and all derivations
+  inside that closure remain exhaustive. This removes disconnected grammar
+  islands without a top-K, packed-node, token, or search budget.
 - Complete forests expose derivations reachable from learned `START` roots.
   When no complete root exists, partial chart evidence remains available for
-  candidate generation. Partial candidate coverage is not complete-parse
-  accuracy.
+  candidate generation from root-reachable grammar categories. Partial
+  candidate coverage is not complete-parse accuracy.
 - The CI research workflow does not impose an operating-system memory limit.
   The 2 GiB constraint is a final-product deployment requirement and will be
   enforced only in a separate runtime profiling/release gate after model

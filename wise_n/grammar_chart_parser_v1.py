@@ -194,6 +194,8 @@ class GrammarChartParser:
         self.multi_root_training_sentences = 0
         self.start_rules = ()
         self.start_by_symbol = {}
+        self.reachable_symbols = frozenset()
+        self.reachable_rule_ids = frozenset()
         self.fitted = False
 
     @staticmethod
@@ -312,7 +314,62 @@ class GrammarChartParser:
             for symbol, count in sorted(self.start_counts.items())
         ) if self.start_total else ()
         self.start_by_symbol = {rule.rhs[0]: rule for rule in self.start_rules}
-        self.fitted = bool(self.rules) and bool(self.start_rules)
+
+        # Exact root-conditioned grammar closure. A production is retained
+        # only if its LHS is reachable from a learned START category and all
+        # RHS symbols are independently productive from lexical POS leaves.
+        # This removes grammar islands that can never occur in a complete
+        # licensed derivation; it does not rank, cap, or sample alternatives.
+        rules_by_lhs = defaultdict(list)
+        productive = set(POS)
+        for rule in self.rules:
+            rules_by_lhs[rule.lhs].append(rule)
+        changed = True
+        while changed:
+            changed = False
+            for rule in self.rules:
+                if all(symbol in productive for symbol in rule.rhs):
+                    if rule.lhs not in productive:
+                        productive.add(rule.lhs)
+                        changed = True
+
+        reachable = {
+            symbol for symbol in self.start_by_symbol
+            if symbol in productive
+        }
+        reachable_rule_ids = set()
+        changed = True
+        while changed:
+            changed = False
+            for lhs in tuple(reachable):
+                for rule in rules_by_lhs.get(lhs, ()):
+                    if not all(symbol in productive for symbol in rule.rhs):
+                        continue
+                    reachable_rule_ids.add(rule.rule_id)
+                    for symbol in rule.rhs:
+                        if symbol not in reachable:
+                            reachable.add(symbol)
+                            changed = True
+
+        self.reachable_symbols = frozenset(reachable)
+        self.reachable_rule_ids = frozenset(reachable_rule_ids)
+        binary, unary = defaultdict(list), defaultdict(list)
+        for rule in self.rules:
+            if rule.rule_id not in self.reachable_rule_ids:
+                continue
+            if len(rule.rhs) == 2:
+                binary[rule.rhs].append(rule)
+            elif len(rule.rhs) == 1:
+                unary[rule.rhs[0]].append(rule)
+        self.binary = {
+            key: tuple(sorted(values, key=lambda rule: rule.rule_id))
+            for key, values in binary.items()
+        }
+        self.unary = {
+            key: tuple(sorted(values, key=lambda rule: rule.rule_id))
+            for key, values in unary.items()
+        }
+        self.fitted = bool(self.rules) and bool(self.start_rules) and bool(self.reachable_rule_ids)
         return self
 
     def pos_candidates(self, word: str, limit: int | None = None):
@@ -424,6 +481,8 @@ class GrammarChartParser:
                           else self.pos_candidates(word))
             for tag, prob in candidates:
                 tag = upos(tag)
+                if tag not in self.reachable_symbols:
+                    continue
                 if prob <= 0 or prob > 1: continue
                 add(Alternative(new_id("l"), tag, i, i + 1,
                     self.lexical_weight * math.log(max(float(prob), 1e-12)),
@@ -569,6 +628,12 @@ class GrammarChartParser:
             "lexical_pos_candidates_unpruned_by_default": True,
             "start_symbol": START_SYMBOL,
             "start_rule_count": len(self.start_rules),
+            "root_reachable_symbol_count": len(self.reachable_symbols),
+            "root_reachable_rule_count": len(self.reachable_rule_ids),
+            "root_unreachable_rule_count": len(self.rules) - len(self.reachable_rule_ids),
+            "root_reachable_lexical_pos": sorted(
+                symbol for symbol in self.reachable_symbols if symbol in POS
+            ),
             "start_rule_probabilities": {
                 rule.rhs[0]: rule.probability for rule in self.start_rules
             },
