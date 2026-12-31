@@ -610,3 +610,64 @@ def test_role_hypotheses_reach_reasoner_as_candidates_not_asserted_facts():
     }
     assert result.semantic_roles == ()
     assert not any(item.predicate == "semantic_role" for item in result.derived_facts)
+
+
+
+def test_compact_reasoner_composes_prepared_sentences_across_one_document():
+    from wise_n.compact_symbolic_reasoner_v1 import CompactSymbolicReasoner
+
+    first, _, _ = _prepared(
+        "Ruth said she left.",
+        [("Ruth", "Person", 0), ("she", "Person", 2)],
+        [
+            _argument(1, 0, "nsubj"),
+            _argument(3, 2, "nsubj"),
+        ],
+        doc="shared-doc", sid="s-1",
+    )
+    second, _, _ = _prepared(
+        "She arrived.",
+        [("She", "Person", 0)],
+        [_argument(1, 0, "nsubj")],
+        doc="shared-doc", sid="s-2",
+    )
+
+    document = CompactSymbolicReasoner().analyse_prepared_document((first, second))
+
+    assert len(document.utterances) == 2
+    first_speaker = next(
+        item for item in document.utterances[0].mentions if item.surface == "Ruth"
+    )
+    later_pronoun = next(
+        item for item in document.utterances[1].mentions if item.surface == "She"
+    )
+    assert any(
+        item.source_mention_id == later_pronoun.mention_id
+        and item.target_mention_id == first_speaker.mention_id
+        for item in document.coreference_candidates
+    )
+    assert any(
+        item.relation == "bare_complement_clause_candidate"
+        for item in document.clause_links
+    )
+    assert document.executable is False
+
+
+def test_compact_document_composer_rejects_cross_document_sentences():
+    from wise_n.compositional_discourse_v1 import analyse_prepared_document
+
+    first, _, _ = _prepared(
+        "Ruth arrived.",
+        [("Ruth", "Person", 0)],
+        [_argument(1, 0, "nsubj")],
+        doc="doc-a", sid="s-1",
+    )
+    second, _, _ = _prepared(
+        "Ben left.",
+        [("Ben", "Person", 0)],
+        [_argument(1, 0, "nsubj")],
+        doc="doc-b", sid="s-2",
+    )
+
+    with pytest.raises(ValueError, match="same document"):
+        analyse_prepared_document((first, second))
