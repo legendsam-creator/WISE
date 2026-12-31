@@ -70,6 +70,18 @@ A high-ranked view is selected only when its support, posterior and margin meet 
 
 The LSE information-gain interface is used to surface a potentially useful distinguishing context cue. Current cue likelihoods are heuristic contrasts derived from candidate terms; they are **not calibrated observation probabilities** and are not presented as measured learning value.
 
+### 7. Connect selected meanings to WISE's shared SemanticFrame
+
+`MeaningAnalysis.to_semantic_frame()` converts the candidate set into the shared `SemanticFrame` envelope under `WISE.CompositionalMeaningPrediction.v1`. This is a classification/evidence artifact, not an executable task.
+
+The frame preserves:
+- the complete ranked candidate set, candidate provenance, lexical sense ID, derivational operation and morphemes;
+- separate support and posterior scores (neither is relabelled as calibrated confidence);
+- the exact support, posterior and margin thresholds and whether they came from document-disjoint development calibration or the fixed fallback;
+- the next discriminating observation proposed by LSE, where available.
+
+Only a candidate satisfying all three recorded gates can be selected. An ambiguous or abstained result has no selected candidate; when a target span is supplied, it becomes `UnresolvedEvidence` instead of positive `SemanticEvidence`. The `SemanticFrame.executable` property remains false for this schema, and `WorldTaskExecutor` rejects it. The meaning layer can therefore participate in WISE's common interpretation/evidence boundary without being mistaken for an authorised instruction or bypassing independent execution verification.
+
 ## Lumosity-inspired task separation
 
 Public Lumosity descriptions identify distinct language-game activities: Taking Root focuses on combining word roots, Contextual on choosing words that fit a sentence, Editor's Choice on synonym/distractor discrimination, and Continuum on ordering words by degree of meaning. These are useful as separate evaluation task families for WISE: morphology composition, contextual selection, near-synonym discrimination, and semantic gradience. This design uses only the publicly described task concepts; it does not claim access to Lumosity's proprietary training algorithms or internal datasets.
