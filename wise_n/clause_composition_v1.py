@@ -32,7 +32,8 @@ _CLAUSAL_RELATIONS = {
 _CAUSAL = {"because"}
 _CONDITIONAL = {"if", "unless"}
 _CONCESSIVE = {"although", "though", "whereas"}
-_TEMPORAL = {"when", "whenever", "while", "after", "before", "until"}
+_TEMPORAL = {"when", "whenever", "after", "before", "until"}
+_AMBIGUOUS_SUBORDINATION = {"while", "since", "as"}
 _MODAL_CLASS = {
     "can": "possible",
     "could": "possible",
@@ -61,6 +62,8 @@ def _marker_relation(marker: str | None) -> str:
         return "concessive"
     if value in _TEMPORAL:
         return "temporal"
+    if value in _AMBIGUOUS_SUBORDINATION:
+        return "ambiguous_subordination"
     return "adverbial_subordination"
 
 
