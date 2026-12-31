@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 from wise_n.grammar_chart_parser_v1 import (
     Alternative, GrammarChartParser, PackedForest,
 )
@@ -277,9 +279,17 @@ def test_chart_attachments_remain_ambiguous_and_evidence_backed():
     subordinate = _alt("sub", "S|ccomp", 2, 5, 4)
     alt_a = _alt("root-a", "S", 0, 6, 1, _alt("ruth-a", "NP|nsubj", 0, 1, 0), subordinate)
     alt_b = _alt("root-b", "S", 0, 6, 1, _alt("ruth-b", "NP|obj", 0, 1, 0), subordinate)
-    forest = _forest([word[0] for word in words], alt_a, [
+    single_root_forest = _forest([word[0] for word in words], alt_a, [
         subordinate, alt_b, alt_a.left, alt_b.left,
     ])
+    forest = PackedForest(
+        schema=single_root_forest.schema,
+        tokens=single_root_forest.tokens,
+        alternatives=single_root_forest.alternatives,
+        roots=(alt_a.alternative_id, alt_b.alternative_id),
+        complete=True,
+        truncated=False,
+    )
     result = compose_grammar_meaning(meaning, analysis, forest)
 
     assert any(item.reason.startswith("multiple_chart_attachment_candidates")
