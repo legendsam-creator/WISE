@@ -409,6 +409,11 @@ class GrammarChartParser:
                 child, depth = queue.popleft()
                 if depth >= 32:
                     continue
+                # A later top-k replacement may have evicted a queued item.
+                # Match the previous round-based closure semantics: only
+                # currently retained cell alternatives may expand further.
+                if child not in chart[(start, end)].get(child.symbol, ()):
+                    continue
                 for rule in self.unary.get(child.symbol, ()):
                     item = Alternative(
                         new_id("a"), rule.lhs, start, end,
