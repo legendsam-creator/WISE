@@ -104,3 +104,37 @@ def test_gum_loader_keeps_coreference_and_bridging_edges_separate(tmp_path):
         "source": [0, 3],
         "antecedents": [{"utterance_index": 0, "span": [0, 5]}],
     }]
+
+
+
+def test_gum_loader_aligns_mentions_to_text_not_raw_offset_deltas(tmp_path):
+    (tmp_path / "splits.md").write_text(
+        "## test\n  * GUM_bio_sample\n", encoding="utf-8"
+    )
+    tsv_dir = tmp_path / "_build" / "src" / "tsv"
+    xml_dir = tmp_path / "_build" / "src" / "xml"
+    tsv_dir.mkdir(parents=True, exist_ok=True)
+    xml_dir.mkdir(parents=True, exist_ok=True)
+    rows = [
+        "#FORMAT=WebAnno TSV 3.2",
+        "#Text=Alice arrived , and she waited.",
+        "1-1\t0-5\tAlice\tperson[1]\tnew[1]\tsssss[1]\tAlice[1]\t_\t_\t",
+        "1-2\t6-13\tarrived\t_\t_\t_\t_\t_\t_\t",
+        "1-3\t13-14\t,\t_\t_\t_\t_\t_\t_\t",
+        "1-4\t15-18\tand\t_\t_\t_\t_\t_\t_\t",
+        "1-5\t19-22\tshe\tperson[2]\tgiv[2]\tsssss[2]\tAlice[2]\tcoref\t1-1[1_2]\t",
+        "1-6\t23-29\twaited\t_\t_\t_\t_\t_\t_\t",
+        "1-7\t29-30\t.\t_\t_\t_\t_\t_\t_\t",
+        "",
+    ]
+    (tsv_dir / "GUM_bio_sample.tsv").write_text("\n".join(rows), encoding="utf-8")
+    (xml_dir / "GUM_bio_sample.xml").write_text(
+        "<text><p><s type='decl'>Alice arrived, and she waited.</s></p></text>",
+        encoding="utf-8",
+    )
+
+    record = document_record(tmp_path, "GUM_bio_sample")
+    assert record["utterances"][0]["gold_coreference"] == [{
+        "source": [21, 24],
+        "antecedents": [{"utterance_index": 0, "span": [0, 5]}],
+    }]
