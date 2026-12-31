@@ -1,6 +1,6 @@
 # WISE grammar chart parser v1
 
-**Status:** initial PCFG chart-parser research gate. This branch is stacked on
+**Status:** initial PCFG chart-parser research gate; validation-only tuning until freeze. This branch is stacked on
 `research/compositional-parser-v1`; it is not merged into development.
 
 ## What is implemented
