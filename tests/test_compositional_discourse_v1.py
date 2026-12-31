@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 
 from wise_n.compositional_discourse_v1 import compose_document
 from wise_n.linguistic_transfer_v17 import TransferToken
@@ -796,5 +797,30 @@ def test_reduced_relative_passive_participle_attaches_to_antecedent_event():
         item.relation == "relative_clause_candidate"
         and item.source_event_id == "e-publish-reduced"
         and item.target_event_id == "e-review-reduced"
+        for item in document.clause_links
+    )
+
+
+def test_infinitival_complement_rejects_participial_adjective_after_preposition_to():
+    text = "The plan leads to decreased costs."
+    meaning = _meaning(
+        "u-to-decreased-participle",
+        text,
+        unresolved_mentions=(("m-plan-to-part", "plan"),),
+        event_specs=(
+            ("e-lead-to-part", "lead", "leads", (("m-plan-to-part", "nsubj"),), "asserted"),
+            ("e-decrease-to-part", "decrease", "decreased", (), "asserted"),
+        ),
+    )
+    tokens = tuple(
+        replace(token, upos="VERB", morphology="VerbForm=Part")
+        if token.surface.casefold() == "decreased" else token
+        for token in _tokens(text)
+    )
+
+    document = compose_document([meaning], token_sequences=[tokens])
+
+    assert not any(
+        item.relation == "infinitival_complement_candidate"
         for item in document.clause_links
     )
