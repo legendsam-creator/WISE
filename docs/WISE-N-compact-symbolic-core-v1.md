@@ -167,6 +167,72 @@ representations. They do not create TaskIR, authorize an action or bypass the
 existing independent execution verifier. No changes are made to
 `WorldTaskExecutor` or the existing verification contract.
 
+## Held-out discourse benchmark
+
+`benchmarks/discourse_benchmark_v1.py` evaluates the document composer on
+human-annotated Georgetown University Multilayer Corpus (GUM) documents through
+the pinned Universal Dependencies export at revision
+`8e168382a25686ca6253deb7c4ef839494ddb154`.
+
+The benchmark reads four independent annotation layers from the original
+CoNLL-U files:
+
+- UD dependency trees, used to derive event-headed clause attachment targets
+  for complement, open-complement, adverbial, coordination, relative and
+  selected other clause constructions.
+- `Entity` MISC spans and entity IDs, including `ana`, `coref`, and
+  `cata` link labels, used to score prior antecedents and expose split-
+  antecedent/cataphoric cases separately.
+- `XML=<quote>` / `XML=</quote>` markers, used as quotation boundary labels.
+- `s_type` labels, used to score declarative, interrogative and imperative
+  sentence types.
+
+The official GUM document partitions are kept separate. The WISE linguistic
+transfer model and entity-type learner are fitted on GUM train only; development
+is used for error analysis and rule changes. The official test partition is
+kept untouched until development rules are frozen. Downloaded split files are
+verified against pinned Git blob hashes and kept in a local cache; corpus text
+and annotation files are not copied into this repository.
+
+**License restriction:** this GUM release is CC BY-NC-SA 4.0. The workflow and
+its reports are therefore marked non-commercial research/evaluation only.
+This benchmark is not cleared for commercial training or commercial release
+gates; a commercial dataset with suitable permissions is required for that
+purpose.
+
+**Scoring limitations:**
+
+- Coreference uses gold/oracle mention boundaries so the score is conditional
+  on mention detection. Entity types are WISE predictions from the train-only
+  learner; gold test entity types are not fed to the resolver.
+- Clause attachment scoring covers event-headed UD edges that can be aligned
+  to WISE event frames. It is not a full constituent-tree or complete UD clause
+  parsing score. Non-event-headed and unalignable structures are counted or
+  reported separately rather than silently treated as correct.
+- The GUM `ana` class includes nominal anaphors, not only pronouns. The report
+  therefore separates the third-person-pronoun subset from nominal anaphora
+  and first-/second-person deixis.
+- Candidate generation, candidate ranking and automatic selection are scored
+  separately. A resolver that abstains on every case can have zero false
+  commits but also zero useful selective coverage; that is not counted as a
+  successful resolver.
+
+Run the development benchmark with:
+
+```bash
+python -m benchmarks.discourse_benchmark_v1 --split dev
+```
+
+Only after development tuning is frozen, run the independent final split:
+
+```bash
+python -m benchmarks.discourse_benchmark_v1 --split test
+```
+
+The dedicated GitHub Actions workflow defaults to `dev`. The `test` split
+requires an explicit manual workflow choice; it is not used for ordinary
+push-triggered tuning.
+
 ## Validation
 
 GitHub Actions run [#34](https://github.com/legendsam-creator/WISE/actions/runs/52930247290)
