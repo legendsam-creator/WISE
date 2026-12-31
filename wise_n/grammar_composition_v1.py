@@ -390,7 +390,12 @@ def compose_grammar_meaning(
         dependent_mention = token_to_mention.get(candidate.dependent_index)
         governor_mention = token_to_mention.get(candidate.governor_index)
 
-        if relation in _CLAUSAL and dependent_predicate is not None:
+        is_clause_relation = (
+            relation == "acl:relcl"
+            or relation == "parataxis"
+            or base in {"ccomp", "xcomp", "csubj", "advcl", "conj"}
+        )
+        if is_clause_relation and dependent_predicate is not None:
             clause_candidates.append(candidate)
             if relation == "acl:relcl":
                 if governor_mention is not None:
