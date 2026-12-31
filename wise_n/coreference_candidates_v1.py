@@ -140,15 +140,10 @@ def build_coreference_candidates(
     for anaphor in pronouns:
         eligible = [
             mention for mention in mentions
-            if not mention.is_pronoun
-            and (mention.sentence_index < anaphor.sentence_index
+            if (mention.sentence_index < anaphor.sentence_index
                  or (mention.sentence_index == anaphor.sentence_index
                      and mention.end <= anaphor.start))
-            and not (
-                anaphor.quote_id is not None
-                and mention.quote_id is not None
-                and anaphor.quote_id != mention.quote_id
-            )
+            and mention.quote_id == anaphor.quote_id
         ]
         ranked = []
         for antecedent in eligible:
