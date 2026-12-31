@@ -48,18 +48,21 @@ each utterance:
 - `gold_clauses`: predicate span and clause relation.
 - `speech_act`: human annotation for the utterance.
 
-The report separates all-edge and pronominal coreference precision/recall,
-multi-target ambiguity, pronominal candidate coverage/abstention, prior/same/
-future-sentence errors, cross-paragraph links, bridging exclusions, and
-speech-act accuracy. Clause metrics are explicitly not applicable when the
+The report separates pronominal antecedent precision/recall, multi-antecedent
+candidate coverage, candidate-generation coverage from gold-antecedent coverage,
+cataphoric/unresolved pronouns, prior/same-sentence errors, cross-paragraph
+links, bridging/split exclusions, and speech-act accuracy. Clause metrics are explicitly not applicable when the
 source supplies no clause-relation gold labels. It exports aggregate counts
 only. GUM's RST and shallow discourse-relation layers are not yet evaluated.
 
-The GUM test-only import provides explicit WebAnno coreference relation targets,
-TEI paragraph boundaries, and sentence speech-act labels. Coreference links
-are taken from the annotation target references, not reconstructed from nearest
-mention order or Wikification identity. Bridging and split relations are counted
-separately and excluded from coreference scoring. Do not treat unit fixtures or
+The GUM test-only import aligns token surfaces directly against each annotated
+sentence before converting mention spans. It builds referent clusters from
+GUM's Wikification identity annotations and explicit WebAnno coreference
+relations; only earlier mentions in the same annotated cluster are gold
+antecedent candidates. This avoids treating the direction of a generic
+coreference edge as an antecedent direction, and avoids nearest-mention
+guessing. Bridging and split relations are counted separately and excluded
+from coreference scoring. Do not treat unit fixtures or
 MASC predicate/dependency labels as coreference labels.
 
 ## Human-annotated evaluation sources
