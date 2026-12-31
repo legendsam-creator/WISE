@@ -843,7 +843,7 @@ class EnglishLinguisticTransfer:
                     )
                     if (candidate.upos in nominal or relative_that) and candidate_index not in pp_targets:
                         base, base_source = self._edge_confidence(
-                            verb.upos, candidate.upos, "nsubj", "left", 0.38
+                            verb.upos, candidate.upos, "nsubj", "left", 0.44
                         )
                         learned, learned_source = self._ud_argument_adjustment(
                             verb.lemma, "nsubj", candidate.upos
@@ -866,7 +866,7 @@ class EnglishLinguisticTransfer:
                         break
                     if candidate.upos in nominal and candidate_index not in pp_targets:
                         base, base_source = self._edge_confidence(
-                            verb.upos, candidate.upos, "obj", "right", 0.35
+                            verb.upos, candidate.upos, "obj", "right", 0.44
                         )
                         learned, learned_source = self._ud_argument_adjustment(
                             verb.lemma, "obj", candidate.upos
