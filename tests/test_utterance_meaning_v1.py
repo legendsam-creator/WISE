@@ -350,3 +350,29 @@ def test_meaning_graph_rejects_missing_evidence_references():
     broken = replace(base.events[0], evidence_ids=("missing-evidence",))
     with pytest.raises(ValueError, match="missing evidence"):
         replace(base, events=(broken,))
+
+
+
+def test_meaning_mention_preserves_predicted_nominal_head_span():
+    mention = MeaningMention(
+        "mention-periods",
+        "the periods of exposure",
+        0,
+        24,
+        head_start=4,
+        head_end=11,
+    )
+
+    assert (mention.head_start, mention.head_end) == (4, 11)
+
+
+def test_meaning_mention_rejects_head_span_outside_mention():
+    with pytest.raises(ValueError, match="inside the mention"):
+        MeaningMention(
+            "mention-invalid-head",
+            "the report",
+            0,
+            10,
+            head_start=0,
+            head_end=11,
+        )
