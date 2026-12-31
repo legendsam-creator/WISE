@@ -68,10 +68,10 @@ def _read_webanno(path: Path) -> list[dict]:
             continue
         if not raw or raw.startswith("#"):
             continue
-        fields = raw.split("\\t")
+        fields = raw.split("\t")
         if len(fields) < 9:
             continue
-        match = re.fullmatch(r"(\\d+)-(\\d+)", fields[1])
+        match = re.fullmatch(r"(\d+)-(\d+)", fields[1])
         if not match:
             continue
         start, end = int(match.group(1)), int(match.group(2))
