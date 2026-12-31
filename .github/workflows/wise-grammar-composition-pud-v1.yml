@@ -6,12 +6,12 @@ on:
       - research/grammar-chart-parser-v1
     paths:
       - ".github/workflows/wise-grammar-composition-pud-v1.yml"
-      - "wise_n/grammar_chart_parser_v1.py"
-      - "wise_n/grammar_composition_v1.py"
-      - "benchmarks/evaluate_grammar_composition_pud_v1.py"
-      - "benchmarks/evaluate_grammar_chart_parser_v1.py"
-      - "benchmarks/fetch_human_authored_eval_sources.py"
-      - "tests/test_grammar_composition_pud_eval_v1.py"
+      - "research/gates/run-pud-evaluation-v1"
+
+# PUD is a sealed external test. Parser, composer, and evaluator commits do
+# not trigger it. After the MASC validation-selected grammar is frozen, create
+# the gate file in a commit whose message contains [run-pud-evaluation].
+
 
 permissions:
   contents: read
@@ -22,6 +22,7 @@ concurrency:
 
 jobs:
   external-human-annotation-evaluation:
+    if: contains(github.event.head_commit.message, '[run-pud-evaluation]')
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
