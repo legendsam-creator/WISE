@@ -4,8 +4,10 @@ from dataclasses import replace
 
 import pytest
 
-from wise_n.english_meaning_graph_v2 import (
+from benchmarks.english_meaning_graph_eval_v1 import (
     _enforce_predicted_graph_evidence_contract,
+)
+from wise_n.english_meaning_graph_v2 import (
     PredicateRoleFrameLearner,
     _transfer_upos_to_penn,
     _synset_lineage,
