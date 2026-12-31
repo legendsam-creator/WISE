@@ -76,3 +76,35 @@ Review macro F1 alongside per-role precision/recall; class imbalance makes
 accuracy alone insufficient. A later gate must evaluate role predictions
 using independently predicted predicates and argument boundaries, and test
 cross-domain transfer beyond MASC.
+
+
+## Predicate-sense error diagnosis
+
+Run #? added validation-only aggregate diagnostics grouped by predicate
+lemma/roleset and dependency path. Gold rolesets were used only to group
+errors after prediction; they were not supplied to the role classifier.
+The reserved test split remained untouched.
+
+A simple predicate-sense Naive Bayes baseline using the predicate lemma,
+nearby lexical/POS context, and local dependency context achieved 27.24%
+top-1 accuracy and 7.28% macro F1 over 525 validation predicates. Although
+87.81% of validation predicate-sense instances had an exact lemma/roleset
+pair represented in training, accuracy on those seen pairs was only 31.02%.
+The 64 unseen sense instances scored 0%. This baseline is not reliable enough
+to condition semantic-role predictions. The apparent training coverage must
+not be mistaken for successful sense disambiguation.
+
+The largest dependency-path error bucket was `DOWN:NMOD`:
+100 errors, including 35 A0/A1 swaps. `support.01` had nine
+candidate errors, seven of them A0/A1 swaps; `success.01`
+had four? [corrected below: five errors, all five A0/A1 swaps]. Other large
+predicate buckets included `help` (15 errors), `be`
+(14), and `zip` (12). These are diagnostic clusters, not
+proof that a roleset-specific rule will generalize.
+
+**Decision:** do not add gold-roleset conditioning to the role model and do
+not use the current sense predictor at inference. The next model experiment
+should target the structural A0/A1 ambiguity around nominal modifiers and
+longer dependency paths, using features available at inference and document-
+held-out validation. Any candidate change must beat the current 48.73% macro
+role F1 without sacrificing role coverage; PUD/test remains sealed.
