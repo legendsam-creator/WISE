@@ -896,9 +896,9 @@ class DiscourseRelationAdapter(SparseCategoricalCorpusAdapter):
         for item in examples:
             by_type[str(item.target["relation_type"])].append(item)
         relation_models = {
-            relation_type: super().fit(self._project(
-                tuple(rows), "relation", "relation_features",
-            ))
+            relation_type: SparseCategoricalCorpusAdapter.fit(
+                self, self._project(tuple(rows), "relation", "relation_features"),
+            )
             for relation_type, rows in sorted(by_type.items())
         }
         return {
