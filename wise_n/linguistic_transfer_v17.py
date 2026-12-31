@@ -750,6 +750,296 @@ class EnglishLinguisticTransfer:
             key=lambda item: (item.head_index, item.child_index, item.relation),
         ))
 
+    def _clause_relations(
+        self,
+        tokens: Sequence[TransferToken],
+        arguments: Sequence[ArgumentHypothesis],
+    ) -> tuple[ClauseHypothesis, ...]:
+        """Infer bounded clause edges separately from semantic participants.
+
+        This is a compact clause-relation recognizer, not a full dependency
+        parser. It combines overt markers, local nominal/predicate structure,
+        participant projections, and UD relation frequencies learned in fit().
+        """
+        if not tokens:
+            return ()
+        rows = tuple(tokens)
+        if sum(item.upos == "VERB" for item in rows) < 2:
+            return ()
+
+        hard_punctuation = {".", "!", "?", ";", ":"}
+        subordinators = {
+            "if", "unless", "provided", "assuming", "because", "since",
+            "although", "though", "whereas", "when", "while", "before",
+            "after", "until", "once", "whenever", "as",
+        }
+        relative_markers = {"who", "whom", "whose", "which", "that"}
+        reduced_forms = {"gerund", "participle", "past_participle", "present_participle"}
+        arguments_by_head: dict[int, list[ArgumentHypothesis]] = defaultdict(list)
+        for item in arguments:
+            arguments_by_head[item.head_index].append(item)
+
+        candidates: dict[tuple[int, int, str], ClauseHypothesis] = {}
+
+        def add(
+            head_index: int,
+            child_index: int,
+            relation: str,
+            marker: str | None,
+            source: str,
+            fallback: float,
+        ) -> None:
+            if (
+                head_index == child_index
+                or not 0 <= head_index < len(rows)
+                or not 0 <= child_index < len(rows)
+                or rows[head_index].upos not in {"VERB", "AUX", "NOUN", "PROPN"}
+                or rows[child_index].upos not in {"VERB", "AUX"}
+            ):
+                return
+            direction = "left" if child_index < head_index else "right"
+            confidence, edge_source = self._edge_confidence(
+                rows[head_index].upos,
+                rows[child_index].upos,
+                relation,
+                direction,
+                fallback,
+            )
+            confidence = min(0.88, max(0.40, confidence))
+            key = (head_index, child_index, relation)
+            previous = candidates.get(key)
+            item = ClauseHypothesis(
+                head_index=head_index,
+                child_index=child_index,
+                relation=relation,
+                confidence=confidence,
+                source=f"{source}:{edge_source}",
+                marker=marker,
+            )
+            if previous is None or item.confidence > previous.confidence:
+                candidates[key] = item
+
+        def next_verb(
+            start: int,
+            *,
+            end: int | None = None,
+            stop_at_clause_marker: bool = False,
+        ) -> int | None:
+            limit = len(rows) if end is None else min(len(rows), end)
+            for index in range(max(0, start), limit):
+                item = rows[index]
+                if item.upos == "PUNCT" and item.surface in hard_punctuation:
+                    break
+                if stop_at_clause_marker and item.upos in {"CCONJ", "SCONJ"}:
+                    break
+                if item.upos == "VERB":
+                    return index
+            return None
+
+        def previous_verb(start: int, *, lower: int = 0) -> int | None:
+            for index in range(min(start, len(rows) - 1), lower - 1, -1):
+                item = rows[index]
+                if item.upos == "PUNCT" and item.surface in hard_punctuation:
+                    break
+                if item.upos == "VERB":
+                    return index
+            return None
+
+        def previous_nominal(start: int, *, max_gap: int = 7) -> int | None:
+            lower = max(0, start - max_gap)
+            for index in range(start - 1, lower - 1, -1):
+                item = rows[index]
+                if item.upos == "PUNCT" and item.surface in {",", ";", ":", ".", "!", "?"}:
+                    break
+                if item.upos in {"VERB", "AUX", "CCONJ", "SCONJ"}:
+                    break
+                if item.upos in {"NOUN", "PROPN"}:
+                    return index
+                if item.upos not in {"DET", "ADJ", "ADV", "NUM", "ADP", "PART", "PRON"}:
+                    break
+            return None
+
+        def following_clause_parent(child_index: int) -> int | None:
+            comma = next((
+                index for index in range(child_index + 1, len(rows))
+                if rows[index].upos == "PUNCT" and rows[index].surface == ","
+            ), None)
+            if comma is not None:
+                return next_verb(comma + 1)
+            return next_verb(child_index + 1)
+
+        def is_participial(item: TransferToken) -> bool:
+            morphology = str(item.morphology or "").casefold()
+            return (
+                "verbform=part" in morphology
+                or "verbform=ger" in morphology
+                or morphology in reduced_forms
+            )
+
+        # Overt relatives: the noun phrase head governs the relative predicate.
+        for marker_index, item in enumerate(rows):
+            marker = item.surface.casefold()
+            if marker not in relative_markers:
+                continue
+            head_index = previous_nominal(marker_index)
+            child_index = next_verb(marker_index + 1, stop_at_clause_marker=True)
+            if head_index is None or child_index is None:
+                continue
+            if marker == "that" and item.upos not in {"PRON", "DET", "SCONJ"}:
+                continue
+            add(head_index, child_index, "acl", marker,
+                "overt_relative_clause_marker", 0.54)
+
+        # Reduced relatives/participial nominal modifiers. The nearest noun
+        # must be in the same NP; lexical verbs and clause boundaries stop it.
+        for child_index, child in enumerate(rows):
+            if child.upos != "VERB" or not is_participial(child):
+                continue
+            head_index = previous_nominal(child_index)
+            if head_index is None:
+                continue
+            between = rows[head_index + 1:child_index]
+            if any(item.upos in {"VERB", "AUX", "CCONJ", "SCONJ", "PUNCT"} for item in between):
+                continue
+            markers = [item.surface.casefold() for item in between if item.upos == "ADP"]
+            if len(markers) > 1 or any(
+                marker not in {"in", "of", "by", "to", "with", "for", "from"}
+                for marker in markers
+            ):
+                continue
+            add(head_index, child_index, "acl", markers[-1] if markers else None,
+                "reduced_relative_nominal_modifier", 0.52)
+
+        # Finite and non-finite adverbial clauses with overt subordinators.
+        for marker_index, item in enumerate(rows):
+            marker = item.surface.casefold()
+            if marker not in subordinators:
+                continue
+            child_index = next_verb(marker_index + 1, stop_at_clause_marker=True)
+            if child_index is None:
+                continue
+            parent_index = previous_verb(marker_index - 1)
+            if parent_index is None:
+                parent_index = following_clause_parent(child_index)
+            if parent_index is None or parent_index == child_index:
+                continue
+            add(parent_index, child_index, "advcl", marker,
+                "overt_subordinator_clause", 0.58)
+
+        # Prepositional participial clauses: an NP or explicit participant
+        # must occur between the marker and the participial predicate.
+        for marker_index, item in enumerate(rows):
+            marker = item.surface.casefold()
+            if marker not in {"with", "by", "without", "despite"} or item.upos != "ADP":
+                continue
+            child_index = next_verb(marker_index + 1)
+            parent_index = previous_verb(marker_index - 1)
+            if child_index is None or parent_index is None or not is_participial(rows[child_index]):
+                continue
+            local_nominal = any(
+                rows[index].upos in {"NOUN", "PROPN", "PRON"}
+                for index in range(marker_index + 1, child_index)
+            )
+            has_subject = any(
+                argument.relation in {"nsubj", "csubj"}
+                for argument in arguments_by_head.get(child_index, ())
+            )
+            has_object = any(
+                argument.relation in {"obj", "iobj", "obl"}
+                for argument in arguments_by_head.get(child_index, ())
+            )
+            if local_nominal or has_subject or has_object:
+                add(parent_index, child_index, "advcl", marker,
+                    "prepositional_participial_clause", 0.52)
+
+        # "to"-infinitive relations use learned UD attachment preferences.
+        # Only emit advcl when the governing verb occurs with advcl more often
+        # than xcomp in the fitted treebank, or the parent is a participle and
+        # the embedded predicate has an independently projected object.
+        for marker_index, item in enumerate(rows):
+            if item.surface.casefold() != "to" or item.upos not in {"ADP", "PART"}:
+                continue
+            child_index = next_verb(marker_index + 1)
+            parent_index = previous_verb(marker_index - 1)
+            if child_index is None or parent_index is None:
+                continue
+            parent, child = rows[parent_index], rows[child_index]
+            lemma = normalize_lemma(parent.lemma)
+            advcl_support = self.verb_clause_relation_counts.get((lemma, "advcl"), 0)
+            xcomp_support = self.verb_clause_relation_counts.get((lemma, "xcomp"), 0)
+            child_has_object = any(
+                argument.relation in {"obj", "iobj"}
+                for argument in arguments_by_head.get(child_index, ())
+            )
+            parent_morphology = str(parent.morphology or "").casefold()
+            participial_parent = (
+                "verbform=part" in parent_morphology
+                or "participle" in parent_morphology
+                or parent_morphology in {"participle", "past_participle"}
+            )
+            selected_advcl = (
+                advcl_support >= 2 and advcl_support > xcomp_support
+            ) or (participial_parent and child_has_object)
+            if selected_advcl:
+                add(parent_index, child_index, "advcl", "to",
+                    "ud_frame_supported_purpose_infinitive", 0.54)
+
+        # Parataxis needs two different overt subject projections and a
+        # punctuation boundary; punctuation alone never creates an edge.
+        for separator_index, separator in enumerate(rows):
+            if separator.upos != "PUNCT" or separator.surface not in {",", ";", "—", "–"}:
+                continue
+            left_index = previous_verb(separator_index - 1)
+            right_index = next_verb(separator_index + 1)
+            if left_index is None or right_index is None:
+                continue
+            left_subjects = {
+                argument.child_index for argument in arguments_by_head.get(left_index, ())
+                if argument.relation in {"nsubj", "csubj"}
+            }
+            right_subjects = {
+                argument.child_index for argument in arguments_by_head.get(right_index, ())
+                if argument.relation in {"nsubj", "csubj"}
+            }
+            if (
+                not left_subjects or not right_subjects
+                or left_subjects.intersection(right_subjects)
+            ):
+                continue
+            if any(
+                token.upos in {"CCONJ", "SCONJ"}
+                for token in rows[left_index + 1:right_index]
+            ):
+                continue
+            add(left_index, right_index, "parataxis", separator.surface,
+                "independent_subject_punctuation_clause", 0.54)
+
+        # Sentence-initial infinitives can function as clausal subjects when
+        # there is no adjunct comma and the matrix has no separate subject.
+        if rows and rows[0].surface.casefold() == "to":
+            child_index = next_verb(1, stop_at_clause_marker=True)
+            matrix_index = next_verb(child_index + 1) if child_index is not None else None
+            if child_index is not None and matrix_index is not None:
+                has_comma = any(
+                    item.upos == "PUNCT" and item.surface == ","
+                    for item in rows[child_index + 1:matrix_index]
+                )
+                matrix_has_subject = any(
+                    argument.relation == "nsubj"
+                    for argument in arguments_by_head.get(matrix_index, ())
+                )
+                if not has_comma and not matrix_has_subject:
+                    add(matrix_index, child_index, "csubj", "to",
+                        "fronted_infinitival_subject", 0.54)
+
+        return tuple(sorted(
+            candidates.values(),
+            key=lambda item: (
+                item.head_index, item.child_index, item.relation,
+                item.marker or "", -item.confidence,
+            ),
+        ))
+
     def _gloss_terms(self, synset_id: str) -> frozenset[str]:
         cached = self._gloss_cache.get(synset_id)
         if cached is not None:
