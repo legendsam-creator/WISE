@@ -6,9 +6,12 @@ asserts a clause attachment, selects a speech act, or authorizes execution.
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import re
 from dataclasses import asdict, dataclass
+from functools import lru_cache
+from pathlib import Path
 from typing import Iterable, Sequence
 
 from wise_n.utterance_meaning_v1 import MeaningEvidence, UtteranceMeaning
@@ -259,6 +262,20 @@ def _candidate_ranker_weights(payload: dict | None) -> dict[str, float] | None:
     return output
 
 
+@lru_cache(maxsize=1)
+def load_default_document_candidate_ranker() -> dict:
+    """Load and validate the packaged compact candidate ranker once per process."""
+    path = Path(__file__).with_name("document_candidate_ranker_v1.json")
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    _candidate_ranker_weights(payload)
+    blend = payload.get("blend", 0.2)
+    if isinstance(blend, bool) or not isinstance(blend, (int, float)):
+        raise ValueError("candidate-ranker blend must be numeric")
+    if not math.isfinite(float(blend)) or not 0.0 <= float(blend) <= 0.5:
+        raise ValueError("candidate-ranker blend must be between zero and 0.5")
+    return payload
+
+
 def _candidate_features(*, distance: int, role: str, role_score: float,
                         same_paragraph: bool, grounding_status: str,
                         paragraph_distance: int, future: bool,
@@ -283,7 +300,8 @@ def _candidate_features(*, distance: int, role: str, role_score: float,
 
 
 def _candidate_priority(features: dict[str, float],
-                        weights: dict[str, float] | None) -> float:
+                        weights: dict[str, float] | None,
+                        blend: float = 0.2) -> float:
     baseline = (
         0.55 * features["recency"] + features["role_score"]
         + 0.06 * features["same_paragraph"]
@@ -299,7 +317,7 @@ def _candidate_priority(features: dict[str, float],
         # a candidate or triggers resolution.
         raw = max(-12.0, min(12.0, raw))
         learned = 1.0 / (1.0 + math.exp(-raw))
-        score = 0.80 * baseline + 0.20 * learned
+        score = (1.0 - blend) * baseline + blend * learned
     return min(0.99, max(0.01, score))
 
 
@@ -511,7 +529,7 @@ def compose_document(utterances: Sequence[UtteranceMeaning], *,
                      document_id: str = "document",
                      paragraph_breaks: Sequence[int] = (),
                      candidate_budget: int = 7,
-                     candidate_ranker: dict | None = None,
+                     candidate_ranker: dict | None | bool = None,
                      offline_diagnostics: bool = False) -> DocumentMeaning:
     """Compose utterance graphs into a document graph with candidate-only links.
 
@@ -524,7 +542,17 @@ def compose_document(utterances: Sequence[UtteranceMeaning], *,
         raise ValueError("candidate budgets above seven require offline_diagnostics=True")
     if offline_diagnostics is not True and candidate_budget != 7:
         raise ValueError("device inference uses the fixed seven-candidate budget")
-    ranker_weights = _candidate_ranker_weights(candidate_ranker)
+    if candidate_ranker is False:
+        ranker_payload = None
+        ranker_weights = None
+        ranker_blend = 0.0
+    else:
+        ranker_payload = (
+            load_default_document_candidate_ranker()
+            if candidate_ranker is None else candidate_ranker
+        )
+        ranker_weights = _candidate_ranker_weights(ranker_payload)
+        ranker_blend = float(ranker_payload.get("blend", 0.2))
     items = tuple(utterances)
     if not items:
         raise ValueError("document composition requires at least one utterance")
@@ -613,7 +641,7 @@ def compose_document(utterances: Sequence[UtteranceMeaning], *,
                         paragraph_distance=paragraph_distance,
                         future=False, clause_boundary=False,
                     )
-                    score = _candidate_priority(features, ranker_weights)
+                    score = _candidate_priority(features, ranker_weights, ranker_blend)
                     focus_kind = "local" if same_paragraph else "background_memory"
                     row = (
                         score, distance, prior_utterance, prior_mention,
