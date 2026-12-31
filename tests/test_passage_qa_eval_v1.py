@@ -93,3 +93,33 @@ def test_score_predictions_counts_false_answers_on_unanswerable_questions():
     assert metrics["exact_accuracy_all"] == 0.0
     assert metrics["selective_risk"] == 1.0
     assert metrics["evidence_traceability"] == 0.0
+
+
+def test_error_breakdown_separates_abstention_and_false_answer_causes():
+    row = _record()
+    row["questions"].append({
+        "question_id": "q-2", "text": "Where was the parcel delivered?",
+        "question_type": "where", "answerable": False,
+        "gold_answer_spans": [],
+    })
+    text = "Maya delivered the parcel."
+    meaning = UtteranceMeaning("u1", text)
+    document = compose_document((meaning,), document_id="doc-1", candidate_ranker=False)
+    predictions = {
+        "q-1": PassageAnswer(
+            schema="WISE.PassageAnswer.v1", status="insufficient_passage_evidence",
+            question="Who delivered the parcel?", answer=None, explanation="abstained",
+        ),
+        "q-2": PassageAnswer(
+            schema="WISE.PassageAnswer.v1", status="answered",
+            question="Where was the parcel delivered?", answer="Maya",
+            explanation="unsupported", source_span=(0, 4), source_quote="Maya",
+        ),
+    }
+    report = score_predictions((row,), predictions, {"doc-1": document})
+    errors = report["error_breakdown"]
+    assert errors["answerable_abstentions_by_status"] == {"insufficient_passage_evidence": 1}
+    assert errors["false_answers_on_unanswerable_by_question_type"] == {"where": 1}
+    assert errors["prediction_status_by_question_type"]["who"] == {
+        "insufficient_passage_evidence": 1
+    }

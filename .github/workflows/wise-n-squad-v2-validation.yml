@@ -1,0 +1,105 @@
+name: WISE SQuAD 2.0 compact-analyzer validation
+
+on:
+  push:
+    branches:
+      - research/human-instruction-meaning-v1
+    paths:
+      - ".github/workflows/wise-n-squad-v2-validation.yml"
+      - "benchmarks/export_compact_analyzer_v1.py"
+      - "benchmarks/passage_qa_eval_v1.py"
+      - "benchmarks/squad_v2_adapter_v1.py"
+      - "tests/test_compact_analyzer_export_v1.py"
+      - "tests/test_passage_qa_eval_v1.py"
+      - "wise_n/linguistic_transfer_v17.py"
+      - "wise_n/linguistic_analysis_v15.py"
+      - "wise_n/shared_semantic_system_v1.py"
+      - "wise_n/passage_question_reasoner_v1.py"
+      - "wise_n/document_meaning_v1.py"
+      - "wise_n/utterance_meaning_v1.py"
+      - "requirements.txt"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wise-squad-v2-validation-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      PYTHONHASHSEED: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: requirements.txt
+      - name: Install runtime dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Test compact export and passage-QA contracts
+        run: python -m pytest -q tests/test_compact_analyzer_export_v1.py tests/test_passage_qa_eval_v1.py tests/test_passage_question_reasoner_v1.py
+      - name: Run full repository regression suite
+        run: python -m pytest -q
+
+  squad-validation:
+    needs: contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      PYTHONHASHSEED: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install runtime dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Download pinned UD EWT training split and SQuAD 2.0 dev
+        run: |
+          set -euo pipefail
+          mkdir -p data/external/ewt /tmp/wise-squad results artifacts
+          EWT="https://raw.githubusercontent.com/UniversalDependencies/UD_English-EWT/491be069d36e378f67c29f183699eea88308ea42"
+          curl --fail --location --retry 3 --silent --show-error "$EWT/en_ewt-ud-train.conllu" -o data/external/ewt/train.conllu
+          curl --fail --location --retry 3 --silent --show-error "$EWT/LICENSE.txt" -o data/external/ewt/LICENSE.txt
+          grep -q "Attribution-ShareAlike 4.0 International" data/external/ewt/LICENSE.txt
+          test "$(wc -c < data/external/ewt/train.conllu)" -gt 1000000
+          curl --fail --location --retry 3 --silent --show-error "https://rajpurkar.github.io/SQuAD-explorer/dataset/dev-v2.0.json" -o /tmp/wise-squad/dev-v2.0.json
+          test "$(wc -c < /tmp/wise-squad/dev-v2.0.json)" -gt 10000000
+      - name: Export trained graph-free compact analyzer
+        run: |
+          python -m benchmarks.export_compact_analyzer_v1 \
+            --ud-train data/external/ewt/train.conllu \
+            --output artifacts/wise_english_linguistic_transfer_compact_v1.json
+      - name: Adapt SQuAD 2.0 dev as validation only
+        run: |
+          python -m benchmarks.squad_v2_adapter_v1 \
+            --input /tmp/wise-squad/dev-v2.0.json \
+            --output /tmp/wise-squad/squad-v2-validation.jsonl
+      - name: Run SQuAD 2.0 validation benchmark
+        run: |
+          python -m benchmarks.passage_qa_eval_v1 \
+            --compact-model artifacts/wise_english_linguistic_transfer_compact_v1.json \
+            --human-authored-jsonl /tmp/wise-squad/squad-v2-validation.jsonl \
+            --split validation \
+            --output results/wise_squad_v2_validation_report.json
+      - name: Upload compact analyzer and aggregate validation report
+        uses: actions/upload-artifact@v4
+        with:
+          name: wise-squad-v2-compact-analyzer-validation
+          path: |
+            artifacts/wise_english_linguistic_transfer_compact_v1.json
+            results/wise_squad_v2_validation_report.json
+          if-no-files-found: error
+          retention-days: 90

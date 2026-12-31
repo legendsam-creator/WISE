@@ -140,6 +140,11 @@ def score_predictions(records: Iterable[dict], predictions: dict[str, PassageAns
     by_genre: dict[str, dict] = defaultdict(_empty_counts)
     by_question_type: dict[str, dict] = defaultdict(_empty_counts)
     statuses: dict[str, int] = defaultdict(int)
+    status_by_question_type: dict[str, Counter] = defaultdict(Counter)
+    missed_answers_by_status: Counter = Counter()
+    wrong_answers_by_question_type: Counter = Counter()
+    false_answers_by_question_type: Counter = Counter()
+    false_answers_by_status: Counter = Counter()
     for record in records:
         document_id = record["document_id"]
         document = documents[document_id]
@@ -159,8 +164,10 @@ def score_predictions(records: Iterable[dict], predictions: dict[str, PassageAns
                 counts["answerable" if question["answerable"] else "unanswerable"] += 1
                 counts["answered" if prediction.answer is not None else "abstained"] += 1
             statuses[prediction.status] += 1
+            status_by_question_type[question["question_type"]][prediction.status] += 1
             if prediction.answer is None:
                 if question["answerable"]:
+                    missed_answers_by_status[prediction.status] += 1
                     for counts in groups:
                         counts["missed_answer"] += 1
                 else:
@@ -204,6 +211,16 @@ def score_predictions(records: Iterable[dict], predictions: dict[str, PassageAns
             key: _metrics(value) for key, value in sorted(by_question_type.items())
         },
         "prediction_status_counts": dict(sorted(statuses.items())),
+        "error_breakdown": {
+            "prediction_status_by_question_type": {
+                key: dict(sorted(value.items()))
+                for key, value in sorted(status_by_question_type.items())
+            },
+            "answerable_abstentions_by_status": dict(sorted(missed_answers_by_status.items())),
+            "wrong_answers_by_question_type": dict(sorted(wrong_answers_by_question_type.items())),
+            "false_answers_on_unanswerable_by_question_type": dict(sorted(false_answers_by_question_type.items())),
+            "false_answers_on_unanswerable_by_status": dict(sorted(false_answers_by_status.items())),
+        },
         "data_policy": {
             "raw_text_exported": False,
             "question_text_exported": False,
