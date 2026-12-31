@@ -616,6 +616,12 @@ def test_semcor_evidence_fingerprint_changes_when_scoring_parameters_change():
         sense_disambiguator=model,
         sense_model_parameters={"context_scale": 0.1, "prior_weight": 0.75},
     )
+    repeated = build_utterance_meaning_v2(
+        "Nora repairs engine",
+        analyzer,
+        sense_disambiguator=model,
+        sense_model_parameters={"context_scale": 0.3, "prior_weight": 0.75},
+    )
     first_ref = next(
         item.source_ref for item in first.evidence
         if item.kind == "semcor_context_model_snapshot"
@@ -624,4 +630,9 @@ def test_semcor_evidence_fingerprint_changes_when_scoring_parameters_change():
         item.source_ref for item in second.evidence
         if item.kind == "semcor_context_model_snapshot"
     )
+    repeated_ref = next(
+        item.source_ref for item in repeated.evidence
+        if item.kind == "semcor_context_model_snapshot"
+    )
     assert first_ref != second_ref
+    assert first_ref == repeated_ref
