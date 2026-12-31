@@ -1273,7 +1273,7 @@ def _evaluate_clause_links(
             missed_connectors[f"{item[2]}:{subtype_key}:{marker_key}"] += 1
             head = gold_tokens.get(item[0])
             child = gold_tokens.get(item[1])
-            if len(missed_error_examples) < 60 and head is not None and child is not None:
+            if head is not None and child is not None:
                 meaning = meaning_by_sentence[sentence.sentence_id][0]
                 event_by_token = {
                     token_id: event_id
@@ -1804,7 +1804,7 @@ def evaluate_split(
         "missed_connectors": dict(clause_missed_connectors.most_common(40)),
         "false_positive_connectors": dict(clause_false_positive_connectors.most_common(40)),
         "error_examples": clause_error_examples[:30],
-        "missed_error_examples": clause_missed_error_examples[:80],
+        "missed_error_examples": clause_missed_error_examples,
         "false_positive_error_examples": clause_false_positive_error_examples[:50],
         "scope": "event-headed clause arcs; gold acl:relcl and non-event-headed clauses are reported separately per document",
     })
