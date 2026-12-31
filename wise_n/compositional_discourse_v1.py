@@ -26,7 +26,7 @@ _CONDITIONAL = frozenset({"if", "unless", "provided", "assuming", "suppose", "su
 _CAUSAL = frozenset({"because", "since", "as"})
 _CONCESSIVE = frozenset({"although", "though", "whereas"})
 _TEMPORAL = frozenset({"when", "while", "before", "after", "until", "once", "whenever"})
-_REDUCED_ADVERBIAL_LEMMAS = frozenset({"based", "given", "considering", "compared", "assuming", "provided", "depending", "resulting", "using", "involving", "excluding", "placed"})
+_REDUCED_ADVERBIAL_LEMMAS = frozenset({"based", "given", "considering", "compared", "assuming", "provided", "depending", "resulting", "using", "involving", "excluding", "placed", "place"})
 _COMPLEMENT = frozenset({"that", "whether", "if"})
 _QUESTION_COMPLEMENT_TAKERS = frozenset({
     "ask", "wonder", "know", "consider", "determine", "examine", "investigate",
@@ -955,6 +955,11 @@ def _clause_links(
                     item.mention_id == antecedent.mention_id
                     for item in subject_participants
                 )
+                # A matrix subject is not a relative-clause head merely
+                # because another clause follows it ("Alice said he left").
+                # Permit non-shared heads only in object/oblique positions.
+                if not shared_head_subject and role not in {"obj", "obl", "nmod"}:
+                    continue
                 embedded_gap_roles = {
                     (item.grammatical_role or "").split(":", 1)[0]
                     for item in embedded_event.participants
