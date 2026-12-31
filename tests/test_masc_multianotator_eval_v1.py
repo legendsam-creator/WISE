@@ -508,6 +508,7 @@ def test_utf16_masc_readme_maps_sense_inventory_entries():
         "annotators: 107, 108\n"
         "senses, chance-n:\n"
         "masc_sense_id | wn_sensenum | wn_sense\n"
+        "-------------------------------------------\n"
         "1 | 2 | first gloss\n"
         "2 | 5 | second gloss\n"
         "999 | 999 | GLOB\n"
