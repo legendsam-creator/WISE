@@ -98,6 +98,7 @@ def _xml_summary(name: str, raw: bytes) -> dict:
     return {
         "path": name,
         "sha256": digest,
+        "source_anchor_structure": _source_anchor_structure(raw),
         "orig_text_structure": _orig_text_structure(raw) if any(
             _local_name(element.tag) == "f"
             and (element.attrib.get("name") or element.attrib.get("key") or "").casefold() == "orig-text"
@@ -153,6 +154,61 @@ def _feature_scalar(element: ET.Element) -> str | None:
         values.append(element.text.strip())
     unique = list(dict.fromkeys(values))
     return unique[0] if len(unique) == 1 else None
+
+
+def _source_anchor_structure(raw: bytes) -> dict:
+    """Summarize document-path/character-span links without exporting paths."""
+    root = ET.fromstring(raw)
+    records = []
+    widths = Counter()
+    path_refs = set()
+    missing_path = missing_start = missing_end = 0
+    for fs in (element for element in root.iter() if _local_name(element.tag) == "fs"):
+        direct = {}
+        for child in list(fs):
+            if _local_name(child.tag) != "f":
+                continue
+            feature = child.attrib.get("name") or child.attrib.get("key") or ""
+            if feature:
+                direct.setdefault(feature.casefold(), []).append(_feature_scalar(child))
+        paths = [x for x in direct.get("path", []) if x]
+        paths.extend(
+            x for x in direct.get("orig-text-location", []) if x
+        )
+        starts = [x for x in direct.get("orig-start", []) if x and x.isdigit()]
+        ends = [x for x in direct.get("orig-end", []) if x and x.isdigit()]
+        path_value = paths[0] if paths else None
+        start = int(starts[0]) if starts else None
+        end = int(ends[0]) if ends else None
+        if path_value:
+            path_refs.add(hashlib.sha256(path_value.encode("utf-8")).hexdigest())
+        else:
+            missing_path += 1
+        if start is None:
+            missing_start += 1
+        if end is None:
+            missing_end += 1
+        if path_value and start is not None and end is not None and end >= start:
+            records.append((path_value, start, end))
+            width = end - start
+            widths[
+                "0" if width == 0 else
+                "1-8" if width <= 8 else
+                "9-24" if width <= 24 else
+                "25-64" if width <= 64 else "65+"
+            ] += 1
+    return {
+        "feature_structures_seen": sum(
+            1 for element in root.iter() if _local_name(element.tag) == "fs"
+        ),
+        "source_path_ref_count": len(path_refs),
+        "records_with_source_path_and_valid_span": len(records),
+        "records_missing_source_path": missing_path,
+        "records_missing_orig_start": missing_start,
+        "records_missing_orig_end": missing_end,
+        "span_width_buckets": dict(sorted(widths.items())),
+        "duplicate_path_span_records": len(records) - len(set(records)),
+    }
 
 
 def _orig_text_structure(raw: bytes) -> dict:
@@ -498,6 +554,29 @@ def inspect_archive(path: str) -> dict:
             for key, value in sorted(aggregate_feature_classes.items())
         },
         "xml_files": xml_summaries,
+        "xml_source_anchor_structure_totals": {
+            "feature_structures_seen": sum(
+                x["source_anchor_structure"]["feature_structures_seen"] for x in xml_summaries
+            ),
+            "source_path_ref_count": sum(
+                x["source_anchor_structure"]["source_path_ref_count"] for x in xml_summaries
+            ),
+            "records_with_source_path_and_valid_span": sum(
+                x["source_anchor_structure"]["records_with_source_path_and_valid_span"] for x in xml_summaries
+            ),
+            "records_missing_source_path": sum(
+                x["source_anchor_structure"]["records_missing_source_path"] for x in xml_summaries
+            ),
+            "records_missing_orig_start": sum(
+                x["source_anchor_structure"]["records_missing_orig_start"] for x in xml_summaries
+            ),
+            "records_missing_orig_end": sum(
+                x["source_anchor_structure"]["records_missing_orig_end"] for x in xml_summaries
+            ),
+            "duplicate_path_span_records": sum(
+                x["source_anchor_structure"]["duplicate_path_span_records"] for x in xml_summaries
+            ),
+        },
         "xml_orig_text_structure_totals": {
             "orig_text_occurrence_count": sum(
                 x["orig_text_structure"]["orig_text_occurrence_count"] for x in xml_summaries
