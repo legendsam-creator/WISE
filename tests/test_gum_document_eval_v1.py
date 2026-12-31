@@ -18,7 +18,7 @@ def _write_gum_doc(root: Path, doc_id: str):
         "1-3\t13-14\t.\t_\t_\t_\t_\t_\t_\t",
         "",
         "#Text=She waited.",
-        "2-1\t15-18\tShe\tperson[2]\tgiv[2]\tsssss[2]\tAlice[2]\tcoref\t1-1[1_1]\t",
+        "2-1\t15-18\tShe\tperson[2]\tgiv[2]\tsssss[2]\tAlice[2]\tcoref\t1-1[1_2]\t",
         "2-2\t19-25\twaited\t_\t_\t_\t_\t_\t_\t",
         "2-3\t25-26\t.\t_\t_\t_\t_\t_\t_\t",
         "",
