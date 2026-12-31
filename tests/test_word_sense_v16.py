@@ -1009,3 +1009,38 @@ def test_batched_pos_correctness_probabilities_rejects_bad_shapes():
         assert str(error) == "batch_size must be positive"
     else:
         raise AssertionError("expected non-positive batch size to be rejected")
+
+
+
+def test_sparse_sense_model_compact_roundtrip_preserves_predictions():
+    graph = _graph()
+    train = [
+        _example(f"finance-{i}", "press_reportage", "finance",
+                 ["w:deposit", "w:loan"], ["deposit", "loan"])
+        for i in range(5)
+    ] + [
+        _example(f"river-{i}", "fiction_general", "river",
+                 ["w:water", "w:shore"], ["water", "shore"])
+        for i in range(3)
+    ]
+    model = SparseSenseDisambiguator()
+    model.fit(train, graph)
+    payload = model.to_compact_dict()
+    restored = SparseSenseDisambiguator.from_compact_dict(payload)
+    sample = _example(
+        "heldout-river", "learned", "river",
+        ["w:water", "w:shore"], ["water", "shore"],
+    )
+    original = model.predict(sample, graph, method="contextual_log_odds")
+    loaded = restored.predict(sample, graph, method="contextual_log_odds")
+    assert loaded.ranked_synsets == original.ranked_synsets
+    assert restored.fit_stats == model.fit_stats
+    assert "finance-0" not in repr(payload)
+
+
+def test_sparse_sense_model_compact_loader_rejects_corrupt_counts():
+    model = SparseSenseDisambiguator()
+    payload = model.to_compact_dict()
+    payload["sense_counts"] = [["bank", "n", [["finance", 0]]]]
+    with pytest.raises(ValueError, match="count entry"):
+        SparseSenseDisambiguator.from_compact_dict(payload)

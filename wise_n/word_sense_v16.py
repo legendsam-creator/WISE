@@ -1157,6 +1157,134 @@ class SparseSenseDisambiguator:
         self.fit_stats = dict(stats)
         return self.fit_stats
 
+    def to_compact_dict(self) -> dict[str, Any]:
+        """Export fitted aggregate counts without source text or document IDs."""
+        def nested_counter_rows(mapping, key_size):
+            rows = []
+            for key in sorted(mapping):
+                values = mapping[key]
+                rows.append([*key, [[name, int(count)] for name, count in sorted(values.items())]])
+            return rows
+
+        def scalar_counter_rows(mapping):
+            return [[*key, int(value)] for key, value in sorted(mapping.items())]
+
+        return {
+            "schema": "WISE.SparseSenseDisambiguator.v1",
+            "alpha": self.alpha,
+            "sense_counts": nested_counter_rows(self.sense_counts, 2),
+            "feature_counts": nested_counter_rows(self.feature_counts, 3),
+            "feature_totals": scalar_counter_rows(self.feature_totals),
+            "document_feature_counts": nested_counter_rows(self.document_feature_counts, 3),
+            "document_feature_totals": scalar_counter_rows(self.document_feature_totals),
+            "global_document_feature_counts": nested_counter_rows(self.global_document_feature_counts, 2),
+            "global_document_totals": scalar_counter_rows(self.global_document_totals),
+            "genre_sense_counts": nested_counter_rows(self.genre_sense_counts, 3),
+            "genre_document_totals": scalar_counter_rows(self.genre_document_totals),
+            "genre_feature_counts": nested_counter_rows(self.genre_feature_counts, 3),
+            "genre_sense_feature_counts": nested_counter_rows(self.genre_sense_feature_counts, 4),
+            "vocabularies": [[*key, sorted(values)] for key, values in sorted(self.vocabularies.items())],
+            "training_keys": [list(key) for key in sorted(self.training_keys)],
+            "fit_stats": {key: int(value) for key, value in sorted(self.fit_stats.items())},
+        }
+
+    @classmethod
+    def from_compact_dict(cls, payload: dict) -> "SparseSenseDisambiguator":
+        """Load bounded aggregate counts after strict schema and shape validation."""
+        if not isinstance(payload, dict) or payload.get("schema") != "WISE.SparseSenseDisambiguator.v1":
+            raise ValueError("unsupported sparse sense model schema")
+        alpha = payload.get("alpha")
+        if isinstance(alpha, bool) or not isinstance(alpha, (int, float)):
+            raise ValueError("invalid sparse sense model alpha")
+        model = cls(float(alpha))
+
+        def read_nested(name, key_size, destination):
+            rows = payload.get(name)
+            if not isinstance(rows, list) or len(rows) > 2_000_000:
+                raise ValueError(f"invalid or oversized {name} inventory")
+            seen = set()
+            for row in rows:
+                if not isinstance(row, list) or len(row) != key_size + 1:
+                    raise ValueError(f"invalid {name} row")
+                key = tuple(row[:key_size])
+                values = row[-1]
+                if (not all(isinstance(part, str) and part for part in key)
+                        or key in seen or not isinstance(values, list)):
+                    raise ValueError(f"invalid or duplicate {name} key")
+                seen.add(key)
+                counter = Counter()
+                for pair in values:
+                    if (not isinstance(pair, list) or len(pair) != 2
+                            or not isinstance(pair[0], str) or not pair[0]
+                            or isinstance(pair[1], bool) or not isinstance(pair[1], int)
+                            or pair[1] < 1 or pair[0] in counter):
+                        raise ValueError(f"invalid {name} count entry")
+                    counter[pair[0]] = pair[1]
+                destination[key] = counter
+
+        def read_scalars(name, destination):
+            rows = payload.get(name)
+            if not isinstance(rows, list) or len(rows) > 2_000_000:
+                raise ValueError(f"invalid or oversized {name} inventory")
+            seen = set()
+            for row in rows:
+                if not isinstance(row, list) or len(row) < 2:
+                    raise ValueError(f"invalid {name} row")
+                key, value = tuple(row[:-1]), row[-1]
+                if (not all(isinstance(part, str) and part for part in key)
+                        or key in seen or isinstance(value, bool)
+                        or not isinstance(value, int) or value < 1):
+                    raise ValueError(f"invalid or duplicate {name} count")
+                seen.add(key)
+                destination[key] = value
+
+        read_nested("sense_counts", 2, model.sense_counts)
+        read_nested("feature_counts", 3, model.feature_counts)
+        read_scalars("feature_totals", model.feature_totals)
+        read_nested("document_feature_counts", 3, model.document_feature_counts)
+        read_scalars("document_feature_totals", model.document_feature_totals)
+        read_nested("global_document_feature_counts", 2, model.global_document_feature_counts)
+        read_scalars("global_document_totals", model.global_document_totals)
+        read_nested("genre_sense_counts", 3, model.genre_sense_counts)
+        read_scalars("genre_document_totals", model.genre_document_totals)
+        read_nested("genre_feature_counts", 3, model.genre_feature_counts)
+        read_nested("genre_sense_feature_counts", 4, model.genre_sense_feature_counts)
+
+        vocabularies = payload.get("vocabularies")
+        if not isinstance(vocabularies, list) or len(vocabularies) > 2_000_000:
+            raise ValueError("invalid or oversized vocabulary inventory")
+        for row in vocabularies:
+            if (not isinstance(row, list) or len(row) != 3
+                    or not all(isinstance(part, str) and part for part in row[:2])
+                    or not isinstance(row[2], list)
+                    or any(not isinstance(value, str) or not value for value in row[2])):
+                raise ValueError("invalid sparse sense vocabulary row")
+            key = tuple(row[:2])
+            if key in model.vocabularies or len(set(row[2])) != len(row[2]):
+                raise ValueError("duplicate sparse sense vocabulary")
+            model.vocabularies[key] = set(row[2])
+
+        training_keys = payload.get("training_keys")
+        if (not isinstance(training_keys, list)
+                or any(not isinstance(row, list) or len(row) != 2
+                       or not all(isinstance(value, str) and value for value in row)
+                       for row in training_keys)):
+            raise ValueError("invalid sparse sense training-key inventory")
+        model.training_keys = {tuple(row) for row in training_keys}
+        if len(model.training_keys) != len(training_keys):
+            raise ValueError("duplicate sparse sense training key")
+        if model.training_keys != set(model.sense_counts):
+            raise ValueError("sparse sense training keys do not match sense counts")
+
+        fit_stats = payload.get("fit_stats")
+        if (not isinstance(fit_stats, dict)
+                or any(not isinstance(key, str) or not key
+                       or isinstance(value, bool) or not isinstance(value, int) or value < 0
+                       for key, value in fit_stats.items())):
+            raise ValueError("invalid sparse sense fit statistics")
+        model.fit_stats = dict(fit_stats)
+        return model
+
     def _empty(
         self,
         example: WordSenseExample,
