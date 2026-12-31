@@ -292,3 +292,38 @@ The next research stage is specified in [the v1.6 open-English research plan](do
 ## WISE-N v1.6-B — SemCor word-sense-selection prototype
 
 The `development` branch now contains an initial non-neural contextual WSD prototype. It compares most-frequent-sense, WordNet gloss overlap and sparse contextual Naive Bayes using document-held-out SemCor annotations aligned to Open English WordNet 2026. Confidence thresholds are selected on the development split, not the held-out test split. The CI job uploads aggregate metrics only; the corpus text is not committed or distributed by WISE. See [the v1.6-B evaluation protocol](docs/WISE-N-v1.6-semcor-wsd.md). This stage does not establish universal or human-level word-sense selection.
+
+
+---
+
+## WISE-N structured intelligence, practical judgment and mathematics v0.1
+
+Research implementation: [`research/wisdom-mathematical-reasoning-v0.1`](https://github.com/legendsam-creator/WISE/tree/research/wisdom-mathematical-reasoning-v0.1).
+
+This branch adds three bounded reasoning components alongside the language
+system:
+
+- `wise_n/mathematics.py`: exact rational arithmetic, polynomial simplification,
+  linear/quadratic equations, polynomial differentiation/integration, and an
+  exact binomial probability primitive. Inputs use a whitelisted expression
+  parser; arbitrary Python execution is not allowed.
+- `wise_n/wisdom.py`: evidence-aware decision analysis with explicit criteria,
+  hard thresholds, scenarios, expected and worst-case utility, Pareto
+  comparisons, risk sensitivity, and abstention when evidence or separation
+  is insufficient.
+- `wise_n/cognition.py`: structured deduction/induction/abduction/analogy
+  traces and an auditor for provenance, counterexamples, falsification tests,
+  dependencies, and overconfident conclusions.
+- `wise_n/intelligence.py`: a common entry point for the three services.
+
+The new versioned tasks are `WISE.MathProblem.v1` and
+`WISE.DecisionProblem.v1`. Both remain non-executable through the existing
+`WorldTaskExecutor`; existing language, TaskIR and verification contracts are
+preserved.
+
+This is a research foundation, not a claim of general intelligence, universal
+wisdom, unrestricted mathematics, or natural-language math-word-problem
+understanding. Scope, assumptions and next acceptance gates are documented in
+[`docs/WISE-N-wisdom-mathematics-v0.1.md`](docs/WISE-N-wisdom-mathematics-v0.1.md).
+The branch has focused tests and a full-suite GitHub Actions workflow at
+`.github/workflows/wise-n-wisdom-math-v01.yml`.
