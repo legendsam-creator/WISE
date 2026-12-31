@@ -141,6 +141,7 @@ class EvidenceAudit:
     candidate_claim_count: int
     candidate_evidence_ids: tuple[str, ...]
     orphan_evidence_ids: tuple[str, ...]
+    orphan_evidence_kinds: tuple[tuple[str, int], ...]
     evidence_kind_counts: tuple[tuple[str, int], ...]
     evidence_source_counts: tuple[tuple[str, int], ...]
 
@@ -609,6 +610,12 @@ class UtteranceRuleReasoner:
             for item in derived
             for evidence_id in item.evidence_ids
         }
+        orphan_evidence_ids = set(projected.evidence_by_id) - referenced_ids
+        orphan_kinds: dict[str, int] = {}
+        for evidence_id in orphan_evidence_ids:
+            kind = projected.evidence_by_id[evidence_id].kind
+            orphan_kinds[kind] = orphan_kinds.get(kind, 0) + 1
+
         evidence_audit = EvidenceAudit(
             input_evidence_count=len(meaning.evidence),
             referenced_evidence_count=len(referenced_ids & set(projected.evidence_by_id)),
@@ -621,9 +628,8 @@ class UtteranceRuleReasoner:
             ),
             candidate_claim_count=len(projected.candidate_claims),
             candidate_evidence_ids=tuple(sorted(candidate_evidence_ids)),
-            orphan_evidence_ids=tuple(sorted(
-                set(projected.evidence_by_id) - referenced_ids
-            )),
+            orphan_evidence_ids=tuple(sorted(orphan_evidence_ids)),
+            orphan_evidence_kinds=tuple(sorted(orphan_kinds.items())),
             evidence_kind_counts=tuple(sorted(evidence_kind_counts.items())),
             evidence_source_counts=tuple(sorted(evidence_source_counts.items())),
         )
