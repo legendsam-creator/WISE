@@ -198,6 +198,10 @@ def main():
     cli.add_argument("--top-k", type=int, default=4)
     cli.add_argument("--max-chart-items", type=int, default=20000)
     cli.add_argument("--max-tokens", type=int, default=80)
+    cli.add_argument(
+        "--parser-mode", choices=("bounded_forest", "exact_viterbi"),
+        default="bounded_forest",
+    )
     args = cli.parse_args()
     rows, parse_failures = load_archive(Path(args.archive))
     train = [row for row in rows if row.split == "train"]
