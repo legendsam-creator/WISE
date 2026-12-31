@@ -954,14 +954,14 @@ def _clause_links(
                 for item in between_right
             ):
                 continue
-            def has_clause_argument(event_id: str) -> bool:
-                event = event_by_id.get(event_id)
-                return bool(event and any(
-                    (participant.grammatical_role or "").split(":", 1)[0]
-                    in {"nsubj", "csubj", "obj"}
-                    for participant in event.participants
-                ))
-            if not (has_clause_argument(left[0]) and has_clause_argument(right[0])):
+            left_subjects = event_subject_ids(left[0])
+            right_subjects = event_subject_ids(right[0])
+            shared_subjects = left_subjects.intersection(right_subjects)
+            # A clause coordination needs subject structure on both sides:
+            # either an overt shared controller or independently represented
+            # subjects. Objects alone are not evidence that two predicates
+            # form coordinated clauses.
+            if not (shared_subjects or (left_subjects and right_subjects)):
                 continue
 
         # Do not create an attachment across a hard punctuation boundary.
@@ -993,6 +993,28 @@ def _clause_links(
             end=int(token.end),
             source_ref=f"utterance:{meaning.utterance_id}",
         ))
+        link_evidence_ids = [evidence]
+        if relation == "coordinate_clause_candidate":
+            subject_evidence_kind = (
+                "shared_subject_inheritance" if shared_subjects
+                else "independent_clause_subjects"
+            )
+            subject_evidence_value = ",".join(sorted(
+                shared_subjects or (left_subjects | right_subjects)
+            ))
+            link_evidence_ids.append(add_evidence(MeaningEvidence(
+                evidence_id=_stable_id(
+                    "evidence-coordination-subjects", meaning.utterance_id,
+                    source_event, target_event, token.index, subject_evidence_kind,
+                ),
+                kind=subject_evidence_kind,
+                value=subject_evidence_value,
+                source="wise_document_clause_composer",
+                confidence=min(0.82, confidence + 0.12),
+                start=min(int(left[1].start), int(right[1].start)),
+                end=max(int(left[1].end), int(right[1].end)),
+                source_ref=f"utterance:{meaning.utterance_id}",
+            )))
         links.append(ClauseLink(
             link_id=_stable_id("clause-link", meaning.utterance_id, source_event, target_event, relation, token.index),
             source_event_id=source_event,
@@ -1000,7 +1022,7 @@ def _clause_links(
             relation=relation,
             marker=marker,
             confidence=confidence,
-            evidence_ids=(evidence,),
+            evidence_ids=tuple(link_evidence_ids),
         ))
 
     # Reduced relative clauses have no overt relative marker ("students
