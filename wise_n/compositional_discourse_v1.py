@@ -1570,23 +1570,25 @@ def _clause_links(
                     in {"nsubj", "csubj", "obj"}
                     for participant in event.participants
                 ))
-            # A clause-level conjunction needs actual clause evidence,
-            # not merely two event frames with objects. Requiring an aligned
-            # shared subject or distinct overt subjects removes noun-list,
-            # adjunct-preposition and gerund-complement joins.
-            if not (shared_subject_supported or independent_subject_supported):
-                continue
-            if not (
-                event_has_finite_support(left[1])
-                and event_has_finite_support(right[1])
-            ):
-                continue
+            # Distinct overt subjects are strong clause evidence even when
+            # local morphology is uncertain. Shared-subject coordination is
+            # more ambiguous, so require finite support on both predicates.
+            # With no recoverable subject pattern, retain only a low-confidence
+            # hypothesis when both event endpoints are finite.
+            left_finite = event_has_finite_support(left[1])
+            right_finite = event_has_finite_support(right[1])
             if not (has_clause_argument(left[0]) and has_clause_argument(right[0])):
                 continue
-            if shared_subject_supported:
-                confidence = min(0.88, confidence + 0.18)
-            else:
+            if independent_subject_supported:
                 confidence = min(0.82, confidence + 0.12)
+            elif shared_subject_supported:
+                if not (left_finite and right_finite):
+                    continue
+                confidence = min(0.88, confidence + 0.18)
+            elif left_finite and right_finite:
+                confidence = min(confidence, 0.42)
+            else:
+                continue
 
         # Do not create an attachment across a hard punctuation boundary.
         lo, hi = sorted((int(left[1].index), int(right[1].index)))
