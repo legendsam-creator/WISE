@@ -136,6 +136,8 @@ class SharedSemanticSystemV1:
         document_id: str = "document",
         paragraph_breaks: Sequence[int] = (),
         candidate_budget: int = 7,
+        source_text: str | None = None,
+        utterance_spans: Sequence[tuple[int, int]] | None = None,
     ) -> SharedDocumentResult:
         """Interpret caller-delimited utterances, then compose discourse.
 
@@ -155,6 +157,8 @@ class SharedSemanticSystemV1:
             document_id=document_id,
             paragraph_breaks=paragraph_breaks,
             candidate_budget=candidate_budget,
+            source_text=source_text,
+            utterance_spans=utterance_spans,
         )
         return SharedDocumentResult(
             document=document,

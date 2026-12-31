@@ -171,13 +171,9 @@ class PassageQuestionReasonerV1:
             return self._abstain(q, "insufficient_passage_evidence",
                                  "No unique answer is licensed by a selected event, a supported semantic role and traceable source evidence.")
         utterance, mention, ids, _ = values[0]
-        # Document offsets are deterministic because utterances are joined by one newline.
-        offset = 0
-        for item in document.utterances:
-            if item.utterance_id == utterance.utterance_id:
-                break
-            offset += len(item.text) + 1
-        start, end = offset + mention.start, offset + mention.end
+        # Use the original source paragraph offsets, not reconstructed joins.
+        utterance_start, _ = document.source_span_for_utterance(utterance.utterance_id)
+        start, end = utterance_start + mention.start, utterance_start + mention.end
         return PassageAnswer(
             schema=self.schema, status="answered", question=q,
             answer=mention.surface,
