@@ -444,8 +444,9 @@ def _sparse_categorical_validation_diagnostics(
     adapter: SparseCategoricalCorpusAdapter,
     model: Mapping[str, Any],
     examples: tuple[LearningExperience, ...],
+    training_examples: tuple[LearningExperience, ...] = (),
 ) -> dict[str, Any]:
-    """Report train/dev label and feature coverage without exporting text features."""
+    """Report label confusion and exact-feature collisions without exporting features."""
     train_labels = model.get("labels", {})
     train_documents = model.get("documents", {})
     supported = {
@@ -454,8 +455,16 @@ def _sparse_categorical_validation_diagnostics(
     }
     vocabulary = set(str(x) for x in model.get("vocabulary", ()))
     by_label: dict[str, Counter[str]] = defaultdict(Counter)
+    confusion: Counter[tuple[str, str]] = Counter()
+    feature_signatures: dict[str, Counter[str]] = defaultdict(Counter)
     feature_occurrences = seen_feature_occurrences = 0
     examples_with_seen_features = 0
+
+    for item in training_examples:
+        signature = canonical_json(sorted({
+            str(value) for value in item.inputs.get("features", ()) if str(value)
+        }))
+        feature_signatures[signature][canonical_json(item.target)] += 1
 
     for item in examples:
         gold = canonical_json(item.target)
@@ -473,8 +482,10 @@ def _sparse_categorical_validation_diagnostics(
 
         prediction = adapter.predict(model, item.inputs)
         if prediction is not None:
+            predicted = canonical_json(prediction)
             stats["answered"] += 1
-            if canonical_json(prediction) == gold:
+            confusion[(gold, predicted)] += 1
+            if predicted == gold:
                 stats["correct"] += 1
 
     per_label = []
@@ -499,6 +510,16 @@ def _sparse_categorical_validation_diagnostics(
             ),
         })
 
+    collision_signatures = [
+        (signature, labels) for signature, labels in feature_signatures.items()
+        if len(labels) > 1
+    ]
+    confusion_pairs = [
+        {"gold": json.loads(gold), "predicted": json.loads(predicted), "count": count}
+        for (gold, predicted), count in confusion.most_common(40)
+        if gold != predicted
+    ]
+
     return {
         "training_label_classes": len(train_labels),
         "training_labels_meeting_document_support": len(supported),
@@ -522,6 +543,12 @@ def _sparse_categorical_validation_diagnostics(
             len(examples) - examples_with_seen_features
         ),
         "per_label": per_label,
+        "answered_confusion_pairs_top40": confusion_pairs,
+        "training_exact_feature_signature_count": len(feature_signatures),
+        "training_exact_feature_signature_collision_count": len(collision_signatures),
+        "training_examples_in_colliding_signatures": sum(
+            sum(labels.values()) for _, labels in collision_signatures
+        ),
         "feature_values_exported": False,
         "source_text_exported": False,
     }
@@ -590,6 +617,7 @@ def _objective_comparisons(
         elif isinstance(learner_adapter, SparseCategoricalCorpusAdapter):
             fit_diagnostics = _sparse_categorical_validation_diagnostics(
                 learner_adapter, learner_run.model, development_examples,
+                store.experiences(objective, "train"),
             )
         record.update({
             "status": "evaluated",
