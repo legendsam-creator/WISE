@@ -135,6 +135,9 @@ class EvidenceAudit:
     referenced_evidence_count: int
     truth_bearing_fact_count: int
     truth_bearing_evidence_ids: tuple[str, ...]
+    derived_fact_count: int
+    derived_evidence_ids: tuple[str, ...]
+    derived_facts_without_evidence_count: int
     candidate_claim_count: int
     candidate_evidence_ids: tuple[str, ...]
     orphan_evidence_ids: tuple[str, ...]
@@ -601,11 +604,21 @@ class UtteranceRuleReasoner:
             evidence_kind_counts[item.kind] = evidence_kind_counts.get(item.kind, 0) + 1
             evidence_source_counts[item.source] = evidence_source_counts.get(item.source, 0) + 1
 
+        derived_evidence_ids = {
+            evidence_id
+            for item in derived
+            for evidence_id in item.evidence_ids
+        }
         evidence_audit = EvidenceAudit(
             input_evidence_count=len(meaning.evidence),
             referenced_evidence_count=len(referenced_ids & set(projected.evidence_by_id)),
             truth_bearing_fact_count=len(projected.provenance),
             truth_bearing_evidence_ids=tuple(sorted(truth_evidence_ids)),
+            derived_fact_count=len(derived),
+            derived_evidence_ids=tuple(sorted(derived_evidence_ids)),
+            derived_facts_without_evidence_count=sum(
+                not item.evidence_ids for item in derived
+            ),
             candidate_claim_count=len(projected.candidate_claims),
             candidate_evidence_ids=tuple(sorted(candidate_evidence_ids)),
             orphan_evidence_ids=tuple(sorted(
