@@ -66,6 +66,7 @@ def evaluate(records: Iterable[dict], analyzer: EnglishLinguisticTransfer) -> di
     speech_correct = speech_total = 0
     ambiguous_pred: set[tuple] = set()
     ambiguous_gold: set[tuple] = set()
+    ambiguous_sources: set[tuple] = set()
     pronoun_total = pronoun_covered = 0
     document_count = utterance_count = 0
 
@@ -121,6 +122,7 @@ def evaluate(records: Iterable[dict], analyzer: EnglishLinguisticTransfer) -> di
                     ):
                         pronoun_covered += 1
                     if len(gold_link["antecedents"]) > 1:
+                        ambiguous_sources.add((uid, src[0], src[1]))
                         for antecedent in gold_link["antecedents"]:
                             target_index = int(antecedent["utterance_index"])
                             target_span = tuple(antecedent["span"])
@@ -163,9 +165,13 @@ def evaluate(records: Iterable[dict], analyzer: EnglishLinguisticTransfer) -> di
                 is_unseen = pred is not None and pred.lemma.casefold() not in analyzer.lemma_pos
                 (unseen_clause_gold if is_unseen else seen_clause_gold).add(key)
 
-        for edge in coref_pred:
-            if edge in ambiguous_gold:
-                ambiguous_pred.add(edge)
+    ambiguous_pred = {
+        edge for edge in coref_pred
+        if (edge[0], edge[1], edge[2]) in ambiguous_sources
+    }
+    ambiguous_tp = len(ambiguous_pred & ambiguous_gold)
+    ambiguous_precision = ambiguous_tp / len(ambiguous_pred) if ambiguous_pred else 0.0
+    ambiguous_recall = ambiguous_tp / len(ambiguous_gold) if ambiguous_gold else 0.0
 
     return {
         "schema": SCHEMA,
@@ -178,10 +184,14 @@ def evaluate(records: Iterable[dict], analyzer: EnglishLinguisticTransfer) -> di
         },
         "ambiguity": {
             "multi_antecedent_gold_edges": len(ambiguous_gold),
-            "candidate_edges_recalled": len(ambiguous_pred & ambiguous_gold),
-            "candidate_recall": (
-                len(ambiguous_pred & ambiguous_gold) / len(ambiguous_gold)
-                if ambiguous_gold else 0.0
+            "candidate_edges": len(ambiguous_pred),
+            "true_positive": ambiguous_tp,
+            "candidate_precision": ambiguous_precision,
+            "candidate_recall": ambiguous_recall,
+            "candidate_f1": (
+                2 * ambiguous_precision * ambiguous_recall /
+                (ambiguous_precision + ambiguous_recall)
+                if ambiguous_precision + ambiguous_recall else 0.0
             ),
         },
         "coreference": _prf(coref_pred, coref_gold),
