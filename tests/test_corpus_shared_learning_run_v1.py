@@ -42,14 +42,14 @@ def test_ud_document_iterator_preserves_newdoc_groups(tmp_path: Path):
     path.write_text(
         "# newdoc id = source-document-A\n"
         "# sent_id = source-document-A-0001\n"
-        "1\tAlice\tAlice\tPROPN\tNNP\tNumber=Sing\t2\tnsubj\t_\t_\\n"
-        "2\tarrived\tarrive\tVERB\tVBD\tTense=Past\t0\troot\t_\t_\\n"
-        "\\n"
+        "1\tAlice\tAlice\tPROPN\tNNP\tNumber=Sing\t2\tnsubj\t_\t_\n"
+        "2\tarrived\tarrive\tVERB\tVBD\tTense=Past\t0\troot\t_\t_\n"
+        "\n"
         "# newdoc id = source-document-B\n"
         "# sent_id = source-document-B-0001\n"
-        "1\tBen\tBen\tPROPN\tNNP\tNumber=Sing\t2\tnsubj\t_\t_\\n"
-        "2\tleft\tleave\tVERB\tVBD\tTense=Past\t0\troot\t_\t_\\n"
-        "\\n",
+        "1\tBen\tBen\tPROPN\tNNP\tNumber=Sing\t2\tnsubj\t_\t_\n"
+        "2\tleft\tleave\tVERB\tVBD\tTense=Past\t0\troot\t_\t_\n"
+        "\n",
         encoding="utf-8",
     )
     docs = list(_iter_ud_documents(path))
