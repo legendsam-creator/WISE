@@ -32,6 +32,15 @@ def _id(kind: str, *parts: object) -> str:
 
 
 @dataclass(frozen=True)
+class ParagraphNode:
+    paragraph_id: str
+    start: int
+    end: int
+    utterance_ids: tuple[str, ...]
+    evidence_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class ClauseNode:
     clause_id: str
     utterance_id: str
@@ -84,6 +93,7 @@ class DocumentMeaning:
     document_id: str
     text: str
     utterances: tuple[UtteranceMeaning, ...]
+    paragraphs: tuple[ParagraphNode, ...]
     clauses: tuple[ClauseNode, ...]
     discourse_references: tuple[DiscourseReference, ...]
     speech_acts: tuple[SpeechActFrame, ...]
@@ -109,6 +119,22 @@ class DocumentMeaning:
         for item in self.evidence:
             if item.start is not None and not (0 <= item.start <= item.end <= len(self.text)):
                 raise ValueError("document evidence span is outside document text")
+        paragraph_ids = {item.paragraph_id for item in self.paragraphs}
+        if len(paragraph_ids) != len(self.paragraphs):
+            raise ValueError("document paragraph IDs must be unique")
+        flattened_paragraphs = [
+            utterance_id for paragraph in self.paragraphs
+            for utterance_id in paragraph.utterance_ids
+        ]
+        if flattened_paragraphs != [item.utterance_id for item in self.utterances]:
+            raise ValueError("paragraphs must partition utterances in document order")
+        for paragraph in self.paragraphs:
+            if not paragraph.utterance_ids:
+                raise ValueError("paragraphs cannot be empty")
+            if not (0 <= paragraph.start <= paragraph.end <= len(self.text)):
+                raise ValueError("paragraph span is outside document text")
+            if set(paragraph.evidence_ids) - set(evidence_map):
+                raise ValueError("paragraph references missing evidence")
         clause_ids = {item.clause_id for item in self.clauses}
         if len(clause_ids) != len(self.clauses):
             raise ValueError("document clause IDs must be unique")
@@ -178,6 +204,7 @@ class DocumentMeaning:
                 UtteranceMeaning.from_dict(item)
                 for item in value.get("utterances", ())
             ),
+            paragraphs=tuple(ParagraphNode(**item) for item in value.get("paragraphs", ())),
             clauses=tuple(ClauseNode(**item) for item in value.get("clauses", ())),
             discourse_references=tuple(
                 DiscourseReference(**item)
@@ -322,6 +349,7 @@ class DocumentReasoningResult:
     """
     document_id: str
     utterance_results: tuple[tuple[str, object], ...]
+    paragraphs: tuple[ParagraphNode, ...]
     clauses: tuple[ClauseNode, ...]
     discourse_references: tuple[DiscourseReference, ...]
     evidence: tuple[MeaningEvidence, ...]
@@ -343,6 +371,7 @@ def reason_document(document: DocumentMeaning, reasoner: object) -> DocumentReas
     return DocumentReasoningResult(
         document_id=document.document_id,
         utterance_results=results,
+        paragraphs=document.paragraphs,
         clauses=document.clauses,
         discourse_references=document.discourse_references,
         evidence=document.evidence,
@@ -351,7 +380,8 @@ def reason_document(document: DocumentMeaning, reasoner: object) -> DocumentReas
 
 
 def compose_document(utterances: Sequence[UtteranceMeaning], *,
-                     document_id: str = "document") -> DocumentMeaning:
+                     document_id: str = "document",
+                     paragraph_breaks: Sequence[int] = ()) -> DocumentMeaning:
     """Compose utterance graphs into a document graph with candidate-only links."""
     items = tuple(utterances)
     if not items:
@@ -364,7 +394,34 @@ def compose_document(utterances: Sequence[UtteranceMeaning], *,
         text_parts.append(item.text)
         cursor += len(item.text) + 1
     document_text = "\n".join(text_parts)
+    breaks = tuple(paragraph_breaks)
+    if any(isinstance(item, bool) or not isinstance(item, int) for item in breaks):
+        raise ValueError("paragraph breaks must be integer utterance indices")
+    if tuple(sorted(set(breaks))) != breaks or any(item <= 0 or item >= len(items) for item in breaks):
+        raise ValueError("paragraph breaks must be unique, sorted interior utterance indices")
+    starts = (0, *breaks)
+    ends = (*breaks, len(items))
     evidence: list[MeaningEvidence] = []
+    paragraphs: list[ParagraphNode] = []
+    for paragraph_index, (first, last) in enumerate(zip(starts, ends)):
+        first_utterance = items[first]
+        last_utterance = items[last - 1]
+        paragraph_id = _id("paragraph", document_id, first, last)
+        evidence_id = _id("evidence-paragraph", document_id, paragraph_id)
+        paragraph_start = offsets[first_utterance.utterance_id]
+        paragraph_end = offsets[last_utterance.utterance_id] + len(last_utterance.text)
+        evidence.append(MeaningEvidence(
+            evidence_id=evidence_id, kind="paragraph_structure",
+            value=f"paragraph_index={paragraph_index};provided_boundary",
+            source="WISE.DocumentComposition.v1", confidence=1.0,
+            start=paragraph_start, end=paragraph_end,
+            source_ref=f"paragraph:{paragraph_id}",
+        ))
+        paragraphs.append(ParagraphNode(
+            paragraph_id=paragraph_id, start=paragraph_start, end=paragraph_end,
+            utterance_ids=tuple(item.utterance_id for item in items[first:last]),
+            evidence_ids=(evidence_id,),
+        ))
     clauses: list[ClauseNode] = []
     acts, quotes = [], []
     for item in items:
@@ -436,7 +493,8 @@ def compose_document(utterances: Sequence[UtteranceMeaning], *,
 
     return DocumentMeaning(
         document_id=document_id, text=document_text, utterances=items,
-        clauses=tuple(clauses), discourse_references=tuple(references),
+        paragraphs=tuple(paragraphs), clauses=tuple(clauses),
+        discourse_references=tuple(references),
         speech_acts=tuple(acts), quote_boundaries=tuple(quotes),
         evidence=tuple(evidence),
     )
