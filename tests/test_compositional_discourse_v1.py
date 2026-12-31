@@ -23,7 +23,7 @@ def _tokens(text: str):
         "want", "wants", "retain", "leave", "work", "fail", "failed",
         "repair", "repaired", "call", "called", "ask", "asked", "wonder",
         "include", "included", "discuss", "laugh", "laughed", "run", "ran",
-        "read", "bought", "buy", "underlie",
+        "read", "bought", "buy", "underlie", "reduce", "built", "build",
     }
     auxiliaries = {"can", "could", "will", "would", "did", "do", "does", "is", "are", "was"}
     subordinators = {"that", "if", "because", "although", "when", "while", "whether", "since", "before", "after", "until"}
@@ -806,5 +806,68 @@ def test_that_complement_can_follow_a_non_question_selecting_predicate():
         item.relation == "complement_clause_candidate"
         and item.source_event_id == "e-suggest"
         and item.target_event_id == "e-improve"
+        for item in document.clause_links
+    )
+
+
+def test_in_order_to_is_a_purpose_clause_not_a_selected_verb_complement():
+    text = "They changed the design in order to reduce costs."
+    meaning = _meaning(
+        "u-purpose-in-order-to",
+        text,
+        unresolved_mentions=(("m-they-change", "They"),),
+        event_specs=(
+            ("e-change-design", "change", "changed", (("m-they-change", "nsubj"),), "asserted"),
+            ("e-reduce-costs", "reduce", "reduce", (), "asserted"),
+        ),
+    )
+    document = compose_document([meaning], token_sequences=[_tokens(text)])
+
+    assert any(
+        item.relation == "purpose_clause_candidate"
+        and item.source_event_id == "e-change-design"
+        and item.target_event_id == "e-reduce-costs"
+        for item in document.clause_links
+    )
+
+
+def test_comma_delimited_reduced_participle_can_be_an_adverbial_candidate():
+    text = "The team built a system, based on earlier research."
+    meaning = _meaning(
+        "u-reduced-adverbial-based",
+        text,
+        unresolved_mentions=(("m-team-built", "team"), ("m-research-based", "research")),
+        event_specs=(
+            ("e-build-system", "build", "built", (("m-team-built", "nsubj"),), "asserted"),
+            ("e-based-research", "base", "based", (("m-research-based", "obl"),), "asserted"),
+        ),
+    )
+    document = compose_document([meaning], token_sequences=[_tokens(text)])
+
+    assert any(
+        item.relation == "adverbial_clause_candidate"
+        and item.marker == "based"
+        and item.source_event_id == "e-build-system"
+        and item.target_event_id == "e-based-research"
+        and item.status == "hypothesized"
+        for item in document.clause_links
+    )
+
+
+def test_reduced_participial_modifier_without_comma_remains_unresolved():
+    text = "The team built a system based on research."
+    meaning = _meaning(
+        "u-reduced-adverbial-no-comma",
+        text,
+        unresolved_mentions=(("m-team-built-no-comma", "team"), ("m-research-based-no-comma", "research")),
+        event_specs=(
+            ("e-build-no-comma", "build", "built", (("m-team-built-no-comma", "nsubj"),), "asserted"),
+            ("e-based-no-comma", "base", "based", (("m-research-based-no-comma", "obl"),), "asserted"),
+        ),
+    )
+    document = compose_document([meaning], token_sequences=[_tokens(text)])
+
+    assert not any(
+        item.relation == "adverbial_clause_candidate"
         for item in document.clause_links
     )
