@@ -49,10 +49,15 @@ def _prediction(first, second):
 
 
 def test_decoder_learns_predicate_level_role_cooccurrence():
-    train = [
-        _row(f"train-{index}", "train", [("A0", 0), ("A1", 3)])
+    paired = [
+        _row(f"paired-{index}", "train", [("A0", 0), ("A1", 3)])
         for index in range(12)
     ]
+    no_role = [
+        _row(f"no-role-{index}", "train", [])
+        for index in range(12)
+    ]
+    train = paired + no_role
     decoder = PredicateRoleDecoder().fit(train)
     result = decoder.decode(_prediction("A0", "A0"))
     assert set(result) == {"A0", "A1"}
