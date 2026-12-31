@@ -2193,3 +2193,47 @@ def test_composer_consumes_separate_grammatical_clause_evidence():
         and item.target_event_id == "e-arrive-clause-evidence"
         for item in document.clause_links
     )
+
+
+
+def test_clause_linker_rejects_advcl_target_that_is_also_case_dependent():
+    text = "Researchers found including students."
+    meaning = _meaning(
+        "u-clause-target-case-role",
+        text,
+        unresolved_mentions=(("m-researchers-case-target", "Researchers"),
+                             ("m-students-case-target", "students")),
+        event_specs=(
+            ("e-find-case-target", "find", "found",
+             (("m-researchers-case-target", "nsubj"),), "asserted"),
+            ("e-include-case-target", "include", "including",
+             (("m-students-case-target", "obj"),), "asserted"),
+        ),
+    )
+    clause_evidence = replace(
+        _dependency_evidence(
+            text, "including", "found", "advcl",
+            "ev-including-advcl-target",
+        ),
+        kind="grammatical_clause",
+    )
+    case_evidence = _dependency_evidence(
+        text, "including", "students", "case",
+        "ev-including-case-target",
+    )
+    meaning = replace(meaning, evidence=(clause_evidence, case_evidence))
+    tokens = tuple(
+        replace(token, upos="VERB", morphology="VerbForm=Fin")
+        if token.surface == "found"
+        else replace(token, upos="VERB", morphology="VerbForm=Ger")
+        if token.surface == "including" else token
+        for token in _tokens(text)
+    )
+
+    document = compose_document([meaning], token_sequences=[tokens])
+
+    assert not any(
+        item.relation == "adverbial_dependency_candidate"
+        and item.target_event_id == "e-include-case-target"
+        for item in document.clause_links
+    )
