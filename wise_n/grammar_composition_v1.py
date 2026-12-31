@@ -254,7 +254,10 @@ def build_grammar_attachment_forest(
             # become attached to a temporary left-child head.
             next_governor = governor
         elif item.symbol == "START":
-            next_governor = governor
+            # START is structurally transparent, but it carries the lexical
+            # sentence head. Preserve it as governor so root-level dependent
+            # clauses (ccomp/xcomp/csubj/advcl/conj) receive their real head.
+            next_governor = item
         elif "|" in item.symbol:
             if governor is not None:
                 record_attachment(governor, item, root_id)
