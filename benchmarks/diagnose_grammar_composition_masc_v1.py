@@ -202,8 +202,6 @@ def evaluate_validation(
             or len(missed) > max_errors_per_family
         )
         per_relation[relation] = summary
-    # Rebuild the placeholder after computing relation-level examples.
-    result["per_relation"] = per_relation
     return {
         "schema": "WISE.MASCGrammarCompositionValidation.v1",
         "split": "validation",
@@ -235,7 +233,7 @@ def evaluate_validation(
         },
         "overall": _metrics(all_predicted, all_gold),
         "per_construction": result,
-        "per_relation": {},
+        "per_relation": per_relation,
         "per_relation_examples_cap": max_errors_per_family,
         "selection_guidance": (
             "Use only this validation report to change grammar induction, rule "
