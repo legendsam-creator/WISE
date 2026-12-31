@@ -412,6 +412,9 @@ class EnglishLinguisticTransfer:
             prior_is_nominal = (
                 index > sentence_start
                 and tokens[index - 1].upos in {"NOUN", "PROPN", "PRON"}
+                # Do not attach a relative clause to a PP object when the
+                # nominal is immediately preceded by its adposition.
+                and not (index >= 2 and tokens[index - 2].upos == "ADP")
             )
             has_overt_subject = (
                 right is not None
