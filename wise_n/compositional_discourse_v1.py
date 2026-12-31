@@ -761,6 +761,104 @@ def _clause_links(
             evidence_ids=(evidence,),
         ))
 
+    # Zero-marker object relatives ("I read the book I bought") have no
+    # relative pronoun for the marker pass above. Recover only a narrow,
+    # evidence-backed pattern: a nominal argument of an earlier matrix event
+    # is followed by an embedded event with its own overt subject, and there
+    # is no coordinator, subordinator, or hard punctuation between the
+    # antecedent and embedded predicate. Subject-gap relatives and ambiguous
+    # attachments remain unresolved.
+    ordered_events = sorted(
+        event_tokens.items(), key=lambda item: int(item[1].index)
+    )
+    existing_relative_pairs = {
+        (item.source_event_id, item.target_event_id)
+        for item in links if item.relation == "relative_clause_candidate"
+    }
+    for matrix_id, matrix_token in ordered_events:
+        matrix_event = event_by_id.get(matrix_id)
+        if matrix_event is None:
+            continue
+        for participant in matrix_event.participants:
+            role = (participant.grammatical_role or "").split(":", 1)[0]
+            if role not in {"obj", "obl", "nmod", "nsubj"}:
+                continue
+            antecedent = mention_by_id.get(participant.mention_id)
+            if antecedent is None or antecedent.mention_type == "predicate":
+                continue
+            if antecedent.surface.casefold().strip() in _PRONOUNS:
+                continue
+            if int(antecedent.end) <= int(matrix_token.end):
+                continue
+            for embedded_id, embedded_token in ordered_events:
+                if embedded_id == matrix_id or int(embedded_token.index) <= int(antecedent.end):
+                    continue
+                if (matrix_id, embedded_id) in existing_relative_pairs:
+                    continue
+                embedded_event = event_by_id.get(embedded_id)
+                if embedded_event is None:
+                    continue
+                subject_mentions = [
+                    mention_by_id.get(item.mention_id)
+                    for item in embedded_event.participants
+                    if (item.grammatical_role or "").split(":", 1)[0]
+                    in {"nsubj", "csubj"}
+                ]
+                subject_mentions = [
+                    item for item in subject_mentions
+                    if item is not None and item.start >= antecedent.end
+                ]
+                if not subject_mentions:
+                    continue
+                subject = min(subject_mentions, key=lambda item: item.start)
+                between = [
+                    item for item in rows
+                    if int(antecedent.end) <= int(item.start) < int(subject.start)
+                ]
+                if len(between) > 3 or any(
+                    str(getattr(item, "upos", "")).upper() in {"CCONJ", "SCONJ"}
+                    or (
+                        str(getattr(item, "upos", "")).upper() == "PUNCT"
+                        and _surface(item, meaning.text) in _HARD_BOUNDARIES
+                    )
+                    for item in between
+                ):
+                    continue
+                # Do not cross another event predicate between the nominal
+                # head and the candidate relative-clause subject.
+                if any(
+                    int(antecedent.end) <= int(other_token.start) < int(subject.start)
+                    and other_id not in {matrix_id, embedded_id}
+                    for other_id, other_token in ordered_events
+                ):
+                    continue
+                evidence = add_evidence(MeaningEvidence(
+                    evidence_id=_stable_id(
+                        "evidence-implicit-relative", meaning.utterance_id,
+                        matrix_id, embedded_id, antecedent.mention_id,
+                    ),
+                    kind="implicit_relative_clause_hypothesis",
+                    value=antecedent.surface,
+                    source="wise_document_clause_composer",
+                    confidence=0.38,
+                    start=int(antecedent.start),
+                    end=int(subject.end),
+                    source_ref=f"utterance:{meaning.utterance_id}",
+                ))
+                links.append(ClauseLink(
+                    link_id=_stable_id(
+                        "clause-link-implicit-relative", meaning.utterance_id,
+                        matrix_id, embedded_id, antecedent.mention_id,
+                    ),
+                    source_event_id=matrix_id,
+                    target_event_id=embedded_id,
+                    relation="relative_clause_candidate",
+                    marker="",
+                    confidence=0.38,
+                    evidence_ids=(evidence,),
+                ))
+                existing_relative_pairs.add((matrix_id, embedded_id))
+
     # Complement-taking predicates can embed a clause without an overt
     # complementizer ("She said he left"). Keep this as a weaker hypothesis.
     ordered_events = sorted(
