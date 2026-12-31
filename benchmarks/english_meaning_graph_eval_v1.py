@@ -476,6 +476,32 @@ def _graph_predictions(sentence: GoldSentence, meaning) -> tuple[set, set, set]:
     return predicted_predicates, predicted_attachments, predicted_roles
 
 
+def _enforce_predicted_graph_evidence_contract(meaning, reasoning) -> None:
+    """Fail the corpus benchmark if a runtime graph violates evidence safeguards."""
+    audit = reasoning.evidence_audit
+    relation_without_evidence = sum(
+        not relation.evidence_ids for relation in meaning.relations
+    )
+    violations = {}
+    if audit.orphan_evidence_ids:
+        violations["orphan_evidence_kinds"] = dict(audit.orphan_evidence_kinds)
+    if audit.derived_facts_without_evidence_count:
+        violations["derived_facts_without_evidence"] = (
+            audit.derived_facts_without_evidence_count
+        )
+    if relation_without_evidence:
+        violations["relations_without_source_evidence"] = relation_without_evidence
+    if reasoning.executable:
+        violations["executable_result"] = True
+    if reasoning.semantic_roles:
+        violations["unreviewed_semantic_roles_promoted"] = len(reasoning.semantic_roles)
+    if violations:
+        raise RuntimeError(
+            "predicted English graph violated the evidence contract: "
+            + json.dumps(violations, sort_keys=True)
+        )
+
+
 def evaluate_masc(
     sentences: tuple[GoldSentence, ...],
     analyzer: EnglishLinguisticTransfer,
@@ -523,6 +549,7 @@ def evaluate_masc(
         )
         pred, attach, roles = _graph_predictions(sentence, meanings)
         reasoning = evidence_reasoner.reason(meanings)
+        _enforce_predicted_graph_evidence_contract(meanings, reasoning)
         audit = reasoning.evidence_audit
         evidence_totals["graphs_audited"] += 1
         evidence_totals["evidence_records"] += audit.input_evidence_count
