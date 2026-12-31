@@ -577,5 +577,6 @@ def test_content_free_utterance_does_not_emit_orphan_model_snapshot_evidence():
     assert meaning.events == ()
     assert meaning.evidence == ()
     assert result.evidence_audit.orphan_evidence_ids == ()
+    assert result.evidence_audit.orphan_evidence_kinds == ()
     assert result.evidence_audit.input_evidence_count == 0
     assert result.executable is False
