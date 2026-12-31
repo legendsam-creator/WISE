@@ -340,6 +340,12 @@ def meaning_from_gold(sentence: GoldSentence) -> UtteranceMeaning:
     events: list[EventFrame] = []
     evidence: dict[str, MeaningEvidence] = {}
 
+    # Source identifiers are represented by opaque fingerprints in the graph.
+    # Raw document/sentence names stay inside the in-memory split/evaluation code.
+    source_fingerprint = opaque_id(
+        "masc-source-document-sentence", sentence.document_id, sentence.sentence_id
+    )
+
     # The normalized token reconstruction determines all exact offsets.
     offsets: list[tuple[int, int]] = []
     cursor = 0
@@ -367,7 +373,7 @@ def meaning_from_gold(sentence: GoldSentence) -> UtteranceMeaning:
             confidence=1.0,
             start=start,
             end=end,
-            source_ref=f"{sentence.document_id}:{sentence.sentence_id}:{pred.token_index}",
+            source_ref=f"masc_gold:{source_fingerprint}:predicate:{pred.token_index}",
         )
         mentions[predicate_mention_id] = MeaningMention(
             mention_id=predicate_mention_id,
@@ -427,7 +433,7 @@ def meaning_from_gold(sentence: GoldSentence) -> UtteranceMeaning:
                 start=char_start,
                 end=char_end,
                 source_ref=(
-                    f"{sentence.document_id}:{sentence.sentence_id}:"
+                    f"masc_gold:{source_fingerprint}:"
                     f"predicate:{pred.token_index}:argument:{argument_index}"
                 ),
             )
