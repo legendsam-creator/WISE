@@ -35,7 +35,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: wise-grammar-chart-parser-v1-${{ github.ref }}
+  group: wise-grammar-chart-parser-v1-full-masc-${{ github.ref }}-${{ github.sha }}
   cancel-in-progress: false
 
 jobs:
