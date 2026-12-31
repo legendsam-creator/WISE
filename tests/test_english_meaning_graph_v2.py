@@ -580,3 +580,45 @@ def test_content_free_utterance_does_not_emit_orphan_model_snapshot_evidence():
     assert result.evidence_audit.orphan_evidence_kinds == ()
     assert result.evidence_audit.input_evidence_count == 0
     assert result.executable is False
+
+
+def test_semcor_evidence_fingerprint_changes_when_scoring_parameters_change():
+    from wise_n.word_sense_v16 import SparseSenseDisambiguator, WordSenseExample
+
+    graph = _graph()
+    model = SparseSenseDisambiguator()
+    model.fit((
+        WordSenseExample(
+            document_id="parameter-train",
+            genre="news",
+            sentence_id="sentence-1",
+            token_index=1,
+            lemma="engine",
+            part_of_speech="n",
+            gold_synset_id="n-engine",
+            context_terms=("machine",),
+            context_features=("w:machine", "R1:machine"),
+        ),
+    ),), graph)
+    analyzer = _analyzer(graph)
+    first = build_utterance_meaning_v2(
+        "Nora repairs engine",
+        analyzer,
+        sense_disambiguator=model,
+        sense_model_parameters={"context_scale": 0.3, "prior_weight": 0.75},
+    )
+    second = build_utterance_meaning_v2(
+        "Nora repairs engine",
+        analyzer,
+        sense_disambiguator=model,
+        sense_model_parameters={"context_scale": 0.1, "prior_weight": 0.75},
+    )
+    first_ref = next(
+        item.source_ref for item in first.evidence
+        if item.kind == "semcor_context_model_snapshot"
+    )
+    second_ref = next(
+        item.source_ref for item in second.evidence
+        if item.kind == "semcor_context_model_snapshot"
+    )
+    assert first_ref != second_ref
