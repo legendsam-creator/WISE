@@ -79,6 +79,11 @@ def test_heldout_evaluation_reports_best_parse_and_forest_oracle_separately():
                   ["DT", "NN", "VBD", "."], [1, 2, -1, 2],
                   ["det", "nsubj", "root", "punct"], split="test")
     ]
+    heldout[0].predicates = (
+        SimpleNamespace(token_index=2, arguments=(
+            SimpleNamespace(start_token=0, end_token=1, grammatical_relation="nsubj"),
+        )),
+    )
     result = evaluate_projected_spans(parser, heldout)
 
     assert result.sentences == 1
@@ -86,6 +91,9 @@ def test_heldout_evaluation_reports_best_parse_and_forest_oracle_separately():
     assert 0.0 <= result.precision <= 1.0
     assert 0.0 <= result.recall <= 1.0
     assert 0.0 <= result.oracle_span_recall <= 1.0
+    coverage = result.argument_candidate_coverage
+    assert coverage["gold_argument_spans"] == 1
+    assert coverage["packed_forest_predicate_conditioned_span_hits"] >= 1
 
 
 def test_sentence_length_limit_is_explicit():
