@@ -834,6 +834,72 @@ def _evaluate_coreference(
         ),
     })
 
+    # Break down the resolver's errors by pronoun form. A single aggregate
+    # hides the different agreement, animacy and discourse-reference problems.
+    by_pronoun_counts: dict[str, Counter] = defaultdict(Counter)
+    for source in pronoun_ana:
+        valid_antecedents = _entity_antecedents(source, all_mentions)
+        if not valid_antecedents:
+            continue
+        pronoun = source.surface.casefold().strip(".,!?;:()[]{}\\\"'“”‘’")
+        counts = by_pronoun_counts[pronoun]
+        counts["scored"] += 1
+        options = source_status.get(source.mention_id, [])
+        if not options:
+            continue
+        counts["candidate_sources"] += 1
+        if any(
+            target is not None and target.mention_id in valid_antecedents
+            for _candidate, target in options
+        ):
+            counts["candidate_sources_with_valid_antecedent"] += 1
+        ranked = sorted(
+            options,
+            key=lambda pair: (
+                -pair[0].confidence,
+                pair[1].start_char if pair[1] is not None else 10**9,
+            ),
+        )
+        if ranked[0][1] is not None and ranked[0][1].mention_id in valid_antecedents:
+            counts["top1_correct"] += 1
+        selected_options = [
+            (candidate, target) for candidate, target in options
+            if candidate.status == "selected"
+        ]
+        if selected_options:
+            counts["selected"] += 1
+            if any(
+                target is not None and target.mention_id in valid_antecedents
+                for _candidate, target in selected_options
+            ):
+                counts["selected_correct"] += 1
+            else:
+                counts["selected_wrong"] += 1
+    metrics["by_pronoun"] = {
+        pronoun: {
+            **dict(counts),
+            "candidate_source_coverage": round(
+                counts["candidate_sources"] / counts["scored"], 4
+            ) if counts["scored"] else 0.0,
+            "candidate_recall": round(
+                counts["candidate_sources_with_valid_antecedent"] / counts["scored"], 4
+            ) if counts["scored"] else 0.0,
+            "candidate_top1_precision": round(
+                counts["top1_correct"] / counts["candidate_sources"], 4
+            ) if counts["candidate_sources"] else 0.0,
+            "candidate_top1_recall": round(
+                counts["top1_correct"] / counts["scored"], 4
+            ) if counts["scored"] else 0.0,
+            "selective_accuracy": round(
+                counts["selected_correct"] / counts["selected"], 4
+            ) if counts["selected"] else 0.0,
+            "selective_coverage": round(
+                counts["selected"] / counts["scored"], 4
+            ) if counts["scored"] else 0.0,
+        }
+        for pronoun, counts in sorted(by_pronoun_counts.items())
+    }
+
     threshold_rows = []
     for threshold in (0.50, 0.60, 0.70, 0.78, 0.85, 0.90):
         tp = fp = selected_at_threshold = 0
@@ -1253,6 +1319,43 @@ def evaluate_split(
                 quote_counts[f"{name}.{metric_name}"] += int(
                     report["quotes"][name].get(metric_name, 0)
                 )
+    pronoun_aggregate: dict[str, Counter] = defaultdict(Counter)
+    for report in document_reports:
+        for pronoun, values in report["coreference"].get("by_pronoun", {}).items():
+            counts = pronoun_aggregate[pronoun]
+            for field in (
+                "scored", "candidate_sources",
+                "candidate_sources_with_valid_antecedent",
+                "top1_correct", "selected", "selected_correct", "selected_wrong",
+            ):
+                counts[field] += int(values.get(field, 0))
+    by_pronoun_summary = {}
+    for pronoun, counts in sorted(pronoun_aggregate.items()):
+        scored = counts["scored"]
+        candidate_sources = counts["candidate_sources"]
+        selected_count = counts["selected"]
+        by_pronoun_summary[pronoun] = {
+            **dict(counts),
+            "candidate_source_coverage": round(
+                candidate_sources / scored, 4
+            ) if scored else 0.0,
+            "candidate_recall": round(
+                counts["candidate_sources_with_valid_antecedent"] / scored, 4
+            ) if scored else 0.0,
+            "candidate_top1_precision": round(
+                counts["top1_correct"] / candidate_sources, 4
+            ) if candidate_sources else 0.0,
+            "candidate_top1_recall": round(
+                counts["top1_correct"] / scored, 4
+            ) if scored else 0.0,
+            "selective_accuracy": round(
+                counts["selected_correct"] / selected_count, 4
+            ) if selected_count else 0.0,
+            "selective_coverage": round(
+                selected_count / scored, 4
+            ) if scored else 0.0,
+        }
+
     selected = coref_counts["selected_mentions"]
     coref_scored = coref_counts["scored_anaphoric_mentions"]
     correct = coref_counts["selected_correct"]
@@ -1312,6 +1415,7 @@ def evaluate_split(
         ) if coref_counts["pronominal_selected_mentions"] else 0.0,
         "nonpronominal_anaphoric_mentions": coref_counts["nonpronominal_anaphoric_mentions"],
         "first_second_person_anaphoric_mentions": coref_counts["first_second_person_anaphoric_mentions"],
+        "by_pronoun": by_pronoun_summary,
         "ambiguous_sources": coref_counts["ambiguous_sources"],
         "abstentions_without_candidates": coref_counts["abstentions_without_candidates"],
         "candidate_misses": coref_counts["candidate_misses"],
