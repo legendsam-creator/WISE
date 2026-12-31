@@ -1344,28 +1344,28 @@ def _clause_links(
                 matrix_event = event_by_id.get(matrix_id)
                 if matrix_id == target_id or matrix_event is None:
                     continue
-                # A reduced-relative antecedent cannot be the very token
-                # currently serving as the matrix predicate (e.g. "mixed
-                # classroom training"), and a copular auxiliary alone is not
-                # a reliable governor for an event-to-event ACL link.
+                # Do not let a predicate token inside the nominal antecedent
+                # itself act as the matrix governor ("mixed classroom training").
+                # A copular auxiliary alone is also too weak to anchor an ACL
+                # event-to-event link.
                 if (
                     int(antecedent.start) <= int(matrix_token.start) < int(antecedent.end)
                     or str(getattr(matrix_token, "upos", "")).upper() == "AUX"
                 ):
                     continue
-                target_participant_ids = {
-                    participant.mention_id
-                    for participant in (event_by_id.get(target_id).participants
-                                        if event_by_id.get(target_id) else ())
-                }
-                nonlocal_target_subject = any(
-                    mention_by_id.get(subject_id) is not None
-                    and mention_by_id[subject_id].end <= int(antecedent.start)
-                    for subject_id in target_subjects
-                )
-                if (
-                    antecedent.mention_id not in target_participant_ids
-                    and not nonlocal_target_subject
+                target_event_for_relative = event_by_id.get(target_id)
+                target_argument_mentions = [
+                    mention_by_id.get(participant.mention_id)
+                    for participant in (
+                        target_event_for_relative.participants
+                        if target_event_for_relative is not None else ()
+                    )
+                ]
+                if any(
+                    mention is not None
+                    and mention.mention_type != "predicate"
+                    and mention.start <= int(target_token.start) < mention.end
+                    for mention in target_argument_mentions
                 ):
                     continue
                 antecedent_roles = [
