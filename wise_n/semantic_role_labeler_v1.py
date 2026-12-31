@@ -27,7 +27,6 @@ class RoleCandidate:
     direction: str = "unknown"
     marker: str | None = None
     dependency_path: tuple[str, ...] = ()
-    argument_parent_lemma: str = ""
     argument_parent_pos: str = ""
     argument_parent_relation: str = ""
     argument_grandparent_relation: str = ""
@@ -95,7 +94,6 @@ def candidate_features(candidate: RoleCandidate) -> tuple[str, ...]:
     )
     path_signature = ">".join(path) if path else "unknown"
     path_length = str(len(path)) if len(path) <= 3 else "long"
-    parent_lemma = candidate.argument_parent_lemma.casefold() or "unknown"
     parent_pos = candidate.argument_parent_pos.upper() or "unknown"
     parent_rel = _relation_family(candidate.argument_parent_relation)
     grandparent_rel = _relation_family(candidate.argument_grandparent_relation)
@@ -118,13 +116,10 @@ def candidate_features(candidate: RoleCandidate) -> tuple[str, ...]:
         f"pred_argpos={pred}|{apos}",
         f"arg_rel={arg}|{rel}",
         f"pred_pos_rel={ppos}|{rel}",
-        f"argument_parent_lemma={parent_lemma}",
         f"argument_parent_pos={parent_pos}",
         f"argument_parent_relation={parent_rel}",
         f"argument_grandparent_relation={grandparent_rel}",
         f"path_parent={path_signature}|{parent_pos}|{parent_rel}",
-        f"pred_parent={pred}|{parent_lemma}|{parent_pos}",
-        f"parent_arg={parent_lemma}|{arg}|{apos}",
         f"parent_rel_argpos={parent_rel}|{apos}",
         f"grandparent_parent={grandparent_rel}|{parent_rel}|{parent_pos}",
     )
@@ -148,11 +143,11 @@ def _role_candidate(sentence: object, predicate: object, child: int) -> RoleCand
             predicate.token_index, child, sentence.heads,
             sentence.dependency_relations,
         ),
-        argument_parent_lemma=sentence.tokens[parent].casefold() if parent_valid else "",
         argument_parent_pos=sentence.pos[parent] if parent_valid else "",
-        argument_parent_relation=sentence.dependency_relations[child] if parent_valid else "",
-        argument_grandparent_relation=sentence.dependency_relations[parent]
-            if parent_valid and grandparent_valid else "",
+        argument_parent_relation=sentence.dependency_relations[parent]
+            if parent_valid else "",
+        argument_grandparent_relation=sentence.dependency_relations[grandparent]
+            if grandparent_valid else "",
     )
 
 
