@@ -1711,6 +1711,7 @@ class EnglishLinguisticTransfer:
             ))
 
         arguments = self._arguments(tokens)
+        clause_relations = self._clause_relations(tokens, arguments)
         features: set[str] = set()
         word_tokens = [token for token in tokens if token.upos != "PUNCT"]
         for token in word_tokens:
@@ -1726,6 +1727,11 @@ class EnglishLinguisticTransfer:
             child = tokens[argument.child_index]
             features.add(f"gram_{argument.relation}")
             features.add(f"arg_{argument.relation}_{head.lemma}_{child.lemma}")
+        for clause in clause_relations:
+            head = tokens[clause.head_index]
+            child = tokens[clause.child_index]
+            features.add(f"clause_{clause.relation}")
+            features.add(f"clause_pair_{clause.relation}_{head.lemma}_{child.lemma}")
         features.update(self._argument_reasoning_features(tokens, arguments))
         features.update(self._argument_semantic_features(tokens, arguments))
         semantic_features, grounded = self._semantic_features(tokens)
@@ -1746,6 +1752,7 @@ class EnglishLinguisticTransfer:
             morphology_count / denominator if denominator else 0.0,
             pos_count / denominator if denominator else 0.0,
             grounded / denominator if denominator else 0.0,
+            clause_relations=clause_relations,
         )
 
     def summary(self) -> dict:
@@ -1762,6 +1769,7 @@ class EnglishLinguisticTransfer:
             "ud_dependency_observations": sum(self.edge_counts.values()),
             "learned_verb_frame_lemmas": len(self.verb_occurrences),
             "learned_verb_relation_observations": sum(self.verb_relation_counts.values()),
+            "learned_verb_clause_relation_observations": sum(self.verb_clause_relation_counts.values()),
             "learned_verb_oblique_marker_observations": sum(self.verb_oblique_marker_counts.values()),
             "learned_verb_relation_child_pos_patterns": len(self.verb_relation_child_pos_counts),
             "root_pos_counts": dict(self.root_pos),
@@ -1771,6 +1779,8 @@ class EnglishLinguisticTransfer:
                 "clause_scoped_candidates": True,
                 "coordination_argument_inheritance": True,
                 "preposition_attachment_uses_verb_frame_evidence": True,
+                "clause_relation_candidates": True,
+                "clause_relation_learning": "ud_edge_frequency_and_bounded_surface_grammar",
                 "full_dependency_parser": False,
             },
             "semantic_role_index_diagnostics": self._role_index_diagnostics or {
