@@ -1113,6 +1113,9 @@ def _evaluate_clause_links(
     gold_total = predicted_total = unalignable_predictions = 0
     gold_by_relation: Counter[str] = Counter()
     predicted_by_relation: Counter[str] = Counter()
+    tp_by_relation: Counter[str] = Counter()
+    fp_by_relation: Counter[str] = Counter()
+    fn_by_relation: Counter[str] = Counter()
     error_pairs: Counter[str] = Counter()
     gold_connectors: Counter[str] = Counter()
     predicted_connectors: Counter[str] = Counter()
@@ -1225,9 +1228,14 @@ def _evaluate_clause_links(
         predicted_total += len(predicted)
         predicted_by_relation.update(edge[2] for edge in predicted)
         matched = predicted.intersection(eligible)
+        missed = eligible - predicted
+        false_positives = predicted - eligible
         tp += len(matched)
-        fp += len(predicted - eligible)
-        fn += len(eligible - predicted)
+        fp += len(false_positives)
+        fn += len(missed)
+        tp_by_relation.update(edge[2] for edge in matched)
+        fp_by_relation.update(edge[2] for edge in false_positives)
+        fn_by_relation.update(edge[2] for edge in missed)
         for item in predicted - eligible:
             error_pairs[f"pred:{item[2]}"] += 1
             marker_key = predicted_marker_by_edge.get(item, "<implicit>")
@@ -1325,6 +1333,17 @@ def _evaluate_clause_links(
                     "local_token_context": context_tokens,
                 })
     result = _metric(tp, fp, fn)
+    relation_labels = sorted(
+        set(gold_by_relation) | set(predicted_by_relation)
+    )
+    result["by_relation"] = {
+        relation: _metric(
+            tp_by_relation[relation],
+            fp_by_relation[relation],
+            fn_by_relation[relation],
+        )
+        for relation in relation_labels
+    }
     result.update({
         "gold_event_to_event_clause_edges": gold_total,
         "predicted_clause_edges": predicted_total,
