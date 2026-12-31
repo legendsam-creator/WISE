@@ -309,7 +309,8 @@ def meaning_to_rule_facts(meaning: UtteranceMeaning) -> RuleInput:
             add_candidate(
                 "mention_candidate", mention.mention_id, candidate.label,
                 candidate.candidate_id, "candidate_not_selected",
-                mention.evidence_ids, confidence=candidate.confidence,
+                candidate.evidence_ids or mention.evidence_ids,
+                confidence=candidate.confidence,
                 candidate_id=candidate.candidate_id,
             )
 
@@ -323,7 +324,8 @@ def meaning_to_rule_facts(meaning: UtteranceMeaning) -> RuleInput:
             add_candidate(
                 "predicate_sense_candidate", predicate.predicate_id,
                 candidate.label, candidate.candidate_id, "candidate_not_selected",
-                predicate.evidence_ids, confidence=candidate.confidence,
+                candidate.evidence_ids or predicate.evidence_ids,
+                confidence=candidate.confidence,
                 candidate_id=candidate.candidate_id,
             )
 
