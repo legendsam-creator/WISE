@@ -268,10 +268,6 @@ def validate_task(task: dict[str, Any]) -> None:
             if posterior > previous + 1e-12:
                 raise ValueError("meaning candidates must be ordered by descending posterior")
             previous = posterior
-            if index == 0 and abs(margin - (
-                posterior - (ranked[1].get("posterior_probability", 0.0) if len(ranked) > 1 else 0.0)
-            )) > 1e-9:
-                raise ValueError("top-candidate margin must match the first two posterior scores")
             if candidate.get("synset_id") is not None:
                 _nonempty(candidate.get("synset_id"), "candidate.synset_id")
             if candidate.get("operation") is not None:
@@ -279,8 +275,16 @@ def validate_task(task: dict[str, Any]) -> None:
             morphemes = candidate.get("morphemes", [])
             if not isinstance(morphemes, list) or any(not isinstance(item, str) or not item for item in morphemes):
                 raise ValueError("candidate.morphemes must be a list of non-empty strings")
-            # The explicit support/p posterior fields remain separate. Neither is
+            # The explicit support/posterior fields remain separate. Neither is
             # silently renamed calibrated_confidence.
+        if ranked:
+            expected_margin = ranked[0]["posterior_probability"] - (
+                ranked[1]["posterior_probability"] if len(ranked) > 1 else 0.0
+            )
+            if abs(ranked[0]["margin"] - expected_margin) > 1e-9:
+                raise ValueError("top-candidate margin must match the first two posterior scores")
+            if sum(item["posterior_probability"] for item in ranked) > 1.0 + 1e-9:
+                raise ValueError("meaning posterior mass cannot exceed 1")
         selected = task.get("selected_candidate_id")
         if selected is not None:
             _nonempty(selected, "meaning.selected_candidate_id")
