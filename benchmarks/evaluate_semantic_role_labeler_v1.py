@@ -49,18 +49,25 @@ def evaluate(model, rows):
             gold_by_child = defaultdict(set)
             for argument in predicate.arguments:
                 child = _argument_head(argument.start_token, argument.end_token, sentence.heads)
-                if child is None or sentence.heads[child] != predicate.token_index:
-                    skipped["gold_argument_not_direct_dependency_child"] += 1
+                if child is None:
+                    skipped["gold_argument_without_unique_dependency_head"] += 1
                     continue
                 gold_by_child[child].add(argument.role)
-            for child, head in enumerate(sentence.heads):
-                if head != predicate.token_index:
-                    continue
+            candidate_children = set(gold_by_child)
+            candidate_children.update(
+                child for child, head in enumerate(sentence.heads)
+                if head == predicate.token_index
+            )
+            for child in sorted(candidate_children):
                 labels = gold_by_child.get(child, set())
                 if len(labels) > 1:
                     skipped["conflicting_gold_labels"] += 1
                     continue
                 gold = next(iter(labels)) if labels else NO_ROLE
+                path = _dependency_path(
+                    predicate.token_index, child, sentence.heads,
+                    sentence.dependency_relations,
+                )
                 candidate = RoleCandidate(
                     predicate_lemma=predicate.lemma,
                     predicate_pos=sentence.pos[predicate.token_index],
@@ -69,6 +76,7 @@ def evaluate(model, rows):
                     grammatical_relation=sentence.dependency_relations[child],
                     token_distance=child - predicate.token_index,
                     direction="left" if child < predicate.token_index else "right",
+                    dependency_path=path,
                 )
                 prediction = model.predict(candidate).top_role
                 confusion[gold][prediction] += 1
@@ -124,7 +132,7 @@ def main():
     report = {
         "schema": "WISE.SemanticRoleEvaluation.v1",
         "source": "MASC-CONLL / CoNLL-2008 PropBank-NomBank predicate-argument annotations",
-        "evaluation_scope": "conditional_on_gold_predicate_and_dependency_argument_candidates",
+        "evaluation_scope": "conditional_on_gold_predicate_and_gold_argument_span_heads",
         "not_measured": [
             "predicate detection", "argument boundary discovery",
             "semantic-role calibration", "end-to-end sentence meaning accuracy",
