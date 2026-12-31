@@ -24,12 +24,20 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from human_authored_meaning_eval_v1 import (
-    build_semcor_split_summary,
-    build_split_summary,
-    load_semcor_document,
-    parse_masc_conll08,
-)
+if __package__:
+    from .human_authored_meaning_eval_v1 import (
+        build_semcor_split_summary,
+        build_split_summary,
+        load_semcor_document,
+        parse_masc_conll08,
+    )
+else:
+    from human_authored_meaning_eval_v1 import (
+        build_semcor_split_summary,
+        build_split_summary,
+        load_semcor_document,
+        parse_masc_conll08,
+    )
 
 MASC_DOWNLOAD_PAGE = "https://anc.org/data/masc/downloads/data-download/"
 SEMCOR_COMMIT = "8512d600358e22e383a777d22872b42f4487bcaf"
