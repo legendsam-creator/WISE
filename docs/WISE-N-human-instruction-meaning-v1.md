@@ -25,17 +25,21 @@ not unrestricted multi-turn discourse.
 ## Interpretation route
 
 1. A sparse non-neural intent learner predicts an open-label assistant intent.
-2. A two-stage sparse tagger first detects contiguous value spans, then
-   classifies each complete span's slot type from its value and surrounding
-   context. Gold `annot_utt` spans are used only for training labels and
-   validation/test scoring; they are never passed to inference. Each stage has
-   an independent validation precision gate.
+2. A constrained linear-chain BIO perceptron detects contiguous value spans
+   from sentence-context features. A separate sparse classifier assigns the
+   type of each whole span using its value and surrounding context. Gold
+   `annot_utt` spans are used only for training labels and validation/test
+   scoring; they are never passed to inference. Each stage has an independent
+   validation gate.
 3. The predictions are projected into the existing
    `WISE.UtteranceMeaning.v1` graph. Intent and slot values remain candidate
    interpretations with source offsets and evidence IDs.
 4. `InstructionMeaningReasoner` checks source evidence, unresolved spans and
-   high-support slot patterns observed in training. It emits a structured
-   explanation or abstains. It does not select lexical senses, infer general
+   per-intent completeness profiles learned from training. A profile is
+   supported only when the intent has at least 20 training examples and either
+   a slot type appears in at least 85% of them (with at least 20 examples), or
+   at least 85% of them are explicitly slotless. Missing or unsupported
+   profiles cause abstention. It does not select lexical senses, infer general
    world facts, create executable TaskIR, or authorize actions.
 
 The BIO span decoder permits a slot to cover multiple tokens. It preserves
@@ -80,3 +84,52 @@ training/validation only. A new independent human-authored test set is required
 before a final generalization claim; the reused MASSIVE test split remains
 diagnostic and must not be described as untouched. Success on MASSIVE is a
 measured milestone, not a claim of unrestricted English understanding.
+
+## Development results — 2026-12-31
+
+The end-to-end workflow and full repository regression suite passed on research
+commit `402a80de438e1f3e7e73cdf81beec86ac742b910` (run
+[52994892511](https://github.com/legendsam-creator/WISE/actions/runs/52994892511)).
+This means the code and benchmark execute successfully; it does not mean the
+understanding gate passed.
+
+| Measurement | Result |
+|---|---:|
+| Training examples | 11,514 |
+| Supported completeness profiles | 5 of 60 intents |
+| Supported slotless profiles | 4 |
+| Validation BIO boundary precision | 82.95% |
+| Validation BIO boundary recall | 18.14% |
+| Validation BIO boundary F1 | 29.77% |
+| Validation slot-type selective accuracy | 84.78% (46/2,012 spans accepted) |
+| Test intent coverage | 44.62% |
+| Test intent selective accuracy | 82.22% |
+| Test slot-span precision | 38.46% (5/13) |
+| Test slot-span recall | 0.18% |
+| Test slot-span F1 | 0.35% |
+| Test exact meaning-frame accuracy | 11.74% |
+| Reasoner complete-meaning coverage | 2.49% (74/2,974) |
+| Reasoner exact-frame accuracy when it accepted | 55.41% (41/74) |
+
+The precision gate was met on validation only by taking a very conservative
+boundary threshold. That operating point did not transfer: test slot recall
+fell to 0.18%. The reasoner consequently accepted only 74 test frames, and 33
+of those accepted frames were not exact. This is not reliable structured
+understanding. The reasoner abstained on 2,900 test utterances.
+
+Only five of 60 intents obtained a supported completeness profile from the
+training split. This is an important coverage limitation, not a solved
+completeness problem. A high-confidence intent prediction alone is not enough
+to infer that all required information has been understood.
+
+**Test-data caveat:** the official MASSIVE test split was run in multiple
+development iterations. It was not used for model fitting or threshold
+selection, but it is no longer a fresh blind holdout. These numbers are
+developmental diagnostics only. A new, untouched, human-authored test set is
+required before making an independent generalization claim.
+
+**Gate decision:** failed. WISE now has a reproducible raw-text-to-meaning-graph
+pipeline with evidence-linked candidates and explicit abstention. It has not
+demonstrated reliable end-to-end understanding even within MASSIVE's
+single-turn assistant-request domain, and it has not demonstrated unrestricted
+English understanding.
