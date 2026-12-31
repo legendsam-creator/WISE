@@ -15,9 +15,11 @@ def _conll_row(
     token_id, word, lemma, pos, head, relation, fillpred="_", pred="_",
     args=(),
 ):
+    # CoNLL-2008: ID FORM LEMMA GPOS PPOS SPLIT_FORM SPLIT_LEMMA
+    # PPOSS HEAD DEPREL PRED, followed by one ARG column per predicate.
     fixed = [
-        str(token_id), word, lemma, lemma, pos, pos, "_", "_",
-        str(head), str(head), relation, relation, fillpred, pred,
+        str(token_id), word, lemma, pos, pos, word, lemma, pos,
+        str(head), relation, pred if fillpred in {"Y", "YES", "1"} else "_",
     ]
     return fixed + list(args)
 
