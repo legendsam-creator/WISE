@@ -272,7 +272,10 @@ def _candidate_features(*, distance: int, role: str, role_score: float,
         "grounded": float(grounding_status == "grounded"),
         "paragraph_distance": min(max(0, paragraph_distance), 4) / 4.0,
         "future": float(future),
-        "subject_role": float(normalized_role.startswith(("nsubj", "csubj"))),
+        "subject_role": float(
+            normalized_role.startswith(("nsubj", "csubj"))
+            or normalized_role == "surface_subject_candidate"
+        ),
         "object_role": float(normalized_role.startswith(("obj", "iobj"))),
         "local_clause_boundary": float(clause_boundary),
         "mention_distance": min(max(0, distance), 20) / 20.0,
@@ -318,6 +321,34 @@ def _mention_role_prominence(utterance: UtteranceMeaning, mention_id: str) -> tu
         return "unobserved", 0.0
     score, role = max(observed, key=lambda item: item[0])
     return role, score
+
+
+def _surface_subject_support(utterance: UtteranceMeaning,
+                             mention: object) -> bool:
+    """Find a bounded name-before-predicate pattern for a candidate subject.
+
+    This is only an evidence-backed candidate cue. It does not assign a
+    grammatical role or resolve identity. The cue is intentionally narrow:
+    a later predicate must follow the mention with at most four auxiliary,
+    negation, or short adverb tokens and no intervening content noun.
+    """
+    mention_end = int(getattr(mention, "end"))
+    by_id = {item.mention_id: item for item in utterance.mentions}
+    allowed = {
+        "am", "are", "be", "been", "being", "can", "could", "did", "do",
+        "does", "had", "has", "have", "is", "may", "might", "must", "not",
+        "never", "also", "already", "just", "still", "was", "were", "will",
+        "would", "should", "shall", "then", "soon",
+    }
+    for predicate in utterance.predicates:
+        anchor = by_id.get(predicate.mention_id) if predicate.mention_id else None
+        if anchor is None or anchor.start < mention_end:
+            continue
+        between = utterance.text[mention_end:anchor.start]
+        words = re.findall(r"[A-Za-z']+", between.casefold())
+        if len(words) <= 4 and all(word in allowed for word in words):
+            return True
+    return False
 
 
 def _speech_act(utterance: UtteranceMeaning, evidence: list[MeaningEvidence],
@@ -555,7 +586,10 @@ def compose_document(utterances: Sequence[UtteranceMeaning], *,
                 background_candidates = []
                 future_candidates = []
                 for prior_index, prior_utterance, prior_mention, prior_paragraph, role, role_score in prior:
-                    if getattr(prior_mention, "mention_type", "") == "predicate":
+                    if (
+                        getattr(prior_mention, "mention_type", "") == "predicate"
+                        and role_score < 0.14
+                    ):
                         continue
                     surface = prior_mention.surface.casefold()
                     if pronoun in _PLURAL_PRONOUNS and not (
@@ -596,7 +630,6 @@ def compose_document(utterances: Sequence[UtteranceMeaning], *,
                 for future_mention in current_mentions:
                     if (
                         future_mention.start <= mention.end
-                        or future_mention.mention_type == "predicate"
                         or future_mention.surface.casefold() in _PRONOUNS
                     ):
                         continue
@@ -606,6 +639,11 @@ def compose_document(utterances: Sequence[UtteranceMeaning], *,
                     role, role_score = _mention_role_prominence(
                         utterance, future_mention.mention_id
                     )
+                    if (
+                        role_score < 0.14
+                        and _surface_subject_support(utterance, future_mention)
+                    ):
+                        role, role_score = "surface_subject_candidate", 0.14
                     if role_score < 0.14:
                         continue
                     distance = sum(
@@ -709,8 +747,14 @@ def compose_document(utterances: Sequence[UtteranceMeaning], *,
                         end=offsets[utterance.utterance_id] + mention.end,
                         source_ref=f"mention:{mention.mention_id}",
                     ))
-            if mention.mention_type != "predicate":
-                role, role_score = _mention_role_prominence(utterance, mention.mention_id)
+            role, role_score = _mention_role_prominence(utterance, mention.mention_id)
+            if (
+                role_score < 0.14
+                and mention.mention_type == "predicate"
+                and _surface_subject_support(utterance, mention)
+            ):
+                role, role_score = "surface_subject_candidate", 0.14
+            if mention.mention_type != "predicate" or role_score >= 0.14:
                 prior.append((
                     global_index, utterance, mention, current_paragraph, role, role_score
                 ))
