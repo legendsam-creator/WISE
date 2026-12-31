@@ -47,6 +47,8 @@ def main() -> int:
     cli.add_argument("--report", required=True)
     cli.add_argument("--top-k", type=int, default=8)
     cli.add_argument("--max-chart-items", type=int, default=250_000)
+    cli.add_argument("--lexical-weight", type=float, default=1.0)
+    cli.add_argument("--grammar-weight", type=float, default=1.0)
     cli.add_argument("--evaluation-split", choices=("validation", "test"), default="validation")
     args = cli.parse_args()
     sentences, parse_failures = load_archive(Path(args.archive))
@@ -60,7 +62,8 @@ def main() -> int:
     if overlap:
         raise RuntimeError("document leakage between training and evaluation")
     parser = GrammarChartParser(
-        top_k=args.top_k, max_chart_items=args.max_chart_items
+        top_k=args.top_k, max_chart_items=args.max_chart_items,
+        lexical_weight=args.lexical_weight, grammar_weight=args.grammar_weight,
     ).fit(train)
     evaluation = evaluate_projected_spans(parser, evaluation_rows)
     report = {
@@ -100,6 +103,9 @@ def main() -> int:
                 evaluation.truncated_sentences / evaluation.sentences
                 if evaluation.sentences else 0.0
             ),
+            "best_parse_missed_spans_by_label": dict(evaluation.best_missed_by_label),
+            "forest_missed_spans_by_label": dict(evaluation.forest_missed_by_label),
+            "best_parse_extra_spans_by_label": dict(evaluation.best_extra_by_label),
         },
         "source_parse_failures": parse_failures,
         "raw_text_in_report": False,
