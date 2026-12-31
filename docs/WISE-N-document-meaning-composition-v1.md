@@ -143,30 +143,45 @@ pronoun linking, not a full-document coreference benchmark. The repository
 license is Apache-2.0; underlying Wikipedia source text retains its applicable
 CC BY-SA terms. The workflow downloads development and validation partitions
 transiently, exports aggregate metrics only, and trains only on the pinned UD
-English Web Treebank training partition. No GAP examples are used for training.
+English Web Treebank training partition. GAP examples are not used to train
+the linguistic-transfer analyzer; the GAP development split is used only for
+the separate compact candidate-ranker asset.
 The GENTLE partition was excluded because its declared CC BY-NC-SA license is
 not compatible with the project's intended commercial-use constraints.
 
-| Partition | Examples | Gold candidate pairs | F1 | Precision | Recall | Gold name-span detection | Future gold-pair coverage |
+| Partition / policy | Examples | Gold candidate pairs | F1 | Precision | Recall | Gold name-span detection | Future gold-pair coverage |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Development | 2,000 | 1,799 | 50.68% | 47.85% | 53.86% | 99.94% | 31.73% (112/353) |
-| Validation | 454 | 392 | 51.67% | 48.44% | 55.36% | 100.00% | 38.75% (31/80) |
-| Blind test | 2,000 | 1,773 | 49.25% | 46.20% | 52.74% | 99.89% | 27.84% (93/334) |
+| Development, new candidate-generation rules, baseline ranker off | 2,000 | 1,799 | 55.66% | 50.73% | 61.65% | 99.94% | 62.04% (219/353) |
+| Validation, new rules, baseline ranker off | 454 | 392 | 55.81% | 50.41% | 62.50% | 100.00% | 66.25% (53/80) |
+| Validation, packaged ranker on | 454 | 392 | 56.45% | 51.47% | 62.50% | 100.00% | 66.25% (53/80) |
+| Historical blind test, pre-rule-change snapshot only | 2,000 | 1,773 | 49.25% | 46.20% | 52.74% | 99.89% | 27.84% (93/334) |
 
-Prior-position gold-pair coverage was 59.27% on development, 59.62% on
-validation, and 58.51% on blind test. Candidate-source coverage exceeded 99%
-on all three partitions. 829 development, 175 validation, and 836 test gold
-name mentions were detected but still not linked to the pronoun. Only two test
-gold candidate name spans were not detected. This confirms that candidate-link
-generation and ranking—not name-span detection—are the main measured
-bottlenecks. The seven-candidate limit and zero automatic selections are
-preserved.
+Prior-position gold-pair coverage after the generation changes was 61.55% on
+development (890/1,446) and 61.54% on validation (192/312). Candidate-source
+coverage was 99.55% and 99.34%, respectively. Detected-but-unlinked gold name
+mentions fell from 829 to **689** on development and from 175 to **147** on
+validation. Future-reference coverage rose from 31.73% to **62.04%** on
+development and from 38.75% to **66.25%** on validation. The seven-candidate
+limit and zero automatic antecedent selections are preserved.
 
-The official GAP test partition was fetched and evaluated exactly once after
-the candidate rules and protocol were frozen. Its aggregate result is the
-independent final score for this code snapshot. Further rule or model changes
-will make this score post-hoc; a new untouched test corpus will be required
-before claiming independent improvement.
+The remaining development generation rejections include 88 future candidates
+without sufficient subject evidence, 25 without a detected overt clause
+boundary, 54 candidate names still classified only as predicates, and 91
+prior-position candidates with other unresolved generation failures. Name
+detection is near complete; the remaining work is syntactic eligibility and
+candidate ranking.
+
+The packaged pairwise ranker was trained on 1,288 development candidate pairs.
+On validation it raised F1 from 55.81% to **56.45%** and precision from 50.41%
+to **51.47%**, with recall unchanged at 62.50%. It is therefore a modest
+ranking improvement, not a large semantic breakthrough.
+
+The GAP blind test was run exactly once on the earlier pre-rule-change
+snapshot. Its 49.25% F1 is now a historical result, **not an independent
+evaluation of the current branch**. It has not been rerun, and must not be used
+for further tuning. The current candidate-generation and ranking changes have
+only development/validation evidence; another untouched corpus is required for
+a new independent final evaluation.
 
 ### Development-fitted candidate ranking
 
@@ -197,6 +212,8 @@ must remain closed to further tuning after its one-time final evaluation.
 
 The document composition layer uses bounded lists and hashes over existing
 meaning graphs. It adds no neural parameters and does not load WordNet or
-SemCor. The 2 GiB deployment claim remains unverified for the full WISE
-application; the existing 512 MiB smoke test covers only the compact
-utterance meaning inference path.
+SemCor. The constrained smoke now loads the packaged document ranker and
+executes 250 repeated document-composition operations. This is still a
+component-level smoke, not proof that the complete WISE application,
+background services, and all loaded lexical assets fit under 2 GiB. The
+complete-runtime acceptance test on the target Windows device remains required.
