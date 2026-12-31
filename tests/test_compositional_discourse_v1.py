@@ -908,7 +908,7 @@ def test_coordination_does_not_link_matrix_verb_to_participle_inside_or_noun_lis
     tokens = tuple(
         replace(token, upos="VERB")
         if token.surface.casefold() == "consider" else (
-            replace(token, morphology="VerbForm=Part")
+            replace(token, morphology="unspecified")
             if token.surface.casefold() == "acquired" else token
         )
         for token in _tokens(text)
