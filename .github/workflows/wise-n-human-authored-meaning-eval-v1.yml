@@ -8,6 +8,7 @@ on:
       - ".github/workflows/wise-n-human-authored-meaning-eval-v1.yml"
       - "benchmarks/human_authored_meaning_eval_v1.py"
       - "benchmarks/fetch_human_authored_eval_sources.py"
+      - "benchmarks/inspect_masc_wordsense_structure.py"
       - "tests/test_human_authored_meaning_eval_v1.py"
       - "wise_n/utterance_meaning_v1.py"
       - "docs/WISE-N-human-authored-meaning-eval-v1.md"
@@ -68,10 +69,18 @@ jobs:
             --output-dir "$RUNNER_TEMP/wise-human-gold/raw" \
             --report "$RUNNER_TEMP/wise-human-gold/source-inventory.json"
           cp "$RUNNER_TEMP/wise-human-gold/source-inventory.json" "$GITHUB_WORKSPACE/source-inventory.json"
-      - name: Upload source inventory only
+      - name: Inspect MASC word-sense XML and agreement schemas
+        run: |
+          python benchmarks/inspect_masc_wordsense_structure.py \
+            --archive "$RUNNER_TEMP/wise-human-gold/raw/masc_wordsense.zip" \
+            --report "$RUNNER_TEMP/wise-human-gold/masc-wordsense-structure.json"
+          cp "$RUNNER_TEMP/wise-human-gold/masc-wordsense-structure.json" "$GITHUB_WORKSPACE/masc-wordsense-structure.json"
+      - name: Upload source and annotation structure metadata only
         uses: actions/upload-artifact@v4
         with:
           name: wise-human-authored-eval-source-inventory
-          path: source-inventory.json
+          path: |
+            source-inventory.json
+            masc-wordsense-structure.json
           if-no-files-found: error
           retention-days: 14
