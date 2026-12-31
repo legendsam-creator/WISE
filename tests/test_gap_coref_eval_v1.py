@@ -61,8 +61,8 @@ def test_evaluator_scores_candidates_without_selecting_an_antecedent(tmp_path):
         return {
             "mention_spans": ((0, 3), (8, 11), (20, 23)),
             "links": (
-                (20, 23, 0, 3, 1),
-                (20, 23, 8, 11, 2),
+                (20, 23, 0, 3, 1, "anaphora_candidate"),
+                (20, 23, 8, 11, 2, "anaphora_candidate"),
             ),
         }
 
@@ -74,6 +74,9 @@ def test_evaluator_scores_candidates_without_selecting_an_antecedent(tmp_path):
     assert report["candidate_pairs"]["recall"] == 1.0
     assert report["candidate_ranking"]["top_1_gold_pair_coverage"]["covered_gold_pairs"] == 1
     assert report["coverage_and_abstention"]["sources_with_a_gold_candidate"] == 1
+    assert report["candidate_mention_detection"]["gold_candidate_mentions_detected"] == 1
+    assert report["gold_candidate_direction"]["prior"]["covered_gold_pairs"] == 1
+    assert report["candidate_links_by_relation"] == {"anaphora_candidate": 2}
     assert report["policy"]["automatic_antecedent_selections"] == 0
     assert report["policy"]["abstention_preserved"] is True
 
