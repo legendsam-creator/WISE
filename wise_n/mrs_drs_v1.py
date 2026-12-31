@@ -376,12 +376,15 @@ def build_mrs(meaning: UtteranceMeaning) -> MRSRepresentation:
     for mention in meaning.mentions:
         if mention.mention_type == "predicate":
             continue
-        if mention.entity_id is not None:
+        # Only entity-like mentions receive individual variables. Adjectival,
+        # adverbial, and other lexical mentions remain property-like variables.
+        sort = "x" if mention.mention_type in {"entity", "pronoun", "individual"} else "p"
+        if mention.entity_id is not None and sort == "x":
             node_variables[mention.mention_id] = node_variables.get(
                 mention.entity_id
             ) or add_variable(mention.entity_id, "x")
         else:
-            add_variable(mention.mention_id, "x", mention.evidence_ids)
+            add_variable(mention.mention_id, sort, mention.evidence_ids)
     for predicate in meaning.predicates:
         add_variable(predicate.predicate_id, "p", predicate.evidence_ids)
     for event in meaning.events:
@@ -567,6 +570,47 @@ def build_mrs(meaning: UtteranceMeaning) -> MRSRepresentation:
     )
 
 
+def _innermost_scope_operator(operators):
+    """Return one unambiguous deepest operator in a target's scope chain."""
+    items = tuple(operators)
+    if not items:
+        return None
+    referenced_parents = {
+        item.scope_operator_id for item in items
+        if item.scope_operator_id is not None
+    }
+    leaves = [item for item in items if item.operator_id not in referenced_parents]
+    return leaves[0] if len(leaves) == 1 else None
+
+
+def _scope_target_span(utterance, target_id: str):
+    """Resolve only the source span of an explicit operator target."""
+    mention = next((item for item in utterance.mentions if item.mention_id == target_id), None)
+    if mention is not None:
+        return (mention.start, mention.end)
+    event = next((item for item in utterance.events if item.event_id == target_id), None)
+    if event is not None:
+        predicate = next(
+            (item for item in utterance.predicates if item.predicate_id == event.predicate_id),
+            None,
+        )
+        mention = next((
+            item for item in utterance.mentions
+            if predicate is not None and predicate.mention_id == item.mention_id
+        ), None)
+        if mention is not None:
+            return (mention.start, mention.end)
+    predicate = next((item for item in utterance.predicates if item.predicate_id == target_id), None)
+    if predicate is not None:
+        mention = next((
+            item for item in utterance.mentions
+            if predicate.mention_id is not None and predicate.mention_id == item.mention_id
+        ), None)
+        if mention is not None:
+            return (mention.start, mention.end)
+    return None
+
+
 def build_drs(document: DocumentMeaning) -> DRSRepresentation:
     """Build an append-only, candidate-only DRS over one WISE document graph.
 
@@ -664,7 +708,19 @@ def build_drs(document: DocumentMeaning) -> DRSRepresentation:
                 parent_operator = source_operator.scope_operator_id if source_operator else None
                 if parent_operator and parent_operator not in parent_by_scope:
                     continue
-                parent = parent_by_scope.get(parent_operator, utterance_boxes[utterance.utterance_id])
+                parent = parent_by_scope.get(parent_operator)
+                if parent is None:
+                    target_span = _scope_target_span(utterance, target_id)
+                    if target_span is not None:
+                        offset = document_offsets[utterance.utterance_id]
+                        parent = next((
+                            quote_box
+                            for (uid, start, end), quote_box in quote_boxes.items()
+                            if uid == utterance.utterance_id
+                            and start <= target_span[0] and target_span[1] <= end
+                        ), None)
+                if parent is None:
+                    parent = utterance_boxes[utterance.utterance_id]
                 box_id = _id("drs-scope", utterance.utterance_id, scope_id)
                 boxes[box_id] = DRSBox(
                     box_id, parent, f"{kind}_scope_candidate",
@@ -672,7 +728,6 @@ def build_drs(document: DocumentMeaning) -> DRSRepresentation:
                 )
                 parent_by_scope[scope_id] = box_id
                 scope_boxes[(utterance.utterance_id, scope_id)] = box_id
-                scope_target_boxes[(utterance.utterance_id, target_id)] = box_id
                 conditions.append(DRSCondition(
                     _id("drs-scope-condition", scope_id), "scope_candidate",
                     parent, (scope_id,), relation=kind, value=value,
@@ -683,6 +738,19 @@ def build_drs(document: DocumentMeaning) -> DRSRepresentation:
             if not progressed:
                 # Invalid parent chains should not deadlock the projection.
                 raise ValueError("scope operator parent chain cannot be represented")
+
+    # Resolve direct target ownership only when the operator chain has a
+    # single deepest member. Independent competing scopes do not get guessed.
+    for utterance in document.utterances:
+        grouped_targets: dict[str, list] = {}
+        for operator in utterance.scope_operators:
+            grouped_targets.setdefault(operator.target_id, []).append(operator)
+        for target_id, operators in grouped_targets.items():
+            deepest = _innermost_scope_operator(operators)
+            if deepest is not None:
+                scope_target_boxes[(utterance.utterance_id, target_id)] = (
+                    scope_boxes[(utterance.utterance_id, deepest.operator_id)]
+                )
 
     # Build referents with a separate variable for every unresolved/ambiguous
     # mention. Only explicit base-graph grounding can share an entity variable.
@@ -700,10 +768,11 @@ def build_drs(document: DocumentMeaning) -> DRSRepresentation:
                 item for item in utterance.scope_operators
                 if item.target_id == event.event_id
             ]
-            if scope_ops:
+            deepest = _innermost_scope_operator(scope_ops)
+            if deepest is not None:
                 for participant in event.participants:
-                    scoped_event_mentions.setdefault(participant.mention_id, []).extend(
-                        item.operator_id for item in scope_ops
+                    scoped_event_mentions.setdefault(participant.mention_id, []).append(
+                        deepest.operator_id
                     )
             else:
                 unscoped_event_mentions.update(
@@ -711,17 +780,21 @@ def build_drs(document: DocumentMeaning) -> DRSRepresentation:
                 )
 
         for mention in utterance.mentions:
-            if mention.mention_type == "predicate":
+            if mention.mention_type == "predicate" or mention.mention_type == "lexical":
                 continue
             quote_box = next((
                 box_id for start, end, box_id in quote_ranges
                 if start <= mention.start and mention.end <= end
             ), None)
-            if quote_box is not None:
+            if mention.mention_id in scoped_event_mentions and mention.mention_id not in unscoped_event_mentions:
+                scope_ids = tuple(dict.fromkeys(scoped_event_mentions[mention.mention_id]))
+                owner_box = (
+                    scope_boxes[(utterance.utterance_id, scope_ids[0])]
+                    if len(scope_ids) == 1 else
+                    (quote_box or utterance_boxes[utterance.utterance_id])
+                )
+            elif quote_box is not None:
                 owner_box = quote_box
-            elif mention.mention_id in scoped_event_mentions and mention.mention_id not in unscoped_event_mentions:
-                owner_scope = scoped_event_mentions[mention.mention_id][0]
-                owner_box = scope_boxes[(utterance.utterance_id, owner_scope)]
             else:
                 direct_scope = scope_target_boxes.get(
                     (utterance.utterance_id, mention.mention_id)
@@ -753,9 +826,10 @@ def build_drs(document: DocumentMeaning) -> DRSRepresentation:
                 item for item in utterance.scope_operators
                 if item.target_id == event.event_id
             ]
+            deepest_operator = _innermost_scope_operator(operators)
             owner_box = (
-                scope_boxes[(utterance.utterance_id, operators[0].operator_id)]
-                if operators else utterance_boxes[utterance.utterance_id]
+                scope_boxes[(utterance.utterance_id, deepest_operator.operator_id)]
+                if deepest_operator is not None else utterance_boxes[utterance.utterance_id]
             )
             predicate = next(item for item in utterance.predicates if item.predicate_id == event.predicate_id)
             predicate_mention = next((
@@ -767,7 +841,7 @@ def build_drs(document: DocumentMeaning) -> DRSRepresentation:
                     box_id for start, end, box_id in quote_ranges
                     if start <= predicate_mention.start and predicate_mention.end <= end
                 ), None)
-                if quote_box is not None and not operators:
+                if quote_box is not None and deepest_operator is None:
                     owner_box = quote_box
             ref_id = _id("drs-event-referent", utterance.utterance_id, event.event_id)
             referents[ref_id] = DRSReferent(
@@ -787,20 +861,21 @@ def build_drs(document: DocumentMeaning) -> DRSRepresentation:
     # labels. They do not turn grammatical functions into semantic roles.
     for utterance in document.utterances:
         for event in utterance.events:
-            operator = next((
+            operators = [
                 item for item in utterance.scope_operators
                 if item.target_id == event.event_id
-            ), None)
+            ]
+            operator = _innermost_scope_operator(operators)
             owner_box = (
                 scope_boxes[(utterance.utterance_id, operator.operator_id)]
-                if operator else utterance_boxes[utterance.utterance_id]
+                if operator is not None else utterance_boxes[utterance.utterance_id]
             )
             predicate = next(item for item in utterance.predicates if item.predicate_id == event.predicate_id)
             predicate_mention = next((
                 item for item in utterance.mentions
                 if predicate.mention_id is not None and item.mention_id == predicate.mention_id
             ), None)
-            if predicate_mention is not None and not operator:
+            if predicate_mention is not None and operator is None:
                 offset = document_offsets[utterance.utterance_id]
                 quote_box = next((
                     box_id for (uid, start, end), box_id in quote_boxes.items()
