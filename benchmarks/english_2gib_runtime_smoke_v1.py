@@ -104,9 +104,9 @@ def run(
     # The smoke test is about the portable inference path, not proper-name
     # memorization; unseen-name handling has its own generalisation evaluation.
     examples = (
-        "students and teachers repair engine",
-        "students repair engine and machine",
-        "workers play music",
+        "students and teachers explain grammar",
+        "students explain grammar and history",
+        "teachers explain lessons",
     )
     attachment_count = role_candidate_count = evidence_count = 0
     for index in range(iterations):
@@ -126,7 +126,7 @@ def run(
         }
         if example == examples[0] and not {"students", "teachers"}.issubset(participants):
             raise RuntimeError("device profile lost a coordinated subject")
-        if example == examples[1] and not {"engine", "machine"}.issubset(participants):
+        if example == examples[1] and not {"grammar", "history"}.issubset(participants):
             raise RuntimeError("device profile lost coordinated objects")
         attachment_count += sum(len(event.participants) for event in meaning.events)
         role_candidate_count += sum(
