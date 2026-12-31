@@ -702,3 +702,84 @@ def test_clause_relation_channel_handles_with_nominal_participial_adverbial():
         and item.marker == "with"
         for item in relations
     )
+
+
+
+def test_comma_controlled_participle_is_advcl_with_matrix_subject_evidence():
+    analyzer = EnglishLinguisticTransfer()
+    tokens = _transfer_tokens([
+        ("He", "he", "PRON", "unspecified", 0),
+        ("sailed", "sail", "VERB", "past", 3),
+        ("west", "west", "ADV", "unspecified", 10),
+        (",", ",", "PUNCT", "unspecified", 14),
+        ("arriving", "arrive", "VERB", "gerund", 16),
+        ("in", "in", "ADP", "unspecified", 25),
+        ("San", "San", "PROPN", "unspecified", 28),
+        ("Francisco", "Francisco", "PROPN", "unspecified", 32),
+    ])
+    arguments = (
+        ArgumentHypothesis(1, 0, "nsubj", 0.80, "test"),
+        ArgumentHypothesis(4, 7, "obl", 0.74, "test", "in"),
+    )
+
+    relations = analyzer._clause_relations(tokens, arguments)
+
+    assert any(
+        item.relation == "advcl"
+        and item.head_index == 1
+        and item.child_index == 4
+        and item.marker is None
+        for item in relations
+    )
+
+
+def test_to_suggest_remains_xcomp_without_advcl_frame_or_acl_parent():
+    analyzer = EnglishLinguisticTransfer()
+    tokens = _transfer_tokens([
+        ("They", "they", "PRON", "unspecified", 0),
+        ("were", "be", "AUX", "past", 5),
+        ("taken", "take", "VERB", "past_participle", 10),
+        ("to", "to", "ADP", "unspecified", 16),
+        ("suggest", "suggest", "VERB", "infinitive", 19),
+        ("changes", "change", "NOUN", "plural", 27),
+    ])
+    arguments = (
+        ArgumentHypothesis(2, 0, "nsubj", 0.75, "test"),
+        ArgumentHypothesis(4, 5, "obj", 0.70, "test"),
+    )
+
+    relations = analyzer._clause_relations(tokens, arguments)
+
+    assert not any(
+        item.relation == "advcl"
+        and item.head_index == 2
+        and item.child_index == 4
+        for item in relations
+    )
+
+
+def test_designed_to_investigate_can_be_advcl_only_with_acl_parent_evidence():
+    analyzer = EnglishLinguisticTransfer()
+    tokens = _transfer_tokens([
+        ("The", "the", "DET", "unspecified", 0),
+        ("studies", "study", "NOUN", "plural", 4),
+        ("were", "be", "AUX", "past", 12),
+        ("designed", "design", "VERB", "past_participle", 17),
+        ("to", "to", "ADP", "unspecified", 26),
+        ("investigate", "investigate", "VERB", "infinitive", 29),
+        ("effects", "effect", "NOUN", "plural", 41),
+    ])
+    arguments = (
+        ArgumentHypothesis(5, 6, "obj", 0.72, "test"),
+    )
+
+    relations = analyzer._clause_relations(tokens, arguments)
+
+    assert any(
+        item.relation == "acl" and item.head_index == 1 and item.child_index == 3
+        for item in relations
+    )
+    assert any(
+        item.relation == "advcl" and item.head_index == 3 and item.child_index == 5
+        for item in relations
+    )
