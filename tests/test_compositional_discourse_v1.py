@@ -40,7 +40,7 @@ def _tokens(text: str):
             else "ADP" if low in {"to", "as"}
             else "DET" if low in {"a", "an", "the"}
             else "PRON" if low in {"he", "she", "it", "they", "we", "i", "you", "who", "which", "them"}
-            else "ADJ" if low in {"desirable", "likely", "ready"}
+            else "ADJ" if low in {"desirable", "likely", "ready", "decreased"}
             else "PROPN" if word[:1].isupper()
             else "NOUN"
         )
@@ -627,5 +627,25 @@ def test_coordination_does_not_link_verbs_across_a_noun_phrase_enumeration():
     document = compose_document([meaning], token_sequences=[_tokens(text)])
     assert not any(
         item.relation == "coordinate_clause_candidate"
+        for item in document.clause_links
+    )
+
+
+
+def test_prepositional_to_before_adjectival_participle_is_not_an_infinitive():
+    text = "The plan leads to decreased costs."
+    meaning = _meaning(
+        "u-to-decreased-adjective",
+        text,
+        unresolved_mentions=(("m-plan-to-adj", "plan"),),
+        event_specs=(
+            ("e-lead-to-adj", "lead", "leads", (("m-plan-to-adj", "nsubj"),), "asserted"),
+            ("e-decrease-to-adj", "decrease", "decreased", (), "asserted"),
+        ),
+    )
+    document = compose_document([meaning], token_sequences=[_tokens(text)])
+
+    assert not any(
+        item.relation == "infinitival_complement_candidate"
         for item in document.clause_links
     )
