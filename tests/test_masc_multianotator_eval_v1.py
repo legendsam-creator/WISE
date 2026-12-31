@@ -757,3 +757,25 @@ def test_source_anchor_structure_counts_document_spans_without_exporting_paths()
     assert summary["records_missing_source_path"] == 1
     assert summary["duplicate_path_span_records"] == 1
     assert "private/source-a.txt" not in json.dumps(summary)
+
+
+
+def test_source_anchor_inspector_reads_path_and_offsets_nested_in_location_fs():
+    xml = b'''<graph xmlns:g="urn:grapheme">
+      <node id="n1"><fs>
+        <f name="orig-text-location"><fs>
+          <f name="path" g:value="private/source-b.txt"/>
+          <f name="orig-start" value="120"/>
+          <f name="orig-end" value="131"/>
+        </fs></f>
+      </fs></node>
+    </graph>'''
+    summary = inspector._source_anchor_structure(xml)
+    assert summary["feature_structures_seen"] == 2
+    assert summary["source_anchor_candidate_count"] == 1
+    assert summary["source_path_ref_count"] == 1
+    assert summary["records_with_source_path_and_valid_span"] == 1
+    assert summary["records_missing_source_path"] == 0
+    assert summary["records_missing_orig_start"] == 0
+    assert summary["records_missing_orig_end"] == 0
+    assert "private/source-b.txt" not in json.dumps(summary)
