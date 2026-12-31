@@ -941,8 +941,42 @@ class BridgingRelationAdapter(SparseCategoricalCorpusAdapter):
                     stats["predicted"] += 1
                 if relation in gold_relations and relation in predicted_relations:
                     stats["true_positive"] += 1
+        link_threshold_sweep = []
+        original_confidence = self.min_confidence
+        try:
+            for threshold in (0.55, 0.65, 0.75, 0.85, 0.90, 0.95, 0.98):
+                self.min_confidence = threshold
+                predicted = answered_links = true_positive_links = 0
+                for item in examples:
+                    gold = bool(self._relations(item))
+                    link = SparseCategoricalCorpusAdapter.predict(
+                        self, model["link_model"], item.inputs,
+                    )
+                    if link is None:
+                        continue
+                    answered_links += 1
+                    if link["has_bridge"]:
+                        predicted += 1
+                        true_positive_links += int(gold)
+                link_threshold_sweep.append({
+                    "min_confidence": threshold,
+                    "min_margin": self.min_margin,
+                    "examples": len(examples),
+                    "answered": answered_links,
+                    "coverage": answered_links / len(examples) if examples else 0.0,
+                    "gold_positive": gold_positive,
+                    "predicted_positive": predicted,
+                    "true_positive": true_positive_links,
+                    "precision": true_positive_links / predicted if predicted else 0.0,
+                    "recall": true_positive_links / gold_positive if gold_positive else 0.0,
+                    "threshold_selected": False,
+                })
+        finally:
+            self.min_confidence = original_confidence
+
         return {
             "representation": model["representation"],
+            "link_threshold_sweep": link_threshold_sweep,
             "typed_relation_classes": len(model["relation_names"]),
             "training_link_label_counts": [
                 {"target": json.loads(label), "count": count}
