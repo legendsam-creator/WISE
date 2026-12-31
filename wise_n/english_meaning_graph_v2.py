@@ -1,0 +1,824 @@
+"""Construct evidence-carrying meaning graphs from raw English text.
+
+This is a conservative graph constructor over WISE's lightweight linguistic
+transfer analyzer and Open English WordNet. It preserves candidates and never
+turns grammatical labels into semantic roles or guesses unknown meanings.
+"""
+from __future__ import annotations
+
+import hashlib
+import re
+from collections import Counter, defaultdict
+from dataclasses import dataclass
+from typing import Iterable, Sequence
+
+from .linguistic_transfer_v17 import (
+    ArgumentHypothesis,
+    EnglishLinguisticTransfer,
+    LinguisticTransferAnalysis,
+    TransferToken,
+)
+from .utterance_meaning_v1 import (
+    EntityNode,
+    EventFrame,
+    MeaningCandidate,
+    MeaningEvidence,
+    MeaningMention,
+    PredicateNode,
+    RoleAssignment,
+    ScopeOperator,
+    SemanticRelation,
+    UnresolvedSpan,
+    UtteranceMeaning,
+)
+from .wordnet_semantics_v15 import WordNetLexicalGraph, normalize_lemma
+
+ENGLISH_MEANING_GRAPH_SCHEMA = "WISE.EnglishMeaningGraph.v1"
+_WORDNET_POS = {
+    "NOUN": "n", "PROPN": "n", "VERB": "v",
+    "ADJ": "a", "ADV": "r",
+}
+_CONTENT_POS = frozenset({"NOUN", "PROPN", "PRON", "VERB", "ADJ", "ADV"})
+_ROLE_ALIASES = {
+    "agent": "agent",
+    "involved_agent": "agent",
+    "patient": "patient",
+    "involved_patient": "patient",
+    "undergoer": "patient",
+    "involved_undergoer": "patient",
+    "instrument": "instrument",
+    "involved_instrument": "instrument",
+    "by_means_of": "instrument",
+    "result": "result",
+    "involved_result": "result",
+    "location": "location",
+    "involved_location": "location",
+    "destination": "destination",
+    "involved_destination": "destination",
+    "direction": "destination",
+    "source_direction": "source",
+    "source": "source",
+    "involved_source": "source",
+}
+_SYNTAX_ROLE_ALLOWLIST = {
+    "nsubj": frozenset({"agent", "patient"}),
+    "nsubj:pass": frozenset({"patient"}),
+    "csubj": frozenset({"agent", "patient"}),
+    "obj": frozenset({"patient", "result", "theme"}),
+    "dobj": frozenset({"patient", "result", "theme"}),
+    "iobj": frozenset({"recipient", "beneficiary", "goal"}),
+    "obl:agent": frozenset({"agent"}),
+}
+_MARKER_ROLE_ALLOWLIST = {
+    "with": frozenset({"instrument"}),
+    "by": frozenset({"agent", "instrument"}),
+    "from": frozenset({"source"}),
+    "to": frozenset({"destination", "recipient", "goal"}),
+    "into": frozenset({"destination"}),
+    "onto": frozenset({"destination"}),
+    "in": frozenset({"location"}),
+    "at": frozenset({"location"}),
+    "on": frozenset({"location"}),
+    "under": frozenset({"location"}),
+    "near": frozenset({"location"}),
+    "for": frozenset({"beneficiary", "purpose"}),
+}
+
+
+def _stable_id(kind: str, *parts: object) -> str:
+    payload = repr((kind, *parts)).encode("utf-8")
+    return f"eg2-{kind}-{hashlib.sha256(payload).hexdigest()[:20]}"
+
+
+def _base_relation(value: str) -> str:
+    return str(value or "").split(":", 1)[0].casefold()
+
+
+def _upos_from_penn(tag: str) -> str:
+    value = str(tag or "").upper()
+    if value.startswith("NNP"):
+        return "PROPN"
+    if value.startswith("NN"):
+        return "NOUN"
+    if value.startswith(("PRP", "WP")):
+        return "PRON"
+    if value.startswith("VB"):
+        return "VERB"
+    if value.startswith("JJ"):
+        return "ADJ"
+    if value.startswith("RB"):
+        return "ADV"
+    return "X"
+
+
+@dataclass(frozen=True)
+class PredicateRoleCandidate:
+    lemma: str
+    roleset: str
+    role: str
+    grammatical_relation: str
+    participant_upos: str
+    support_count: int
+    support_documents: int
+
+
+class PredicateRoleFrameLearner:
+    """Learn predicate-specific PropBank role candidates from human gold frames.
+
+    The model only proposes labels observed for the same predicate lemma and
+    grammatical relation. Evidence is document-counted. It does not equate
+    ARG0 with agent or ARG1 with patient, and it never auto-selects a role.
+    """
+
+    def __init__(self, min_support_documents: int = 2, max_candidates: int = 5) -> None:
+        if isinstance(min_support_documents, bool) or not isinstance(min_support_documents, int) or min_support_documents < 1:
+            raise ValueError("min_support_documents must be a positive integer")
+        if isinstance(max_candidates, bool) or not isinstance(max_candidates, int) or not 1 <= max_candidates <= 32:
+            raise ValueError("max_candidates must be between 1 and 32")
+        self.min_support_documents = min_support_documents
+        self.max_candidates = max_candidates
+        self._counts: dict[tuple[str, str, str], Counter[tuple[str, str]]] = defaultdict(Counter)
+        self._documents: dict[tuple[str, str, str], dict[tuple[str, str], set[str]]] = defaultdict(
+            lambda: defaultdict(set)
+        )
+        self.training_documents: set[str] = set()
+        self.training_examples = 0
+
+    def observe(
+        self,
+        *,
+        lemma: str,
+        roleset: str,
+        role: str,
+        grammatical_relation: str,
+        participant_upos: str,
+        document_id: str,
+    ) -> None:
+        key = (
+            normalize_lemma(lemma),
+            _base_relation(grammatical_relation),
+            str(participant_upos).upper(),
+        )
+        if not all(key) or not roleset or not role or not document_id:
+            raise ValueError("role-frame observations require lemma, roleset, role and document")
+        label = (str(roleset), str(role))
+        self._counts[key][label] += 1
+        self._documents[key][label].add(str(document_id))
+        self.training_documents.add(str(document_id))
+        self.training_examples += 1
+
+    @staticmethod
+    def _argument_head(sentence: object, argument: object) -> int | None:
+        start, end = int(argument.start_token), int(argument.end_token)
+        heads = tuple(sentence.heads)
+        roots = [
+            index for index in range(start, end + 1)
+            if heads[index] < start or heads[index] > end
+        ]
+        return roots[0] if len(roots) == 1 else None
+
+    def fit_gold_sentences(self, sentences: Iterable[object]) -> "PredicateRoleFrameLearner":
+        for sentence in sentences:
+            document_id = str(sentence.document_id)
+            for predicate in sentence.predicates:
+                for argument in predicate.arguments:
+                    head_index = self._argument_head(sentence, argument)
+                    if head_index is None:
+                        continue
+                    relation = (
+                        argument.grammatical_relation
+                        or sentence.dependency_relations[head_index]
+                    )
+                    self.observe(
+                        lemma=predicate.lemma,
+                        roleset=predicate.roleset,
+                        role=argument.role,
+                        grammatical_relation=relation,
+                        participant_upos=_upos_from_penn(sentence.pos[head_index]),
+                        document_id=document_id,
+                    )
+        return self
+
+    def candidates(
+        self, lemma: str, grammatical_relation: str, participant_upos: str
+    ) -> tuple[PredicateRoleCandidate, ...]:
+        key = (
+            normalize_lemma(lemma),
+            _base_relation(grammatical_relation),
+            str(participant_upos).upper(),
+        )
+        counts = self._counts.get(key, Counter())
+        rows = []
+        for (roleset, role), count in counts.items():
+            documents = len(self._documents[key][(roleset, role)])
+            if documents < self.min_support_documents:
+                continue
+            rows.append(PredicateRoleCandidate(
+                lemma=key[0],
+                roleset=roleset,
+                role=role,
+                grammatical_relation=key[1],
+                participant_upos=key[2],
+                support_count=count,
+                support_documents=documents,
+            ))
+        rows.sort(key=lambda item: (
+            -item.support_documents, -item.support_count, item.roleset, item.role
+        ))
+        return tuple(rows[:self.max_candidates])
+
+    def summary(self) -> dict:
+        return {
+            "training_documents": len(self.training_documents),
+            "training_examples": self.training_examples,
+            "predicate_relation_patterns": len(self._counts),
+            "minimum_support_documents": self.min_support_documents,
+            "max_candidates": self.max_candidates,
+        }
+
+
+@dataclass(frozen=True)
+class _RoleLink:
+    verb_synset_id: str
+    role: str
+    participant_synset_id: str
+    source_id: str
+    relation: str
+
+
+def _relation_endpoint_synset(
+    graph: WordNetLexicalGraph, identifier: str, level: str
+) -> tuple[str | None, str | None]:
+    if level == "synset":
+        item = graph.synsets.get(identifier)
+        return (item.synset_id, item.part_of_speech) if item else (None, None)
+    item = graph.senses.get(identifier)
+    return (item.synset_id, item.part_of_speech) if item else (None, None)
+
+
+def _wordnet_role_links(graph: WordNetLexicalGraph) -> tuple[_RoleLink, ...]:
+    output: list[_RoleLink] = []
+    for edge in graph.relations:
+        raw = str(edge.relation).casefold()
+        role = _ROLE_ALIASES.get(raw)
+        if role is None:
+            continue
+        source_level = edge.level
+        target_level = edge.target_level or edge.level
+        source_synset, source_pos = _relation_endpoint_synset(
+            graph, edge.source_id, source_level
+        )
+        target_synset, target_pos = _relation_endpoint_synset(
+            graph, edge.target_id, target_level
+        )
+        if not source_synset or not target_synset:
+            continue
+        if source_pos == "v" and target_pos == "n":
+            verb_synset, participant_synset = source_synset, target_synset
+        elif source_pos == "n" and target_pos == "v":
+            verb_synset, participant_synset = target_synset, source_synset
+        else:
+            continue
+        output.append(_RoleLink(
+            verb_synset_id=verb_synset,
+            role=role,
+            participant_synset_id=participant_synset,
+            source_id=f"{edge.level}:{edge.source_id}->{edge.target_id}",
+            relation=raw,
+        ))
+    return tuple(output)
+
+
+def _synset_lineage(
+    graph: WordNetLexicalGraph, sense_id: str, max_hops: int = 2
+) -> dict[str, int]:
+    sense = graph.senses.get(sense_id)
+    if sense is None:
+        return {}
+    result = {sense.synset_id: 0}
+    for synset, depth in graph.related_synsets(
+        sense_id, relation="hypernym", max_hops=max_hops
+    ):
+        previous = result.get(synset.synset_id)
+        if previous is None or depth < previous:
+            result[synset.synset_id] = depth
+    return result
+
+
+def _event_features(
+    token: TransferToken, tokens: Sequence[TransferToken]
+) -> tuple[str, str, str, str, list[tuple[str, str]]]:
+    """Return conservative tense/aspect/polarity/modality and scope operators."""
+    index = token.index
+    prior = [
+        item for item in tokens[max(0, index - 4):index]
+        if item.upos not in {"PUNCT"}
+    ]
+    prior_lemmas = [normalize_lemma(item.lemma) for item in prior]
+    local_negators = [
+        item for item in prior[-2:]
+        if normalize_lemma(item.lemma) in {"not", "never", "n't"}
+    ]
+    polarity = "negative" if local_negators else "unknown"
+
+    modal = next((
+        normalize_lemma(item.lemma)
+        for item in reversed(prior)
+        if normalize_lemma(item.lemma) in {
+            "may", "might", "can", "could", "must", "shall", "would"
+        }
+    ), None)
+    if modal == "must" or modal == "shall":
+        modality = "necessary"
+    elif modal in {"may", "might", "can", "could"}:
+        modality = "possible"
+    elif modal == "would":
+        modality = "counterfactual"
+    else:
+        modality = "unknown"
+
+    if any(item == "will" for item in prior_lemmas):
+        tense = "future"
+    elif token.morphology == "past":
+        tense = "past"
+    elif token.morphology == "third_person_singular":
+        tense = "present"
+    else:
+        tense = "unspecified"
+
+    has_have = any(item in {"have", "has", "had"} for item in prior_lemmas)
+    has_be = any(item in {"be", "am", "is", "are", "was", "were"} for item in prior_lemmas)
+    if has_have and has_be and token.morphology == "gerund":
+        aspect = "perfect_progressive"
+    elif has_have:
+        aspect = "perfect"
+    elif has_be and token.morphology == "gerund":
+        aspect = "progressive"
+    else:
+        aspect = "unspecified"
+
+    scopes: list[tuple[str, str]] = []
+    if local_negators:
+        scopes.append(("negation", normalize_lemma(local_negators[-1].surface)))
+    if modal:
+        scopes.append(("modality", modal))
+    return tense, aspect, polarity, modality, scopes
+
+
+def build_utterance_meaning_v2(
+    text: str,
+    analyzer: EnglishLinguisticTransfer,
+    *,
+    role_frames: PredicateRoleFrameLearner | None = None,
+    minimum_argument_confidence: float = 0.38,
+    max_senses_per_token: int = 8,
+    max_wordnet_edges_per_token: int = 12,
+    max_role_candidates_per_argument: int = 8,
+    utterance_id: str | None = None,
+    diagnostics: dict | None = None,
+) -> UtteranceMeaning:
+    """Build a provisional meaning graph from an ordinary English sentence.
+
+    Morphology, POS and argument attachments come from the fitted lightweight
+    transfer analyzer. WordNet adds ranked sense and lexical-relation candidates.
+    Human-derived predicate frames add predicate-specific PropBank role candidates.
+    Every inferred lexical/role edge is hypothesized; nothing is auto-selected.
+    """
+    if not isinstance(text, str):
+        raise TypeError("text must be a string")
+    if not callable(getattr(analyzer, "analyze", None)):
+        raise TypeError("analyzer must expose analyze(text)")
+    if not 0.0 <= minimum_argument_confidence <= 1.0:
+        raise ValueError("minimum_argument_confidence must be between zero and one")
+    for value, label, maximum in (
+        (max_senses_per_token, "max_senses_per_token", 32),
+        (max_wordnet_edges_per_token, "max_wordnet_edges_per_token", 128),
+        (max_role_candidates_per_argument, "max_role_candidates_per_argument", 32),
+    ):
+        if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= maximum:
+            raise ValueError(f"{label} must be between 1 and {maximum}")
+
+    analysis: LinguisticTransferAnalysis = analyzer.analyze(text)
+    tokens = analysis.tokens
+    token_by_index = {item.index: item for item in tokens}
+    graph = analyzer.graph
+    wid = utterance_id or _stable_id("utterance", text)
+    evidence: dict[str, MeaningEvidence] = {}
+    mentions: dict[str, MeaningMention] = {}
+    predicates: dict[str, PredicateNode] = {}
+    entities: dict[str, EntityNode] = {}
+    relations: dict[str, SemanticRelation] = {}
+    unresolved: dict[str, UnresolvedSpan] = {}
+    predicate_by_head: dict[int, str] = {}
+    mention_by_token: dict[int, str] = {}
+    role_links = _wordnet_role_links(graph) if graph is not None else ()
+    role_links_by_verb: dict[str, list[_RoleLink]] = defaultdict(list)
+    for link in role_links:
+        role_links_by_verb[link.verb_synset_id].append(link)
+
+    def add_evidence(
+        kind: str, value: str, source: str, *, token: TransferToken | None = None,
+        source_ref: str | None = None, confidence: float | None = None,
+    ) -> str:
+        identifier = _stable_id("evidence", wid, kind, value, source, source_ref)
+        item = MeaningEvidence(
+            evidence_id=identifier,
+            kind=kind,
+            value=value,
+            source=source,
+            confidence=confidence,
+            start=token.start if token is not None else None,
+            end=token.end if token is not None else None,
+            source_ref=source_ref,
+        )
+        existing = evidence.get(identifier)
+        if existing is not None and existing != item:
+            raise ValueError(f"evidence ID collision: {identifier}")
+        evidence[identifier] = item
+        return identifier
+
+    def concept_node(synset_id: str) -> str:
+        node_id = _stable_id("wordnet-synset", graph.version, synset_id)
+        if node_id not in entities:
+            synset = graph.synsets.get(synset_id)
+            gloss = " ".join(synset.definitions) if synset is not None else ""
+            label = (synset_id + ": " + gloss[:180]).strip()
+            entities[node_id] = EntityNode(
+                entity_id=node_id,
+                label=label or synset_id,
+                categories=("lexical_concept_candidate",),
+                evidence_ids=(),
+            )
+        return node_id
+
+    def add_relation(
+        source_id: str, label: str, target_id: str, relation_type: str,
+        claim_status: str, evidence_id: str, *, confidence: float | None = None,
+    ) -> None:
+        identifier = _stable_id(
+            "relation", wid, source_id, label, target_id, relation_type, evidence_id
+        )
+        relations[identifier] = SemanticRelation(
+            relation_id=identifier,
+            source_id=source_id,
+            label=label,
+            target_id=target_id,
+            relation_type=relation_type,
+            polarity="positive",
+            claim_status=claim_status,
+            confidence=confidence,
+            evidence_ids=(evidence_id,),
+        )
+
+    # First construct source-grounded token mentions and ranked lexical senses.
+    ranked_senses_by_token: dict[int, tuple[object, ...]] = {}
+    wordnet_relation_counter = 0
+    for token in tokens:
+        if token.upos == "PUNCT" or not token.surface.strip():
+            continue
+        if token.upos not in _CONTENT_POS and token.upos != "X":
+            continue
+        is_predicate = token.upos == "VERB"
+        mention_id = _stable_id("mention", wid, token.index, token.start, token.end)
+        mention_by_token[token.index] = mention_id
+
+        token_evidence_id = add_evidence(
+            "token_analysis",
+            f"surface={token.surface};lemma={token.lemma};upos={token.upos};morph={token.morphology};"
+            f"lemma_confidence={token.lemma_confidence:.4f};pos_confidence={token.pos_confidence:.4f}",
+            "WISE.EnglishLinguisticTransfer.v1",
+            token=token,
+            source_ref=f"token:{token.index}",
+            confidence=None,
+        )
+        candidate_senses = ()
+        sense_candidates: list[MeaningCandidate] = []
+        pos = _WORDNET_POS.get(token.upos)
+        ranking = None
+        if graph is not None and pos is not None:
+            ranking = graph.rank_senses_by_context(token.lemma, text, pos)
+            candidate_rows = ranking.candidates[:max_senses_per_token]
+            ranked_senses_by_token[token.index] = tuple(candidate_rows)
+            for rank, candidate in enumerate(candidate_rows, 1):
+                synset = graph.synsets.get(candidate.sense.synset_id)
+                gloss = " ".join(synset.definitions) if synset else ""
+                candidate_id = _stable_id(
+                    "sense-candidate", graph.version, candidate.sense.sense_id,
+                    mention_id,
+                )
+                sense_evidence = add_evidence(
+                    "wordnet_sense_candidate",
+                    f"rank={rank};sense_id={candidate.sense.sense_id};"
+                    f"synset_id={candidate.sense.synset_id};overlap={candidate.score:.6f};"
+                    f"matched_terms={','.join(candidate.matched_terms)};status={ranking.status}",
+                    f"OpenEnglishWordNet:{graph.version}",
+                    token=token,
+                    source_ref=f"sense:{candidate.sense.sense_id}",
+                    confidence=None,
+                )
+                sense_candidates.append(MeaningCandidate(
+                    candidate_id=candidate_id,
+                    label=f"{candidate.sense.synset_id}: {gloss[:160]}".strip(),
+                    kind="wordnet_synset_candidate",
+                    source=f"OpenEnglishWordNet:{graph.version}",
+                    confidence=None,
+                ))
+                synset_node = concept_node(candidate.sense.synset_id)
+                add_relation(
+                    mention_id, "candidate_sense", synset_node,
+                    "lexical_sense_candidate", "hypothesized", sense_evidence,
+                )
+
+                # Preserve source WordNet edges as candidates tied to this
+                # unresolved sense. No edge is promoted to a truth assertion.
+                outgoing = (
+                    *graph.relations_for_sense(candidate.sense.sense_id),
+                    *graph.relations_for_synset(candidate.sense.synset_id),
+                )
+                for edge in outgoing[:max_wordnet_edges_per_token]:
+                    if edge.level == "synset":
+                        source_synset_id = edge.source_id
+                    else:
+                        source_sense = graph.senses.get(edge.source_id)
+                        source_synset_id = source_sense.synset_id if source_sense else None
+                    target_level = edge.target_level or edge.level
+                    target_synset_id, _target_pos = _relation_endpoint_synset(
+                        graph, edge.target_id, target_level
+                    )
+                    if not source_synset_id or not target_synset_id:
+                        continue
+                    source_node = concept_node(source_synset_id)
+                    target_node = concept_node(target_synset_id)
+                    relation_evidence = add_evidence(
+                        "wordnet_relation_candidate",
+                        f"relation={edge.relation};level={edge.level};"
+                        f"source={edge.source_id};target={edge.target_id};"
+                        f"target_level={target_level};supporting_sense={candidate.sense.sense_id}",
+                        f"OpenEnglishWordNet:{graph.version}",
+                        token=token,
+                        source_ref=f"wordnet:{edge.level}:{edge.source_id}:{edge.relation}:{edge.target_id}",
+                        confidence=None,
+                    )
+                    add_relation(
+                        source_node, edge.relation, target_node,
+                        "wordnet_relation_candidate", "hypothesized", relation_evidence,
+                    )
+                    wordnet_relation_counter += 1
+
+        if is_predicate:
+            grounding_status = "not_required"
+        elif len(sense_candidates) >= 2:
+            grounding_status = "ambiguous"
+        else:
+            grounding_status = "unresolved"
+        mentions[mention_id] = MeaningMention(
+            mention_id=mention_id,
+            surface=token.surface,
+            start=token.start,
+            end=token.end,
+            mention_type="predicate" if is_predicate else (
+                "entity" if token.upos in {"NOUN", "PROPN", "PRON"} else "lexical"
+            ),
+            entity_id=None,
+            grounding_status=grounding_status,
+            candidates=tuple(sense_candidates) if not is_predicate else (),
+            evidence_ids=(token_evidence_id,),
+        )
+
+        if is_predicate:
+            predicate_id = _stable_id("predicate", wid, token.index, token.lemma)
+            predicates[predicate_id] = PredicateNode(
+                predicate_id=predicate_id,
+                lemma=token.lemma,
+                mention_id=mention_id,
+                sense_candidates=tuple(sense_candidates),
+                selected_sense_id=None,
+                status="unresolved",
+                evidence_ids=(token_evidence_id,),
+            )
+            predicate_by_head[token.index] = predicate_id
+
+        if token.upos == "X":
+            unresolved_id = _stable_id("unresolved", wid, token.index, token.start, token.end)
+            unresolved[unresolved_id] = UnresolvedSpan(
+                unresolved_id=unresolved_id,
+                surface=token.surface,
+                start=token.start,
+                end=token.end,
+                reason="token_has_no_supported_part_of_speech_or_lexical_grounding",
+                source="WISE.EnglishLinguisticTransfer.v1",
+            )
+
+    # Keep only argument hypotheses above the configured screening threshold.
+    arguments_by_head: dict[int, list[ArgumentHypothesis]] = defaultdict(list)
+    for argument in analysis.arguments:
+        if argument.confidence >= minimum_argument_confidence:
+            if argument.head_index in predicate_by_head and argument.child_index in mention_by_token:
+                arguments_by_head[argument.head_index].append(argument)
+
+    events: dict[int, EventFrame] = {}
+    scope_operators: dict[str, ScopeOperator] = {}
+    for head_index, predicate_id in sorted(predicate_by_head.items()):
+        token = token_by_index[head_index]
+        assignments: list[RoleAssignment] = []
+        event_evidence_ids: set[str] = set(predicates[predicate_id].evidence_ids)
+        event_id = _stable_id("event", wid, head_index, token.lemma)
+        for argument in arguments_by_head.get(head_index, ()):
+            child = token_by_index[argument.child_index]
+            participant_mention_id = mention_by_token[argument.child_index]
+            argument_evidence_id = add_evidence(
+                "grammatical_argument_hypothesis",
+                f"dependency={argument.relation};source={argument.source};"
+                f"marker={argument.marker or 'none'};raw_score={argument.confidence:.4f}",
+                "WISE.EnglishLinguisticTransfer.v1",
+                token=child,
+                source_ref=f"predicate_token:{head_index};participant_token:{argument.child_index}",
+                confidence=None,
+            )
+            assignments.append(RoleAssignment(
+                mention_id=participant_mention_id,
+                semantic_role="unresolved",
+                grammatical_role=argument.relation,
+                confidence=None,
+                evidence_ids=(argument_evidence_id,),
+            ))
+            event_evidence_ids.add(argument_evidence_id)
+
+        tense, aspect, polarity, modality, scopes = _event_features(token, tokens)
+        event_scope_ids: list[str] = []
+        for scope_kind, scope_value in scopes:
+            scope_evidence_id = add_evidence(
+                f"scope_{scope_kind}_hypothesis",
+                f"value={scope_value};predicate={token.lemma};scope_is_local_heuristic",
+                "WISE.EnglishLinguisticTransfer.v1",
+                token=token,
+                source_ref=f"predicate_token:{head_index}",
+                confidence=None,
+            )
+            scope_id = _stable_id("scope", wid, head_index, scope_kind, scope_value)
+            scope_operators[scope_id] = ScopeOperator(
+                operator_id=scope_id,
+                kind=scope_kind,
+                value=scope_value,
+                target_id=event_id,
+                confidence=None,
+                evidence_ids=(scope_evidence_id,),
+            )
+            event_scope_ids.append(scope_id)
+            event_evidence_ids.add(scope_evidence_id)
+
+        events[head_index] = EventFrame(
+            event_id=event_id,
+            predicate_id=predicate_id,
+            participants=tuple(assignments),
+            tense=tense,
+            aspect=aspect,
+            polarity=polarity,
+            modality=modality,
+            claim_status="hypothesized",
+            status="candidate",
+            confidence=None,
+            evidence_ids=tuple(sorted(event_evidence_ids)),
+        )
+
+    # Add predicate-specific role proposals learned from training documents.
+    # They are hypotheses, not selected semantic-role assignments.
+    propbank_candidate_count = 0
+    if role_frames is not None:
+        for head_index, arguments in arguments_by_head.items():
+            predicate_token = token_by_index[head_index]
+            event = events[head_index]
+            for argument in arguments:
+                child = token_by_index[argument.child_index]
+                for candidate in role_frames.candidates(
+                    predicate_token.lemma, argument.relation, child.upos
+                )[:max_role_candidates_per_argument]:
+                    mention_id = mention_by_token[argument.child_index]
+                    role_evidence_id = add_evidence(
+                        "predicate_specific_role_frame_candidate",
+                        f"roleset={candidate.roleset};role={candidate.role};"
+                        f"support_count={candidate.support_count};"
+                        f"support_documents={candidate.support_documents};"
+                        f"grammatical_relation={candidate.grammatical_relation}",
+                        "MASC-CONLL/CoNLL-2008 training split",
+                        token=child,
+                        source_ref=f"predicate={predicate_token.lemma};training_documents={candidate.support_documents}",
+                        confidence=None,
+                    )
+                    add_relation(
+                        event.event_id,
+                        f"candidate_propbank_role:{candidate.roleset}:{candidate.role}",
+                        mention_id,
+                        "predicate_specific_role_candidate",
+                        "hypothesized",
+                        role_evidence_id,
+                    )
+                    propbank_candidate_count += 1
+
+    # Add WordNet predicate-specific semantic-role proposals. These are
+    # sense-conditioned candidates; ambiguity is preserved rather than collapsed.
+    wordnet_role_candidate_count = 0
+    if graph is not None and role_links:
+        for head_index, arguments in arguments_by_head.items():
+            predicate_token = token_by_index[head_index]
+            event = events[head_index]
+            verb_senses = graph.senses_for(predicate_token.lemma, "v")
+            verb_lineages = {
+                sense.sense_id: _synset_lineage(graph, sense.sense_id, max_hops=2)
+                for sense in verb_senses[:max_senses_per_token]
+            }
+            for argument in arguments:
+                child = token_by_index[argument.child_index]
+                allowed = set(_SYNTAX_ROLE_ALLOWLIST.get(
+                    argument.relation, frozenset()
+                ))
+                if argument.relation in {"obl", "obl:agent"}:
+                    allowed.update(_MARKER_ROLE_ALLOWLIST.get(
+                        normalize_lemma(argument.marker or ""), frozenset()
+                    ))
+                if not allowed:
+                    continue
+                noun_senses = graph.senses_for(child.lemma, "n")
+                noun_lineages = {
+                    sense.sense_id: _synset_lineage(graph, sense.sense_id, max_hops=2)
+                    for sense in noun_senses[:max_senses_per_token]
+                }
+                matches: set[tuple[str, str, str, str, int]] = set()
+                for verb_sense_id, verb_lineage in verb_lineages.items():
+                    for verb_synset in verb_lineage:
+                        for link in role_links_by_verb.get(verb_synset, ()):
+                            if link.role not in allowed:
+                                continue
+                            for noun_sense_id, noun_lineage in noun_lineages.items():
+                                if link.participant_synset_id in noun_lineage:
+                                    matches.add((
+                                        verb_sense_id, noun_sense_id, link.role,
+                                        link.source_id,
+                                        verb_lineage[verb_synset] + noun_lineage[link.participant_synset_id],
+                                    ))
+                ranked_matches = sorted(matches, key=lambda item: (
+                    item[4], item[2], item[0], item[1], item[3]
+                ))
+                for verb_sense_id, noun_sense_id, role, source_id, depth in ranked_matches[
+                    :max_role_candidates_per_argument
+                ]:
+                    role_evidence_id = add_evidence(
+                        "wordnet_semantic_role_candidate",
+                        f"role={role};verb_sense={verb_sense_id};"
+                        f"participant_sense={noun_sense_id};lineage_depth={depth};"
+                        f"wordnet_edge={source_id};grammatical_relation={argument.relation}",
+                        f"OpenEnglishWordNet:{graph.version}",
+                        token=child,
+                        source_ref=source_id,
+                        confidence=None,
+                    )
+                    add_relation(
+                        event.event_id,
+                        f"candidate_semantic_role:{role}",
+                        mention_by_token[argument.child_index],
+                        "wordnet_semantic_role_candidate",
+                        "hypothesized",
+                        role_evidence_id,
+                    )
+                    wordnet_role_candidate_count += 1
+
+    result = UtteranceMeaning(
+        utterance_id=wid,
+        text=text,
+        mentions=tuple(sorted(
+            mentions.values(), key=lambda item: (item.start, item.end, item.mention_id)
+        )),
+        entities=tuple(sorted(entities.values(), key=lambda item: item.entity_id)),
+        predicates=tuple(sorted(predicates.values(), key=lambda item: item.predicate_id)),
+        events=tuple(sorted(events.values(), key=lambda item: item.event_id)),
+        relations=tuple(sorted(relations.values(), key=lambda item: item.relation_id)),
+        scope_operators=tuple(sorted(
+            scope_operators.values(), key=lambda item: item.operator_id
+        )),
+        evidence=tuple(sorted(evidence.values(), key=lambda item: item.evidence_id)),
+        unresolved=tuple(sorted(
+            unresolved.values(), key=lambda item: (item.start, item.end, item.unresolved_id)
+        )),
+    )
+    if diagnostics is not None:
+        diagnostics.clear()
+        diagnostics.update({
+            "tokens": len(tokens),
+            "mentions": len(mentions),
+            "entities": len(entities),
+            "predicates": len(predicates),
+            "candidate_events": len(events),
+            "grammatical_arguments": sum(len(item.participants) for item in events.values()),
+            "lexical_candidate_relations": sum(
+                item.label == "candidate_sense" for item in relations.values()
+            ),
+            "wordnet_relation_candidates": wordnet_relation_counter,
+            "wordnet_role_candidates": wordnet_role_candidate_count,
+            "predicate_role_frame_candidates": propbank_candidate_count,
+            "unresolved_spans": len(unresolved),
+            "all_relations_hypothesized": all(
+                item.claim_status == "hypothesized" for item in relations.values()
+            ),
+            "executable": result.executable,
+        })
+    return result
