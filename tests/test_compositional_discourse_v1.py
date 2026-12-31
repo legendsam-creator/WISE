@@ -163,9 +163,10 @@ def test_fronted_conditional_connects_subordinate_to_matrix_event():
     meaning = _meaning(
         "u-if",
         text,
+        unresolved_mentions=(("m-it-if", "it"), ("m-we-if", "we")),
         event_specs=(
-            ("e-rains", "rain", "rains", (), "hypothesized"),
-            ("e-stay", "stay", "stay", (), "hypothesized"),
+            ("e-rains", "rain", "rains", (("m-it-if", "nsubj"),), "hypothesized"),
+            ("e-stay", "stay", "stay", (("m-we-if", "nsubj"),), "hypothesized"),
         ),
     )
     document = compose_document([meaning], token_sequences=[_tokens(text)])
@@ -2352,5 +2353,94 @@ def test_complement_marker_does_not_attach_matrix_verb_to_acl_participle():
         item.relation == "complement_clause_candidate"
         and item.source_event_id == "e-suggest-ccomp"
         and item.target_event_id == "e-acquire-acl"
+        for item in document.clause_links
+    )
+
+
+
+def test_nominal_acl_dependency_path_does_not_require_entity_mention():
+    text = "The learners can approximate despite the difficulties in acquiring grammar."
+    meaning = _meaning(
+        "u-acl-no-ner-mention",
+        text,
+        unresolved_mentions=(("m-learners-no-ner-acl", "learners"),
+                             ("m-grammar-no-ner-acl", "grammar")),
+        event_specs=(
+            ("e-approximate-no-ner-acl", "approximate", "approximate",
+             (("m-learners-no-ner-acl", "nsubj"),), "asserted"),
+            ("e-acquire-no-ner-acl", "acquire", "acquiring",
+             (("m-grammar-no-ner-acl", "obj"),), "asserted"),
+        ),
+    )
+    tokens = tuple(
+        replace(
+            token,
+            upos="AUX" if token.surface == "can" else
+                 "VERB" if token.surface in {"approximate", "acquiring"} else token.upos,
+            morphology=(
+                "VerbForm=Fin" if token.surface == "can"
+                else "VerbForm=Inf" if token.surface == "approximate"
+                else "VerbForm=Ger" if token.surface == "acquiring"
+                else token.morphology
+            ),
+        )
+        for token in _tokens(text)
+    )
+    acl_evidence = replace(
+        _dependency_evidence(
+            text, "acquiring", "difficulties", "acl",
+            "ev-acquiring-no-ner-acl",
+        ),
+        kind="grammatical_clause",
+    )
+    nominal_governor_evidence = _dependency_evidence(
+        text, "difficulties", "approximate", "obl",
+        "ev-difficulties-no-ner-governor",
+    )
+    meaning = replace(
+        meaning,
+        evidence=(acl_evidence, nominal_governor_evidence),
+    )
+
+    document = compose_document([meaning], token_sequences=[tokens])
+
+    link = next(
+        item for item in document.clause_links
+        if item.relation == "nominal_acl_candidate"
+        and item.source_event_id == "e-approximate-no-ner-acl"
+        and item.target_event_id == "e-acquire-no-ner-acl"
+    )
+    assert link.source_mention_id is None
+    assert link.confidence >= 0.50
+
+
+def test_temporal_marker_abstains_when_nearest_candidate_has_no_subject():
+    text = (
+        "The studies tested learners after years of exposure, "
+        "mainly on paradigms meant to target grammar."
+    )
+    meaning = _meaning(
+        "u-temporal-nearest-acl-target",
+        text,
+        unresolved_mentions=(("m-learners-temporal", "learners"),
+                             ("m-paradigms-temporal", "paradigms")),
+        event_specs=(
+            ("e-test-temporal", "test", "tested",
+             (("m-learners-temporal", "obj"),), "asserted"),
+            ("e-mean-temporal", "mean", "meant",
+             (("m-paradigms-temporal", "nsubj"),), "asserted"),
+        ),
+    )
+    tokens = tuple(
+        replace(token, morphology="VerbForm=Fin")
+        if token.surface in {"tested", "meant"} else token
+        for token in _tokens(text)
+    )
+    document = compose_document([meaning], token_sequences=[tokens])
+
+    assert not any(
+        item.relation == "temporal_clause_candidate"
+        and item.source_event_id == "e-test-temporal"
+        and item.target_event_id == "e-mean-temporal"
         for item in document.clause_links
     )
