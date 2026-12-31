@@ -714,3 +714,32 @@ def test_orig_text_structure_does_not_export_context_values():
     assert summary["orig_text_occurrence_count"] == 1
     assert summary["orig_text_token_count_buckets"] == {"2": 1}
     assert "private context" not in json.dumps(summary)
+
+
+
+def test_source_anchor_structure_counts_document_spans_without_exporting_paths():
+    xml = b'''<graph>
+      <node id="n1"><fs>
+        <f name="orig-start" value="20"/>
+        <f name="orig-end" value="26"/>
+        <f name="path" value="private/source-a.txt"/>
+      </fs></node>
+      <node id="n2"><fs>
+        <f name="orig-start" value="20"/>
+        <f name="orig-end" value="26"/>
+        <f name="orig-text-location"><fs>
+          <f name="path" value="private/source-a.txt"/>
+        </fs></f>
+      </fs></node>
+      <node id="n3"><fs>
+        <f name="orig-start" value="30"/>
+        <f name="orig-end" value="35"/>
+      </fs></node>
+    </graph>'''
+    summary = inspector._source_anchor_structure(xml)
+    assert summary["feature_structures_seen"] == 3
+    assert summary["source_path_ref_count"] == 1
+    assert summary["records_with_source_path_and_valid_span"] == 2
+    assert summary["records_missing_source_path"] == 1
+    assert summary["duplicate_path_span_records"] == 1
+    assert "private/source-a.txt" not in json.dumps(summary)
