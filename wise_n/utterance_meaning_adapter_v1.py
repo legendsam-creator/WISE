@@ -373,6 +373,15 @@ def adapt_prepared_sentence(
                 evidence_ids=(grounding_evidence_id,),
             )
 
+        aligned_head = tokens.get(int(aligned.head_index))
+        head_start = (
+            int(aligned_head.start) if aligned_head is not None else start
+        )
+        head_end = (
+            int(aligned_head.end) if aligned_head is not None else end
+        )
+        if not (start <= head_start < head_end <= end):
+            head_start, head_end = start, end
         mentions[mention_id] = MeaningMention(
             mention_id=mention_id,
             surface=surface,
@@ -382,6 +391,8 @@ def adapt_prepared_sentence(
             entity_id=entity_id,
             grounding_status=grounding_status,
             evidence_ids=tuple(mention_evidence_ids),
+            head_start=head_start,
+            head_end=head_end,
         )
         mention_by_profile_id[str(profile.concept_id)] = mention_id
 
@@ -448,6 +459,8 @@ def adapt_prepared_sentence(
                     entity_id=None,
                     grounding_status="unresolved",
                     evidence_ids=(span_evidence_id,),
+                    head_start=start,
+                    head_end=end,
                 )
 
         argument_evidence_id = add_evidence(MeaningEvidence(
