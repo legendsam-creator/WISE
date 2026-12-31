@@ -88,6 +88,17 @@ def test_validation_metrics_report_construction_precision_recall_and_f1():
     assert adverbial["recall"] == 0.0
     assert adverbial["missed_attachment_examples"][0]["relation"] == "advcl"
 
+    # Relation diagnostics must expose the errors directly, not require
+    # reconstructing them from the broader construction-family sample.
+    xcomp = report["per_relation"]["xcomp"]
+    assert xcomp["false_positives"] == 1
+    assert xcomp["false_positive_examples"][0]["relation"] == "xcomp"
+    ccomp = report["per_relation"]["ccomp"]
+    assert ccomp["correct"] == 1
+    advcl = report["per_relation"]["advcl"]
+    assert advcl["missed"] == 1
+    assert advcl["missed_attachment_examples"][0]["relation"] == "advcl"
+
 
 def test_validation_error_examples_contain_ids_and_indices_not_source_text():
     sentence, forest = _validation_sentence()
@@ -104,6 +115,10 @@ def test_validation_error_examples_contain_ids_and_indices_not_source_text():
     assert example["dependent_token_index"] == 0
     assert "Researchers" not in repr(report)
     assert report["raw_text_or_token_surfaces_in_report"] is False
+    assert report["test_split_parsed_for_partitioning"] is True
+    assert report["test_split_used_for_fitting"] is False
+    assert report["test_split_scored"] is False
+    assert report["test_split_used_for_selection"] is False
 
 
 def test_validation_evaluator_rejects_train_test_or_other_split_rows():
