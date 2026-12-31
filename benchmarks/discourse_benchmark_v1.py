@@ -1261,11 +1261,13 @@ def _evaluate_clause_links(
                 "infinitival_complement_candidate": "xcomp",
                 "adverbial_infinitive_candidate": "advcl",
                 "adverbial_clause_candidate": "advcl",
+                "adverbial_dependency_candidate": "advcl",
                 "controlled_adverbial_participle_candidate": "advcl",
                 "coordinate_clause_candidate": "conj",
                 "relative_clause_candidate": "acl",
                 "nominal_acl_candidate": "acl",
                 "paratactic_clause_candidate": "parataxis",
+                "paratactic_dependency_candidate": "parataxis",
                 "clausal_subject_candidate": "csubj",
             }.get(link.relation)
             if head_id is None or child_id is None:
