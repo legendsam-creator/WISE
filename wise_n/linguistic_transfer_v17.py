@@ -860,6 +860,13 @@ class EnglishLinguisticTransfer:
                     if normalize_lemma(item.lemma) == "be":
                         continue
                     break
+                if (
+                    item.upos == "SCONJ"
+                    and item.surface.casefold() in {
+                        "in", "of", "by", "to", "with", "for", "from",
+                    }
+                ):
+                    continue
                 if item.upos in {"VERB", "AUX", "CCONJ", "SCONJ"}:
                     break
                 if item.upos in {"NOUN", "PROPN"}:
