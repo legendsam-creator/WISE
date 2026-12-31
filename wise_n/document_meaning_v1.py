@@ -161,9 +161,10 @@ def _speech_act(utterance: UtteranceMeaning, evidence: list[MeaningEvidence],
     if not text:
         return SpeechActFrame(utterance.utterance_id, "unknown", 0.0,
                               "unresolved", ())
-    if text.endswith("?"):
+    terminal = text.rstrip('"”’')
+    if terminal.endswith("?"):
         act, confidence = "question", 0.96
-    elif text.endswith("!"):
+    elif terminal.endswith("!"):
         act, confidence = "exclamation", 0.88
     else:
         first = re.match(r"[A-Za-z]+", text)
