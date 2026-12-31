@@ -27,9 +27,11 @@ status is not `candidate`. `DocumentMeaning.executable` is always false.
 - Clause links use explicit connective cues where available. They remain
   candidates; the current version does not prove causal, temporal, conditional,
   concessive, or complement semantics.
-- Pronoun resolution returns a ranked candidate set from preceding entity
-  mentions. It does not select an antecedent, infer gender, or claim that
-  recency alone establishes identity.
+- Anaphora returns a ranked candidate set from preceding entity mentions.
+  Cataphora is represented separately as a `cataphora_candidate` only when a
+  later non-pronominal mention is in the same sentence, an overt clause boundary
+  separates it from the pronoun, and the target has subject-level grammatical
+  evidence. Neither relation selects an antecedent or infers gender.
 - Plural pronouns are not linked to an arbitrary singular mention.
 - Speech-act labels use surface punctuation and a small set of explicit command
   cues. They are not a complete pragmatic interpretation.
@@ -64,13 +66,14 @@ coreference edge as an antecedent direction, and avoids nearest-mention
 guessing. Bridging and split relations are counted separately and excluded
 from coreference scoring.
 
-The shared document representation now ranks up to seven antecedent
-hypotheses: five local candidates plus up to two salient earlier-paragraph
-focus candidates. Grammatical subject prominence and explicit grounding
-evidence contribute to the priority score. The score is a ranking heuristic,
-not a calibrated probability. No candidate is automatically selected, and
-unresolved references remain unresolved. Do not treat unit fixtures or
-MASC predicate/dependency labels as coreference labels.
+The shared document representation ranks at most seven hypotheses. It may
+reserve up to two slots for same-sentence cataphora candidates when an overt
+clause boundary and target subject-role evidence are present. Remaining slots
+preserve up to five local anaphora candidates and salient earlier-paragraph
+focus. Grammatical prominence, recency and grounding evidence contribute to a
+heuristic priority score; it is not a calibrated probability. No candidate is
+automatically selected, and unresolved references remain unresolved. Do not
+treat unit fixtures or MASC predicate/dependency labels as coreference labels.
 
 ## Human-annotated evaluation sources
 
@@ -95,22 +98,21 @@ aggregate metrics are retained.
 
 | Partition | Documents | Sentences | Paragraphs | Antecedent F1 | Precision | Recall | Gold-source coverage |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Development | 10 | 341 | 95 | 9.61% | 14.87% | 7.10% | 51.68% |
-| Test | 10 | 419 | 136 | 6.39% | 9.81% | 4.74% | 45.25% |
+| Development | 10 | 341 | 95 | 9.36% | 14.87% | 6.83% | 51.26% |
+| Test | 10 | 419 | 136 | 6.32% | 9.79% | 4.67% | 44.69% |
 
 These are the all-candidate top-seven precision/recall/F1 scores. When scoring
-only sources with human-annotated anaphoric links, pronominal F1 is 9.77% on
-development and 6.62% on test. Speech-act accuracy was 100% on development and
+only sources with human-annotated anaphoric links, pronominal F1 is 9.51% on
+development and 6.54% on test. Speech-act accuracy was 100% on development and
 99.67% on test. Candidate-generation coverage was 90.34% and 93.30%,
-respectively. Gold-antecedent candidate coverage was 51.68% and 45.25%.
+respectively. Gold-antecedent candidate coverage was 51.26% and 44.69%.
 Automatic antecedent selection remained zero on both partitions.
 
-The paragraph-memory change raised the test set's cross-paragraph true
-candidate links from 3 to 32 (against 1,915 gold cross-paragraph links).
-This is a meaningful recall improvement, but long-distance reference remains
-weak. The seven-candidate configuration improves test F1 over the five-candidate
-configuration, while still leaving most gold antecedents outside the candidate
-set.
+The current candidate-only cataphora rule produced 61 development and 20 test
+future-reference hypotheses; these are excluded from the prior-antecedent
+coreference score. The test set's cross-paragraph true candidate links were 31
+against 1,915 gold cross-paragraph links. Long-distance reference remains weak.
+The GUM test result remains a post-hoc diagnostic, not a blind final score.
 
 **Evaluation integrity:** the initial GUM test results were inspected to
 diagnose annotation-direction and cross-paragraph errors, and those findings
@@ -125,6 +127,36 @@ MASC remains the source for the existing held-out sentence-level dependency
 and predicate-argument evaluation. Its current documentation marks the full
 coreference/discourse annotation layers as in production, so it is not treated
 as the source of document-level coreference gold labels.
+
+### Independent targeted GAP pronoun benchmark
+
+The GAP Coreference Dataset is pinned to repository revision
+\`83135f26025cdd705c04f77e940d0c9201116b80\`. It contains human-labeled
+pronoun-to-two-name candidate pairs, so it is an independent check of targeted
+pronoun linking, not a full-document coreference benchmark. The repository
+license is Apache-2.0; underlying Wikipedia source text retains its applicable
+CC BY-SA terms. The workflow downloads development and validation partitions
+transiently, exports aggregate metrics only, and trains only on the pinned UD
+English Web Treebank training partition. No GAP examples are used for training.
+The GENTLE partition was excluded because its declared CC BY-NC-SA license is
+not compatible with the project's intended commercial-use constraints.
+
+| Partition | Examples | Gold candidate pairs | F1 | Precision | Recall | Gold name-span detection | Future gold-pair coverage |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Development | 2,000 | 1,799 | 50.68% | 47.85% | 53.86% | 99.94% | 31.73% (112/353) |
+| Validation | 454 | 392 | 51.67% | 48.44% | 55.36% | 100.00% | 38.75% (31/80) |
+
+Prior-position gold-pair coverage was 59.27% on development and 59.62% on
+validation. Candidate-source coverage exceeded 99% on both partitions, while
+829 development and 175 validation gold name mentions were detected but still
+not linked to the pronoun. This confirms that candidate-link generation and
+ranking—not name-span detection—are the main measured bottlenecks. The
+seven-candidate limit and zero automatic selections are preserved.
+
+The official GAP test partition has not been downloaded or evaluated. It is
+reserved for one blind final evaluation after the candidate-generation rules
+and benchmark protocol are frozen. Any subsequent tuning after that run will
+make the test result post-hoc and require another independent holdout.
 
 ## Runtime boundary
 
