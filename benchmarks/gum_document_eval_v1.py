@@ -247,6 +247,21 @@ def main() -> None:
     model_payload = json.loads(args.compact_model.read_text(encoding="utf-8"))
     analyzer = EnglishLinguisticTransfer.from_compact_dict(model_payload)
     report = evaluate(checked_records, analyzer)
+    genre_reports = {}
+    for genre in sorted({item["document_id"].split("_", 2)[1] for item in records}):
+        genre_records = tuple(
+            item for item in checked_records
+            if item["document_id"].split("_", 2)[1] == genre
+        )
+        genre_report = evaluate(genre_records, analyzer)
+        genre_reports[genre] = {
+            "documents": genre_report["documents"],
+            "coreference": genre_report["coreference"],
+            "ambiguity": genre_report["ambiguity"],
+            "abstention": genre_report["abstention"],
+            "speech_act": genre_report["speech_act"],
+        }
+    report["genre_generalisation"] = genre_reports
     report["dataset"] = {
         "name": "Georgetown University Multilayer Corpus",
         "version": "12.2.0",
