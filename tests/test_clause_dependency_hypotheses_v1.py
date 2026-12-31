@@ -154,3 +154,20 @@ def test_ambiguous_that_after_noun_with_overt_subject_is_not_forced():
     ])
 
     assert edges == ()
+
+
+
+def test_relative_clause_does_not_attach_to_preposition_object_as_antecedent():
+    text = "The pilot from Nairobi who arrived waved."
+    edges = _clause_edges(text, [
+        ("The", "DET", "the"),
+        ("pilot", "NOUN", "pilot"),
+        ("from", "ADP", "from"),
+        ("Nairobi", "PROPN", "Nairobi"),
+        ("who", "PRON", "who"),
+        ("arrived", "VERB", "arrive"),
+        ("waved", "VERB", "wave"),
+        (".", "PUNCT", "."),
+    ])
+
+    assert edges == ()
