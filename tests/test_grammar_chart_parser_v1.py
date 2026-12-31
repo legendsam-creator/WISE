@@ -119,3 +119,15 @@ def test_global_packed_node_budget_stops_chart_expansion():
 def test_invalid_global_chart_budget_is_rejected():
     with pytest.raises(ValueError, match="chart bounds"):
         GrammarChartParser(max_chart_items=0)
+
+
+
+def test_evaluation_counts_sentences_with_packed_forest_truncation():
+    parser = GrammarChartParser(top_k=8, max_chart_items=5).fit(_training())
+    heldout = [
+        _sentence("bounded-test", ["The", "pilot", "waved", "."],
+                  ["DT", "NN", "VBD", "."], [1, 2, -1, 2],
+                  ["det", "nsubj", "root", "punct"], split="test")
+    ]
+    result = evaluate_projected_spans(parser, heldout)
+    assert result.truncated_sentences == 1
