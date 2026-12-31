@@ -939,11 +939,11 @@ def _evaluate_quotes(
             open_token = next((
                 token for token in predicted_tokens
                 if token.start >= 0 and token.end == frame.start
-                and token.form in _QUOTE_CHARS
+                and token.surface in _QUOTE_CHARS
             ), None)
             close_token = next((
                 token for token in predicted_tokens
-                if token.start == frame.end and token.form in _QUOTE_CHARS
+                if token.start == frame.end and token.surface in _QUOTE_CHARS
             ), None)
             gold_open_ids = token_by_span[sentence.sentence_id]
             if open_token is not None:
