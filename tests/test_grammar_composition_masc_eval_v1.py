@@ -6,6 +6,7 @@ from benchmarks.diagnose_grammar_composition_masc_v1 import (
     FAMILY_RELATIONS,
     _build_parser,
     _canonical_masc_relation,
+    _best_returned_root_forest,
     _error_profile,
     _parse_quality_status,
     _select_error_examples,
@@ -65,6 +66,24 @@ def _validation_sentence():
         split="validation",
     )
     return sentence, forest
+
+
+def test_best_returned_root_forest_keeps_only_top_ranked_root():
+    sentence, forest = _validation_sentence()
+    augmented = PackedForest(
+        schema=forest.schema,
+        tokens=forest.tokens,
+        alternatives=forest.alternatives,
+        roots=("root", "alternative-root"),
+        complete=True,
+        truncated=False,
+    )
+    best = _best_returned_root_forest(augmented)
+    assert best.roots == ("root",)
+    assert _best_returned_root_forest(PackedForest(
+        schema=forest.schema, tokens=forest.tokens, alternatives=forest.alternatives,
+        roots=(), complete=False, truncated=False,
+    )) is None
 
 
 def test_parse_quality_status_distinguishes_rootless_and_complete_parses():
@@ -163,6 +182,7 @@ def test_validation_metrics_report_construction_precision_recall_and_f1():
     # reconstructing them from the broader construction-family sample.
     xcomp = report["per_relation"]["xcomp"]
     assert xcomp["false_positives"] == 1
+    assert xcomp["best_returned_root"]["predicted"] == 1
     assert xcomp["false_positive_examples"][0]["relation"] == "xcomp"
     ccomp = report["per_relation"]["ccomp"]
     assert ccomp["correct"] == 1
