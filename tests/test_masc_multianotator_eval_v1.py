@@ -116,3 +116,70 @@ def test_archive_report_keeps_raw_votes_internal_and_does_not_export_them():
     assert report["xml_wordnet"]["judgment_count"] == 1
     assert "107" not in dumped
     assert '"label_set": ["2"]' not in dumped
+
+
+def test_nested_annotation_slot_feature_structure_is_parsed():
+    xml = b'''<graph>
+      <region id="r1" anchors="100-104" />
+      <node id="n1"><fs>
+        <f name="path" value="document.txt" />
+        <f name="orig-start" value="100" />
+        <f name="orig-end" value="104" />
+        <f name="annotation0"><fs>
+          <f name="annotator" value="107" />
+          <f name="sense" value="4" />
+        </fs></f>
+      </fs></node>
+      <a ref="#n1" label="#r1" />
+    </graph>'''
+    result = parser.parse_graf_wordnet_xml(
+        xml, source_path="masc_wordsense/data/Full_set/round1/try-v-wn.xml"
+    )
+    assert len(result["judgments"]) == 1
+    vote = result["judgments"][0]
+    assert vote["annotator_id"] == "107"
+    assert vote["label_set"] == ["4"]
+    assert vote["annotation_slot"] == "annotation0"
+    assert (vote["start"], vote["end"]) == (100, 104)
+
+
+def test_readme_sense_inventory_maps_masc_ids_to_wordnet_numbers():
+    files = {
+        "masc_wordsense/data/IAA/round3/README.data.round3": (
+            b"annotators: 107, 108\\n"
+            b"senses, try-v:\\n"
+            b"masc_sense_id | wn_sensenum | wn_sense\\n"
+            b"1 | 4 | first gloss\\n"
+            b"2 | 7 | second gloss\\n"
+            b"999 | 999 | GLOB\\n"
+        )
+    }
+    raters, maps = parser._readme_metadata(
+        files, "masc_wordsense/data/IAA/round3"
+    )
+    assert raters == ["107", "108"]
+    assert maps["try-v"]["1"]["wordnet_sense_number"] == "4"
+    assert maps["try-v"]["2"]["wordnet_sense_number"] == "7"
+    assert maps["try-v"]["999"]["label_kind"] == "collocation"
+
+
+def test_iaa_votes_use_wordnet_mapping_and_keep_collocation_separate():
+    files = {
+        "masc_wordsense/data/IAA/round3/README.data.round3": (
+            b"annotators: 107, 108\\n"
+            b"senses, try-v:\\n"
+            b"masc_sense_id | wn_sensenum | wn_sense\\n"
+            b"1 | 4 | first gloss\\n"
+            b"2 | 7 | second gloss\\n"
+            b"999 | 999 | GLOB\\n"
+        ),
+        "masc_wordsense/data/IAA/round3/try-v.txt": (
+            b"107 108\\n1 2\\n1 1\\n999 999\\n"
+        ),
+    }
+    result = parser._parse_iaa(files)
+    votes = result["judgments"]
+    assert [v["label_set"] for v in votes] == [["4"], ["7"], ["4"], ["4"], ["999"], ["999"]]
+    assert result["special_label_counts"]["collocation"] == 2
+    assert result["occurrence_outcomes"]["majority_with_dissent"] == 1
+    assert result["occurrence_outcomes"]["unanimous"] == 2
