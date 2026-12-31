@@ -516,9 +516,6 @@ def _clause_links(
             participant for participant in event.participants
             if (participant.grammatical_role or "").split(":", 1)[0] in {"nsubj", "csubj"}
         ]
-        # No subject annotation means unavailable evidence, not evidence
-        # against the clause. The caller preserves only a low-confidence
-        # hypothesis in that case.
         if not subjects:
             return None
         cue_end = int(cue_token.end)
@@ -657,6 +654,23 @@ def _clause_links(
         if left is None or right is None:
             continue
 
+        # Complement clauses can contain intervening adjunct clauses. If the
+        # nearest event after the complementizer has no subject evidence, scan
+        # forward for the first event with an independently aligned subject.
+        if relation == "complement_clause_candidate" and event_has_subject_after(right[0], token) is False:
+            later = sorted(
+                (
+                    (event_id, event_token)
+                    for event_id, event_token in event_tokens.items()
+                    if int(event_token.index) > int(token.index)
+                    and event_id != right[0]
+                    and event_has_subject_after(event_id, token) is True
+                ),
+                key=lambda item: int(item[1].index),
+            )
+            if later:
+                right = later[0]
+
         if relation in {"infinitival_complement_candidate", "purpose_clause_candidate"} and (
             str(getattr(right[1], "upos", "")).upper() not in {"VERB", "AUX"}
         ):
@@ -732,14 +746,25 @@ def _clause_links(
                 for item in between_right
             ):
                 continue
-            def has_clause_argument(event_id: str) -> bool:
+            def subject_mentions(event_id: str) -> set[str]:
                 event = event_by_id.get(event_id)
-                return bool(event and any(
-                    (participant.grammatical_role or "").split(":", 1)[0]
-                    in {"nsubj", "csubj", "obj"}
-                    for participant in event.participants
-                ))
-            if not (has_clause_argument(left[0]) and has_clause_argument(right[0])):
+                return {
+                    participant.mention_id for participant in (event.participants if event else ())
+                    if (participant.grammatical_role or "").split(":", 1)[0]
+                    in {"nsubj", "csubj"}
+                }
+            left_subjects = subject_mentions(left[0])
+            right_subjects = subject_mentions(right[0])
+            # A conjunct must have its own subject or a subject explicitly
+            # shared with the matrix event. Object-only event frames are not
+            # sufficient evidence for clause coordination.
+            if not right_subjects or not (
+                left_subjects.intersection(right_subjects)
+                or any(
+                    mention_by_id.get(item) is not None
+                    for item in right_subjects
+                )
+            ):
                 continue
 
         # Do not create an attachment across a hard punctuation boundary.
@@ -776,6 +801,72 @@ def _clause_links(
             relation=relation,
             marker=marker,
             confidence=confidence,
+            evidence_ids=(evidence,),
+        ))
+
+    # Reduced participial adverbials can be attached without a subordinator:
+    # "The team built a system, based on earlier research" and "Placed under
+    # care, he was encouraged...". Require a comma boundary and a known
+    # participial predicate; retain the relation as a low-confidence hypothesis.
+    for reduced_id, reduced_token in ordered_event_items := sorted(
+        event_tokens.items(), key=lambda item: int(item[1].index)
+    ):
+        reduced_lemma = predicate_lookup_for_reduced = next(
+            (
+                item.lemma.casefold() for item in meaning.predicates
+                if item.predicate_id == event_by_id[reduced_id].predicate_id
+            ),
+            "",
+        )
+        if reduced_lemma not in _REDUCED_ADVERBIAL_LEMMAS:
+            continue
+        if str(getattr(reduced_token, "upos", "")).upper() != "VERB":
+            continue
+        token_position = next(
+            (index for index, item in enumerate(rows) if int(item.index) == int(reduced_token.index)),
+            None,
+        )
+        if token_position is None:
+            continue
+        left_boundary = token_position > 0 and _surface(rows[token_position - 1], meaning.text) == ","
+        right_boundary = token_position + 1 < len(rows) and _surface(rows[token_position + 1], meaning.text) == ","
+        if not (left_boundary or right_boundary):
+            continue
+        other_events = sorted(
+            (
+                (event_id, event_token) for event_id, event_token in event_tokens.items()
+                if event_id != reduced_id
+            ),
+            key=lambda item: abs(int(item[1].index) - int(reduced_token.index)),
+        )
+        if not other_events:
+            continue
+        matrix_id, matrix_token = other_events[0]
+        if any(
+            str(getattr(item, "upos", "")).upper() == "PUNCT"
+            and _surface(item, meaning.text) in _HARD_BOUNDARIES
+            for item in rows
+            if min(int(matrix_token.index), int(reduced_token.index)) < int(item.index)
+            < max(int(matrix_token.index), int(reduced_token.index))
+        ):
+            continue
+        evidence = add_evidence(MeaningEvidence(
+            evidence_id=_stable_id("evidence-reduced-adverbial", meaning.utterance_id, matrix_id, reduced_id),
+            kind="reduced_adverbial_clause_hypothesis",
+            value=reduced_lemma,
+            source="wise_document_clause_composer",
+            confidence=0.36,
+            start=int(reduced_token.start),
+            end=int(reduced_token.end),
+            source_ref=f"utterance:{meaning.utterance_id}",
+        ))
+        links.append(ClauseLink(
+            link_id=_stable_id("clause-link-reduced-adverbial", meaning.utterance_id, matrix_id, reduced_id),
+            source_event_id=matrix_id,
+            target_event_id=reduced_id,
+            relation="adverbial_clause_candidate",
+            marker=reduced_lemma,
+            confidence=0.36,
             evidence_ids=(evidence,),
         ))
 
@@ -833,18 +924,43 @@ def _clause_links(
                     item.mention_id == antecedent.mention_id
                     for item in subject_participants
                 )
-                # An independently expressed embedded subject licenses an
-                # object/oblique gap, not an arbitrary earlier matrix subject.
-                # A matrix subject can head a reduced relative only when that
-                # exact mention is also the embedded predicate's subject.
-                if not shared_head_subject and role not in {"obj", "obl", "nmod"}:
-                    continue
+                embedded_gap_roles = {
+                    (item.grammatical_role or "").split(":", 1)[0]
+                    for item in embedded_event.participants
+                    if item.mention_id == antecedent.mention_id
+                }
+                overt_object_gap = bool(
+                    embedded_gap_roles.intersection({"obj", "obl", "nmod"})
+                )
                 following_subjects = [
                     item for item in subject_mentions
                     if item.start >= antecedent.end
                     and item.end <= int(embedded_token.start)
                 ]
-                if not shared_head_subject and not following_subjects:
+                # A reduced participial relative may have an unexpressed
+                # subject controlled by its nominal head: "mechanisms
+                # underlying learning". Require immediate adjacency and a
+                # participial surface form; otherwise leave the attachment open.
+                intervening = [
+                    item for item in rows
+                    if int(antecedent.end) <= int(item.start)
+                    < int(embedded_token.start)
+                ]
+                reduced_head_relative = (
+                    not following_subjects
+                    and role in {"obj", "obl", "nmod", "nsubj"}
+                    and str(getattr(embedded_token, "upos", "")).upper() == "VERB"
+                    and _surface(embedded_token, meaning.text).casefold().endswith(("ing", "ed", "en"))
+                    and len(intervening) <= 1
+                    and all(
+                        str(getattr(item, "upos", "")).upper() in {"DET", "ADJ"}
+                        for item in intervening
+                    )
+                )
+                if not (
+                    shared_head_subject or overt_object_gap
+                    or following_subjects or reduced_head_relative
+                ):
                     continue
                 subject = (
                     min(following_subjects, key=lambda item: item.start)
@@ -881,7 +997,11 @@ def _clause_links(
                     kind="implicit_relative_clause_hypothesis",
                     value=antecedent.surface,
                     source="wise_document_clause_composer",
-                    confidence=0.42 if shared_head_subject else 0.38,
+                    confidence=(
+                        0.42 if shared_head_subject else
+                        0.40 if overt_object_gap else
+                        0.32 if reduced_head_relative else 0.36
+                    ),
                     start=int(antecedent.start),
                     end=int(subject.end),
                     source_ref=f"utterance:{meaning.utterance_id}",
@@ -895,7 +1015,11 @@ def _clause_links(
                     target_event_id=embedded_id,
                     relation="relative_clause_candidate",
                     marker="",
-                    confidence=0.42 if shared_head_subject else 0.38,
+                    confidence=(
+                        0.42 if shared_head_subject else
+                        0.40 if overt_object_gap else
+                        0.32 if reduced_head_relative else 0.36
+                    ),
                     evidence_ids=(evidence,),
                 ))
                 existing_relative_pairs.add((matrix_id, embedded_id))
