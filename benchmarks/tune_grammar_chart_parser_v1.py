@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import zipfile
 from collections import defaultdict
 from pathlib import Path
 import sys
@@ -79,7 +78,6 @@ def main():
     sentences, source_failures = load_archive(Path(args.archive))
     train = [row for row in sentences if row.split == "train"]
     validation = [row for row in sentences if row.split == "validation"]
-    reserved_test = [row for row in sentences if row.split == "test"]
     if not train or not validation:
         raise RuntimeError("training and validation documents are required")
     train_docs = {row.document_id for row in train}
@@ -132,7 +130,6 @@ def main():
         "validation_documents": len(validation_docs),
         "validation_sentences": len(validation),
         "tuning_sample_sentences": len(tuning_rows),
-        "reserved_test_sentences": len(reserved_test),
         "test_split_used_for_selection": False,
         "test_split_parsed_or_scored": False,
         "source_parse_failures": source_failures,
