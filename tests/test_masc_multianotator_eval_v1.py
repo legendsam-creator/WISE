@@ -6,6 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, "benchmarks")
 import parse_masc_multianotator_v1 as parser
+import inspect_masc_wordsense_structure as inspector
 
 
 def test_graf_xml_extracts_individual_annotator_sense_and_span():
@@ -254,3 +255,148 @@ def test_explicit_non_sense_responses_are_not_wordnet_senses():
     assert parser._label_kind("Not enough context is available") == "explicit_insufficient_context"
     assert parser._label_kind("Glob") == "collocation"
     assert parser._label_kind("6") == "wordnet_sense"
+
+
+
+def test_xml_sense_id_is_mapped_to_wordnet_number_with_round_inventory():
+    xml = b'''<graph><node id="n1"><fs>
+      <f name="orig-start" value="1" />
+      <f name="orig-end" value="6" />
+      <f name="annotation0"><fs>
+        <f name="annotator" value="107" />
+        <f name="sense" value="6" />
+      </fs></f>
+    </fs></node></graph>'''
+    result = parser.parse_graf_wordnet_xml(
+        xml,
+        source_path="masc_wordsense/data/Full_set/round3/try-v-wn.xml",
+        sense_map={
+            "6": {
+                "wordnet_sense_number": "11",
+                "label_kind": "wordnet_sense",
+            }
+        },
+    )
+    vote = result["judgments"][0]
+    assert vote["raw_masc_sense_ids"] == ["6"]
+    assert vote["label_set"] == ["11"]
+    assert vote["label_kind"] == "wordnet_sense"
+    assert vote["sense_mapping_status"] == "mapped"
+    assert result["diagnostics"]["sense_mapping_status_counts"] == {"mapped": 1}
+
+
+def test_archive_maps_xml_votes_and_joins_sentence_index_rows_without_exporting_text():
+    payload = io.BytesIO()
+    private_context = "PRIVATE_CONTEXT_SENTINEL sentence text stays in process"
+    with zipfile.ZipFile(payload, "w") as archive:
+        archive.writestr(
+            "masc_wordsense/data/Full_set/round3/try-v-wn.xml",
+            (
+                '<graph><node id="n1"><fs>'
+                '<f name="orig-start" value="10"/>'
+                '<f name="orig-end" value="18"/>'
+                f'<f name="orig-text" value="{private_context}"/>'
+                '<f name="orig-text-location"><fs><f name="path" value="doc-a.txt"/>'
+                '</fs></f>'
+                '<f name="annotation0"><fs><f name="annotator" value="107"/>'
+                '<f name="sense" value="1"/></fs></f>'
+                '<f name="annotation1"><fs><f name="annotator" value="108"/>'
+                '<f name="sense" value="2"/></fs></f>'
+                '</fs></node></graph>'
+            ).encode("utf-8"),
+        )
+        archive.writestr(
+            "masc_wordsense/data/IAA/round3/README.data.round3",
+            (
+                b"annotators: 107, 108\n"
+                b"senses, try-v:\n"
+                b"masc_sense_id | wn_sensenum | wn_sense\n"
+                b"1 | 4 | first gloss\n"
+                b"2 | 7 | second gloss\n"
+            ),
+        )
+        archive.writestr(
+            "masc_wordsense/data/IAA/round3/try-v.txt",
+            b"107\t108\n1\t2\n2\t1\n",
+        )
+        archive.writestr(
+            "masc_wordsense/data/IAA/round3/round3-try-v-sentences.txt",
+            (
+                b"doc-a.txt\t10\t18\tPRIVATE_CONTEXT_SENTINEL sentence text stays in process\n"
+                b"doc-b.txt\t20\t28\tsecond context remains private\n"
+            ),
+        )
+    archive_path = Path("/tmp/masc-round3-mapped-context-test.zip")
+    archive_path.write_bytes(payload.getvalue())
+
+    loaded = parser.load_archive(str(archive_path))
+    xml_votes = loaded["xml_judgments"]
+    assert [vote["label_set"] for vote in xml_votes] == [["4"], ["7"]]
+    assert {vote["sense_mapping_status"] for vote in xml_votes} == {"mapped"}
+    assert all(vote["context_text"] == private_context for vote in xml_votes)
+
+    iaa_votes = loaded["iaa_judgments"]
+    assert len(iaa_votes) == 4
+    assert {vote["sentence_index_ordinal"] for vote in iaa_votes} == {1, 2}
+    assert all(vote["sentence_index_record"] for vote in iaa_votes)
+    by_item = {}
+    for vote in iaa_votes:
+        by_item.setdefault(vote["item_index"], set()).add(vote["sentence_context_ref"])
+    assert all(len(refs) == 1 for refs in by_item.values())
+    assert loaded["iaa"]["sentence_index_diagnostics"]["tables_joined_to_sentence_index"] == 1
+
+    report = parser.parse_archive(str(archive_path))
+    exported = json.dumps(report)
+    assert report["raw_text_exported"] is False
+    assert report["raw_judgments_exported"] is False
+    assert report["xml_wordnet"]["sense_mapping_status_counts"] == {"mapped": 2}
+    assert "PRIVATE_CONTEXT_SENTINEL" not in exported
+    assert "sentence_index_record" not in exported
+    assert '"annotator_id"' not in exported
+
+
+def test_sentence_index_join_is_rejected_when_row_counts_do_not_match():
+    files = {
+        "masc_wordsense/data/IAA/round3/README.data.round3": (
+            b"annotators: 107, 108\n"
+        ),
+        "masc_wordsense/data/IAA/round3/try-v.txt": (
+            b"107\t108\n1\t2\n2\t1\n"
+        ),
+        "masc_wordsense/data/IAA/round3/round3-try-v-sentences.txt": (
+            b"only one context row\n"
+        ),
+    }
+    result = parser._parse_iaa(files)
+    assert result["sentence_index_diagnostics"]["table_sentence_index_row_count_mismatches"] == 1
+    assert all("sentence_index_record" not in vote for vote in result["judgments"])
+
+
+def test_inspector_counts_feature_attribute_value_classes():
+    xml = b'''<graph><node id="n1"><fs>
+      <f name="sense" value="6"/>
+      <f name="annotator" value="107"/>
+    </fs></node></graph>'''
+    summary = inspector._xml_summary("sample-wn.xml", xml)
+    assert summary["feature_value_classes"]["sense"]["sense_number_like"] == 1
+    assert summary["feature_value_classes"]["annotator"]["annotator_like_id"] == 1
+
+
+def test_inspector_checks_sentence_index_and_agreement_table_row_compatibility():
+    payload = io.BytesIO()
+    with zipfile.ZipFile(payload, "w") as archive:
+        archive.writestr(
+            "masc_wordsense/data/IAA/round3/try-v.txt",
+            b"107\t108\n1\t2\n2\t1\n",
+        )
+        archive.writestr(
+            "masc_wordsense/data/IAA/round3/round3-try-v-sentences.txt",
+            b"row one\nrow two\n",
+        )
+    archive_path = Path("/tmp/masc-sentence-index-shape-test.zip")
+    archive_path.write_bytes(payload.getvalue())
+    report = inspector.inspect_archive(str(archive_path))
+    pairing = report["sentence_index_pairings"][0]
+    assert pairing["status"] == "row_count_matches_with_possible_annotator_header"
+    assert pairing["sentence_index_rows"] == 2
+    assert pairing["agreement_table_rows"] == 3
