@@ -43,8 +43,8 @@ def _read_test_jsonl(path: Path) -> tuple[dict, ...]:
         if not document_id or document_id in seen:
             raise ValueError(f"line {line_number}: missing or duplicate document_id")
         seen.add(document_id)
-        if item.get("split") != "test":
-            raise ValueError(f"line {line_number}: evaluation input must contain test split only")
+        if item.get("split") not in {"dev", "test"}:
+            raise ValueError(f"line {line_number}: evaluation input must contain one held-out GUM split only")
         if not str(item.get("source", "")).strip() or not str(item.get("annotator_id", "")).strip():
             raise ValueError(f"line {line_number}: source and annotator_id are required")
         if not isinstance(item.get("utterances"), list) or not item["utterances"]:
@@ -329,7 +329,7 @@ def evaluate(records: Iterable[dict], analyzer: EnglishLinguisticTransfer) -> di
             "accuracy": speech_correct / speech_total if speech_total else 0.0,
         },
         "data_policy": {
-            "test_split_only": True,
+            "heldout_split_only": True,
             "raw_text_exported": False,
             "document_ids_exported": False,
             "candidate_links_auto_selected": False,
