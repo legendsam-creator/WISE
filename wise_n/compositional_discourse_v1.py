@@ -24,7 +24,7 @@ COMPOSITIONAL_DISCOURSE_SCHEMA = "WISE.CompositionalDiscourse.v1"
 
 _CONDITIONAL = frozenset({"if", "unless", "provided", "assuming", "suppose", "supposing"})
 _CAUSAL = frozenset({"because", "since", "as"})
-_CONCESSIVE = frozenset({"although", "though", "whereas", "even"})
+_CONCESSIVE = frozenset({"although", "though", "whereas"})
 _TEMPORAL = frozenset({"when", "while", "before", "after", "until", "once", "whenever"})
 _COMPLEMENT = frozenset({"that", "whether", "if"})
 _REPORTING = frozenset({
@@ -449,28 +449,22 @@ def _clause_links(
         upos = str(getattr(token, "upos", "")).upper()
         relation = None
         confidence = 0.60
-        if marker in _CONDITIONAL:
+        if marker in {"if", "unless", "provided"} and upos == "SCONJ":
             relation = "conditional_clause_candidate"
             confidence = 0.68
-        elif marker in _CAUSAL:
+        elif marker in _CAUSAL and upos == "SCONJ":
             relation = "causal_clause_candidate"
-        elif marker in _CONCESSIVE:
+        elif marker in _CONCESSIVE and upos == "SCONJ":
             relation = "concessive_clause_candidate"
-        elif marker in _TEMPORAL:
+        elif marker in _TEMPORAL and upos == "SCONJ":
             relation = "temporal_clause_candidate"
-        elif marker in {"who", "whom", "whose", "which"} and upos in {"PRON", "DET"}:
+        elif marker in {"who", "whom", "whose", "which", "that"} and upos in {"PRON", "DET"}:
             relation = "relative_clause_candidate"
-        elif marker in _COMPLEMENT and upos in {"SCONJ", "PRON", "DET"}:
-            previous = rows[position - 1] if position > 0 else None
-            previous_upos = str(getattr(previous, "upos", "")).upper() if previous is not None else ""
-            relation = (
-                "relative_clause_candidate"
-                if previous_upos in {"NOUN", "PROPN"}
-                else "complement_clause_candidate"
-            )
+        elif marker in _COMPLEMENT and upos == "SCONJ":
+            relation = "complement_clause_candidate"
         elif marker in {"and", "but", "or", "nor", "yet"} and upos == "CCONJ":
             relation = "coordinate_clause_candidate"
-        elif marker == "to" and upos == "ADP" and position + 1 < len(rows):
+        elif marker == "to" and upos in {"ADP", "PART"} and position + 1 < len(rows):
             next_token = rows[position + 1]
             if str(getattr(next_token, "upos", "")).upper() == "VERB":
                 relation = "infinitival_complement_candidate"
@@ -505,6 +499,24 @@ def _clause_links(
                     left, right = source, target
         if left is None or right is None:
             continue
+
+        # Coordination markers also link noun phrases. Require both event
+        # frames to carry their own clause-level argument evidence before
+        # interpreting the conjunction as a clause edge.
+        if relation == "coordinate_clause_candidate":
+            event_by_id = {item.event_id: item for item in meaning.events}
+            def has_clause_argument(event_id: str) -> bool:
+                event = event_by_id.get(event_id)
+                return bool(event and any(
+                    (participant.grammatical_role or "").split(":", 1)[0]
+                    in {"nsubj", "csubj", "obj"}
+                    for participant in event.participants
+                ))
+            if not (
+                has_clause_argument(left[0])
+                and has_clause_argument(right[0])
+            ):
+                continue
 
         # Do not create an attachment across a hard punctuation boundary.
         lo, hi = sorted((int(left[1].index), int(right[1].index)))
