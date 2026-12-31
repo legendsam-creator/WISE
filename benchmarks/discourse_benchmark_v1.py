@@ -630,7 +630,8 @@ def _entity_antecedents(
         item.mention_id for item in mentions
         if item.entity_id == mention.entity_id
         and item.mention_id != mention.mention_id
-        and item.start_token < mention.start_token
+        and (item.sentence_index, item.start_char)
+        < (mention.sentence_index, mention.start_char)
         and not item.split_antecedent
     }
 
