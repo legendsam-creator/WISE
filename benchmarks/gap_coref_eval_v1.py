@@ -218,10 +218,10 @@ def evaluate(records: Iterable[dict],
                 for cutoff in ranked_gold_hits:
                     if is_gold and rank <= cutoff:
                         ranked_gold_hits[cutoff].add(pair)
-            elif is_gold and mention_detected:
-                gold_candidate_mentions_detected_but_unlinked += 1
             elif is_gold:
                 gold_pair_rank_counts["not_generated"] += 1
+                if mention_detected:
+                    gold_candidate_mentions_detected_but_unlinked += 1
 
         if row_gold:
             if row_gold & row_predicted:
