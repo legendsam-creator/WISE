@@ -441,7 +441,12 @@ def build_utterance_meaning_v2(
         if (
             head_token is not None and child_token is not None
             and head_token.upos == "AUX"
-            and normalize_lemma(head_token.lemma) == "be"
+            and (
+                normalize_lemma(head_token.lemma) == "be"
+                or head_token.surface.casefold() in {
+                    "am", "is", "are", "was", "were", "been", "being"
+                }
+            )
             and argument.relation in {"attr", "acomp"}
             and child_token.upos in {"NOUN", "PROPN", "ADJ"}
         ):
