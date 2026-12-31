@@ -103,8 +103,21 @@ existing independent execution verifier. No changes are made to
 
 ## Validation
 
-The focused suite covers rule parsing/inference, meaning-graph validation,
-syntax adaptation, evidence-preserving projection, typed relation closure,
-contradiction detection, bounded resource settings and the new combined
-reasoner entry point. Results must be taken from the linked CI run; the
-previous branch's results are not evidence for this integration branch.
+GitHub Actions run [#18](https://github.com/legendsam-creator/WISE/actions/runs/52927485158)
+completed successfully on commit `d710f05092f3e84ba8941079a5d3e84a8039a9d8`:
+
+- 69 focused tests passed in 5.78 seconds under a 512 MiB virtual-memory
+  limit.
+- 336 repository regression tests passed in 19.70 seconds under a 2 GiB
+  virtual-memory limit.
+
+These are process virtual-address-space caps, not measured peak RSS or
+physical-RAM measurements. They are reproducible CI ceilings, not a guarantee
+for all host configurations. The focused tests cover rule parsing/inference,
+meaning-graph validation, syntax adaptation, evidence-preserving projection,
+typed relation closure, contradiction detection, bounded resource settings,
+conservative copular extraction and the combined reasoner entry point.
+
+The existing morphology/context branch's SemCor benchmark is not a dependency
+of these fast symbolic tests. No score from the synthetic or rule-fixture tests
+should be interpreted as a general English-understanding accuracy estimate.
