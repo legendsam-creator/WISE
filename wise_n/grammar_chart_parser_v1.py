@@ -367,8 +367,19 @@ class GrammarChartParser:
                 if item.right is not None:
                     stack.append(item.right)
         else:
-            retained = [item for cell in chart.values()
-                        for values in cell.values() for item in values]
+            stack = [item for cell in chart.values()
+                     for values in cell.values() for item in values]
+            visited = set()
+            while stack:
+                item = stack.pop()
+                if item.alternative_id in visited:
+                    continue
+                visited.add(item.alternative_id)
+                retained.append(item)
+                if item.left is not None:
+                    stack.append(item.left)
+                if item.right is not None:
+                    stack.append(item.right)
         retained.sort(key=lambda a: (
             a.start, a.end, a.symbol, -a.score, a.alternative_id
         ))
