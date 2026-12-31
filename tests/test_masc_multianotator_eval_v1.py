@@ -605,3 +605,44 @@ def test_unmatched_free_text_gloss_is_not_mislabeled_as_a_numeric_source_id():
     )
     assert labels == ["a different descriptive phrase"]
     assert kinds == ["unmapped_sense_label"]
+
+
+
+def test_round_unique_pos_suffixed_xml_lemma_uses_base_readme_inventory():
+    inventory = {
+        "1": {
+            "wordnet_sense_number": "4",
+            "display_label": "fair-minded",
+            "label_kind": "wordnet_sense",
+        }
+    }
+    selected, mode = parser._select_sense_inventory(
+        {"fair": inventory},
+        "fair-j",
+        {"fair-j"},
+    )
+    assert selected is inventory
+    assert mode == "unique_base_lemma_fallback"
+
+
+def test_base_lemma_fallback_refuses_ambiguous_pos_collisions():
+    inventory = {"1": {"wordnet_sense_number": "4", "display_label": "example"}}
+    selected, mode = parser._select_sense_inventory(
+        {"exercise": inventory},
+        "exercise-v",
+        {"exercise-v", "exercise-n"},
+    )
+    assert selected == {}
+    assert mode == "ambiguous_base_lemma"
+
+
+def test_exact_pos_inventory_key_wins_even_when_other_pos_alias_exists():
+    noun_inventory = {"1": {"wordnet_sense_number": "3"}}
+    verb_inventory = {"2": {"wordnet_sense_number": "8"}}
+    selected, mode = parser._select_sense_inventory(
+        {"exercise": {"9": {}}, "exercise-v": verb_inventory},
+        "exercise-v",
+        {"exercise-v", "exercise-n"},
+    )
+    assert selected is verb_inventory
+    assert mode == "exact_lemma"
