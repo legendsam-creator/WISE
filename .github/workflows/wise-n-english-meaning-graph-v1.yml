@@ -9,6 +9,8 @@ on:
       - "wise_n/linguistic_transfer_v17.py"
       - "wise_n/utterance_meaning_v1.py"
       - "wise_n/wordnet_semantics_v15.py"
+      - "wise_n/__init__.py"
+      - "docs/WISE-N-english-graph-construction-v2.md"
       - "benchmarks/english_meaning_graph_eval_v1.py"
       - "benchmarks/human_authored_meaning_eval_v1.py"
       - "benchmarks/fetch_human_authored_eval_sources.py"
@@ -71,6 +73,7 @@ jobs:
         run: |
           python - <<'PY'
           import hashlib
+          import os
           import urllib.request
           from pathlib import Path
 
@@ -79,8 +82,7 @@ jobs:
               "UD_English-EWT/491be069d36e378f67c29f183699eea88308ea42/"
               "en_ewt-ud-train.conllu"
           )
-          destination = Path("$RUNNER_TEMP")
-          destination = Path(__import__("os").environ["RUNNER_TEMP"]) / "en_ewt-ud-train.conllu"
+          destination = Path(os.environ["RUNNER_TEMP"]) / "en_ewt-ud-train.conllu"
           request = urllib.request.Request(url, headers={"User-Agent": "WISE-English-meaning-eval/1.0"})
           with urllib.request.urlopen(request, timeout=60) as response:
               content = response.read()
