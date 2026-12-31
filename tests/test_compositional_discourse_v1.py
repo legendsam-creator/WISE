@@ -712,3 +712,55 @@ def test_bare_complement_abstains_when_target_has_no_embedded_subject():
         item.relation == "bare_complement_clause_candidate"
         for item in document.clause_links
     )
+
+
+def test_zero_marker_object_relative_is_a_low_confidence_candidate():
+    text = "I read the book I bought."
+    meaning = _meaning(
+        "u-implicit-object-relative",
+        text,
+        unresolved_mentions=(
+            ("m-i-read", "I"),
+            ("m-book-read", "book"),
+            ("m-i-bought", "I"),
+        ),
+        event_specs=(
+            ("e-read", "read", "read", (("m-i-read", "nsubj"), ("m-book-read", "obj")), "asserted"),
+            ("e-buy", "buy", "bought", (("m-i-bought", "nsubj"),), "asserted"),
+        ),
+    )
+    document = compose_document([meaning], token_sequences=[_tokens(text)])
+
+    relative = [
+        item for item in document.clause_links
+        if item.relation == "relative_clause_candidate"
+        and item.source_event_id == "e-read"
+        and item.target_event_id == "e-buy"
+    ]
+    assert len(relative) == 1
+    assert relative[0].marker == ""
+    assert relative[0].status == "hypothesized"
+    assert relative[0].confidence <= 0.4
+
+
+def test_zero_marker_relative_abstains_across_a_coordinator():
+    text = "I read the book and I slept."
+    meaning = _meaning(
+        "u-no-implicit-relative-across-coordination",
+        text,
+        unresolved_mentions=(
+            ("m-i-read-coord", "I"),
+            ("m-book-coord", "book"),
+            ("m-i-slept-coord", "I"),
+        ),
+        event_specs=(
+            ("e-read-coord", "read", "read", (("m-i-read-coord", "nsubj"), ("m-book-coord", "obj")), "asserted"),
+            ("e-sleep-coord", "sleep", "slept", (("m-i-slept-coord", "nsubj"),), "asserted"),
+        ),
+    )
+    document = compose_document([meaning], token_sequences=[_tokens(text)])
+
+    assert not any(
+        item.relation == "relative_clause_candidate" and item.marker == ""
+        for item in document.clause_links
+    )
