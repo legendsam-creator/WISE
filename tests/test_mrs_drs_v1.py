@@ -405,3 +405,35 @@ def test_drs_preserves_paragraph_contexts_and_prior_candidate_memory():
     assert {item.box_id for item in drs.accessibility} == {
         item.box_id for item in drs.boxes
     }
+
+
+def test_mrs_clausal_participant_uses_embedded_event_variable():
+    text = "Maya said Ben left."
+    mentions = (
+        _mention("m-maya", text, "Maya"),
+        _mention("m-said", text, "said", "predicate", grounding_status="not_required"),
+        _mention("m-ben", text, "Ben"),
+        _mention("m-left", text, "left", "predicate", grounding_status="not_required"),
+    )
+    meaning = UtteranceMeaning(
+        "u-clausal", text,
+        mentions=mentions,
+        predicates=(
+            PredicateNode("p-say", "say", mention_id="m-said"),
+            PredicateNode("p-leave", "leave", mention_id="m-left"),
+        ),
+        events=(
+            EventFrame(
+                "e-say", "p-say",
+                (RoleAssignment("m-left", "content", "ccomp"),),
+            ),
+            EventFrame("e-leave", "p-leave", ()),
+        ),
+    )
+    mrs = build_mrs(meaning)
+    outer_event = next(item for item in mrs.predications if item.predicate == "event:say")
+    participant = next(item for item in outer_event.arguments if item.role == "PARTICIPANT_1")
+    embedded_event_variable = next(
+        item for item in mrs.variables if item.source_id == "e-leave"
+    )
+    assert participant.value == embedded_event_variable.variable_id

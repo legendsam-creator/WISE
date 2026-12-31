@@ -440,6 +440,11 @@ def build_mrs(meaning: UtteranceMeaning) -> MRSRepresentation:
     predicates_by_id = {item.predicate_id: item for item in meaning.predicates}
     for predicate in meaning.predicates:
         pred_var = node_variables[predicate.predicate_id]
+        if predicate.mention_id is not None:
+            # Predicate mentions can also be clausal participants in another event.
+            # Give the source mention an explicit lexical-variable mapping; event-role
+            # projection below prefers its event variable when one is available.
+            node_variables[predicate.mention_id] = pred_var
         add_ep(
             predicate.predicate_id, "predicate:" + predicate.lemma.casefold(),
             (MRSArgument("ARG0", pred_var),), predicate.evidence_ids,
@@ -449,6 +454,10 @@ def build_mrs(meaning: UtteranceMeaning) -> MRSRepresentation:
     event_variable_by_id = {
         item.event_id: node_variables[item.event_id] for item in meaning.events
     }
+    event_by_predicate_id = {item.predicate_id: item for item in meaning.events}
+    predicate_by_mention_id = {
+        item.mention_id: item for item in meaning.predicates if item.mention_id is not None
+    }
     for event in meaning.events:
         predicate = predicates_by_id[event.predicate_id]
         arguments = [
@@ -457,6 +466,13 @@ def build_mrs(meaning: UtteranceMeaning) -> MRSRepresentation:
         ]
         for index, participant in enumerate(event.participants, 1):
             variable_id = node_variables.get(participant.mention_id)
+            predicate_mention = predicate_by_mention_id.get(participant.mention_id)
+            if predicate_mention is not None:
+                nested_event = event_by_predicate_id.get(predicate_mention.predicate_id)
+                if nested_event is not None:
+                    # A clausal participant denotes the embedded event, not merely
+                    # the lexical predicate token that anchors that event.
+                    variable_id = event_variable_by_id[nested_event.event_id]
             if variable_id is None:
                 raise ValueError("event participant has no MRS variable")
             arguments.append(MRSArgument(
