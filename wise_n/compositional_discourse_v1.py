@@ -1814,12 +1814,7 @@ def _clause_links(
             or left_finite in {"finite", "present", "past"}
             or any(
                 str(getattr(item, "upos", "")).upper() == "AUX"
-                and int(item.start) < int(left_token.start)
-                and int(item.end) > max(
-                    (mention.end for mention in left_subjects.values()
-                     if mention.end <= int(left_token.start)),
-                    default=int(left_token.start) - 12,
-                )
+                and 0 < int(left_token.index) - int(item.index) <= 3
                 for item in rows
             )
         )
