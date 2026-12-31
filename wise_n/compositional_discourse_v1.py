@@ -400,15 +400,23 @@ def _candidate_coreference(
             "ambiguous" if len(near) > 1 else "candidate"
         )
         for score, antecedent, _owner, reason, distance in eligible[:4]:
-            if status == "ambiguous" and best_score - score >= 0.18:
-                continue
+            is_best = antecedent.mention_id == best[1].mention_id
+            if safe_single_resolution:
+                # Selection applies to exactly one antecedent. More distant
+                # alternatives remain candidates, never inherit the selected
+                # state merely because the source mention had a unique best.
+                candidate_status = "selected" if is_best else "candidate"
+            else:
+                if status == "ambiguous" and best_score - score >= 0.18:
+                    continue
+                candidate_status = status
             candidates.append(CoreferenceCandidate(
                 source_mention_id=pronoun_mention.mention_id,
                 target_mention_id=antecedent.mention_id,
-                status=status,
+                status=candidate_status,
                 confidence=round(score, 4),
                 reason=(
-                    "unique_typed_antecedent" if status == "selected"
+                    "unique_typed_antecedent" if candidate_status == "selected"
                     else f"{reason};sentence_distance={distance}"
                 ),
                 evidence_ids=tuple(sorted(set(pronoun_mention.evidence_ids) | set(antecedent.evidence_ids))),
