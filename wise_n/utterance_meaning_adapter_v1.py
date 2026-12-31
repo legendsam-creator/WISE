@@ -19,6 +19,7 @@ from .utterance_meaning_v1 import (
     MeaningMention,
     PredicateNode,
     RoleAssignment,
+    ScopeOperator,
     SemanticRelation,
     UtteranceMeaning,
 )
@@ -66,6 +67,209 @@ def _matched_prepared_mention(child_index: int, prepared_mentions: Sequence[obje
 def _raw_predicate_id(document_id: str, sentence_id: str, head_index: int) -> str:
     # This is the stable anchor format used by LSE build_lenticular_cases.
     return f"{document_id}:{sentence_id}:predicate:{head_index}"
+
+
+_MODALITY_BY_LEMMA = {
+    "can": "possible", "could": "possible", "may": "possible",
+    "might": "possible", "must": "necessary", "should": "necessary",
+    "shall": "intended", "will": "intended", "would": "counterfactual",
+}
+
+# Prepositions are cues, not determinate role assignments. Each marker may
+# propose several readings; every emitted relation stays hypothesized.
+_PREPOSITION_ROLE_CANDIDATES = {
+    "by": ("agent", "instrument", "means"),
+    "with": ("instrument", "comitative"),
+    "to": ("recipient", "destination", "goal"),
+    "toward": ("destination", "goal"),
+    "towards": ("destination", "goal"),
+    "from": ("source", "origin"),
+    "into": ("destination", "goal"),
+    "onto": ("destination", "goal"),
+    "through": ("path", "means"),
+    "via": ("path", "means"),
+    "for": ("beneficiary", "purpose"),
+    "about": ("topic",),
+    "on": ("location", "time", "topic"),
+    "in": ("location", "time"),
+    "at": ("location", "time"),
+    "during": ("time", "duration"),
+    "before": ("time", "temporal_anchor"),
+    "after": ("time", "temporal_anchor"),
+    "since": ("time", "source"),
+    "until": ("time", "endpoint"),
+    "under": ("location",),
+    "over": ("location",),
+    "above": ("location",),
+    "below": ("location",),
+    "behind": ("location",),
+    "between": ("location",),
+    "near": ("location",),
+    "inside": ("location",),
+    "outside": ("location",),
+    "because": ("cause",),
+}
+
+_CONDITIONAL_MARKERS = frozenset({"if", "unless", "provided", "assuming"})
+_NEGATIVE_MARKERS = frozenset({"not", "n't", "never", "neither"})
+_HARD_SCOPE_PUNCTUATION = frozenset({".", "!", "?", ";", ":"})
+
+
+def _event_scope(
+    tokens: dict[int, object],
+    head_index: int,
+    event_id: str,
+    source_text: str,
+    add_evidence,
+) -> tuple[str, str, str, str, str, tuple[ScopeOperator, ...], tuple[str, ...]]:
+    """Extract local tense/aspect/polarity/modality without crossing clauses.
+
+    This uses token morphology and nearby auxiliary/scope markers. It is a
+    conservative symbolic analysis, not a calibrated probability model.
+    """
+    ordered = [tokens[index] for index in sorted(tokens)]
+    head = tokens[head_index]
+    start_index = ordered[0].index if ordered else head_index
+    end_index = ordered[-1].index + 1 if ordered else head_index + 1
+    for token in ordered:
+        if token.index >= head_index:
+            break
+        surface = source_text[int(token.start):int(token.end)]
+        if token.upos == "PUNCT" or (
+            token.upos == "CCONJ" and token.lemma.casefold() not in {"so"}
+        ) or surface in _HARD_SCOPE_PUNCTUATION:
+            start_index = token.index + 1
+    for token in ordered:
+        if token.index <= head_index:
+            continue
+        surface = source_text[int(token.start):int(token.end)]
+        if token.upos == "PUNCT" or (
+            token.upos == "CCONJ" and token.lemma.casefold() not in {"so"}
+        ) or surface in _HARD_SCOPE_PUNCTUATION:
+            end_index = token.index
+            break
+    local = [token for token in ordered if start_index <= token.index < end_index]
+    prior = [token for token in local if token.index < head_index]
+    # A modal only governs this predicate when no separate lexical verb lies
+    # between it and the predicate. Auxiliary chains remain intact.
+    modal_token = None
+    for token in reversed(prior):
+        if token.upos == "VERB":
+            break
+        if token.lemma.casefold() in _MODALITY_BY_LEMMA:
+            modal_token = token
+            break
+
+    local_words = [
+        (token, source_text[int(token.start):int(token.end)].casefold())
+        for token in local
+    ]
+    conditional_tokens = [
+        token for token, word in local_words if word in _CONDITIONAL_MARKERS
+    ]
+    negative_tokens = []
+    for position, (token, word) in enumerate(local_words):
+        if word not in _NEGATIVE_MARKERS:
+            continue
+        following = local_words[position + 1][1] if position + 1 < len(local_words) else ""
+        if word == "not" and following in {"only", "just", "merely"}:
+            continue
+        negative_tokens.append(token)
+
+    preceding_aux = [token for token in prior if token.upos == "AUX"]
+    auxiliary_lemmas = [token.lemma.casefold() for token in preceding_aux]
+    head_morphology = str(getattr(head, "morphology", "unspecified")).casefold()
+    head_surface = source_text[int(head.start):int(head.end)].casefold()
+    modal_lemma = modal_token.lemma.casefold() if modal_token is not None else ""
+
+    if modal_lemma in {"will", "shall"}:
+        tense = "future"
+    elif head_morphology == "past" or any(
+        value in {"was", "were", "did", "had"} for value in auxiliary_lemmas
+    ) or (head.upos == "AUX" and head.lemma.casefold() in {"was", "were", "did", "had"}):
+        tense = "past"
+    elif head_morphology in {"present", "third_person_singular"} or any(
+        value in {"am", "is", "are", "do", "does", "has", "have"}
+        for value in auxiliary_lemmas
+    ) or (head.upos == "AUX" and head.lemma.casefold() in {"am", "is", "are", "do", "does", "has", "have"}):
+        tense = "present"
+    else:
+        tense = "unspecified"
+
+    progressive_form = (
+        head_morphology in {"gerund", "present_participle"}
+        or head_surface.endswith("ing")
+    )
+    participle_form = head_morphology in {"participle", "past_participle"}
+    has_have_aux = any(value in {"have", "has", "had"} for value in auxiliary_lemmas)
+    has_been_aux = "been" in auxiliary_lemmas
+    has_be_aux = any(value in {"be", "am", "is", "are", "was", "were", "been", "being"} for value in auxiliary_lemmas)
+    if has_have_aux and has_been_aux and progressive_form:
+        aspect = "perfect_progressive"
+    elif has_have_aux and (participle_form or has_been_aux):
+        aspect = "perfect"
+    elif has_be_aux and progressive_form:
+        aspect = "progressive"
+    else:
+        aspect = "simple" if tense != "unspecified" else "unspecified"
+
+    polarity = "negative" if negative_tokens else "positive"
+    modality = _MODALITY_BY_LEMMA.get(modal_lemma, "unknown")
+    if conditional_tokens:
+        claim_status = "hypothesized"
+    elif modal_token is not None:
+        claim_status = "hypothesized"
+    else:
+        claim_status = "asserted"
+
+    operators: list[ScopeOperator] = []
+    cue_evidence_ids: list[str] = []
+
+    def record_operator(token, kind: str, value: str) -> None:
+        start, end = int(token.start), int(token.end)
+        surface = source_text[start:end]
+        confidence = max(0.5, float(getattr(token, "pos_confidence", 0.0)))
+        evidence_id = add_evidence(MeaningEvidence(
+            evidence_id=_stable_id(
+                "evidence-event-scope", event_id, kind, start, end, value
+            ),
+            kind=f"event_scope_{kind}",
+            value=surface,
+            source="wise_clause_local_scope_cue",
+            confidence=confidence,
+            start=start,
+            end=end,
+            source_ref=f"event:{event_id}",
+        ))
+        cue_evidence_ids.append(evidence_id)
+        operators.append(ScopeOperator(
+            operator_id=_stable_id("scope", event_id, kind, start, end, value),
+            kind=kind,
+            value=value,
+            target_id=event_id,
+            confidence=confidence,
+            evidence_ids=(evidence_id,),
+        ))
+
+    for token in negative_tokens:
+        record_operator(token, "negation", "negative")
+    if modal_token is not None:
+        record_operator(modal_token, "modality", modality)
+    for token in conditional_tokens:
+        record_operator(token, "condition", source_text[int(token.start):int(token.end)].casefold())
+
+    # The finite/auxiliary cue supports tense/aspect, but remain attached to the
+    # event evidence record instead of inventing an additional truth assertion.
+    tense_cue = modal_token if tense == "future" else next(
+        (token for token in preceding_aux if token.lemma.casefold() in {"was", "were", "did", "had", "am", "is", "are", "do", "does", "has", "have"}),
+        head if head_morphology not in {"unspecified", "ambiguous"} else None,
+    )
+    if tense_cue is not None and tense != "unspecified":
+        record_operator(tense_cue, "temporal", tense)
+    return (
+        tense, aspect, polarity, modality, claim_status,
+        tuple(operators), tuple(sorted(set(cue_evidence_ids))),
+    )
 
 
 def adapt_prepared_sentence(
@@ -267,7 +471,7 @@ def adapt_prepared_sentence(
     head_by_raw_id: dict[str, int] = {}
     base_events: dict[int, EventFrame] = {}
     semantic_relations: list[SemanticRelation] = []
-    modal_lemmas = {"can", "could", "may", "might", "must", "shall", "should", "will", "would"}
+    scope_operators: list[ScopeOperator] = []
 
     for head_index in sorted(head_arguments):
         head_token = tokens.get(head_index)
@@ -354,19 +558,53 @@ def adapt_prepared_sentence(
         ), key=lambda item: (
             item.mention_id, item.grammatical_role or "", item.evidence_ids,
         )))
+        event_id = _stable_id("event", document_id, sentence_id, head_index, "base")
+        tense, aspect, polarity, modality, claim_status, event_operators, scope_evidence_ids = _event_scope(
+            tokens, head_index, event_id, source_text, add_evidence
+        )
+        scope_operators.extend(event_operators)
         event_evidence_ids = tuple(sorted({
             predicate_evidence_id,
             *(item[2] for item in rows),
+            *scope_evidence_ids,
         }))
         base_events[head_index] = EventFrame(
-            event_id=_stable_id("event", document_id, sentence_id, head_index, "base"),
+            event_id=event_id,
             predicate_id=predicate_id,
             participants=assignments,
-            claim_status="unknown",
+            tense=tense,
+            aspect=aspect,
+            polarity=polarity,
+            modality=modality,
+            claim_status=claim_status,
             status="candidate",
             confidence=None,
             evidence_ids=event_evidence_ids,
         )
+
+        # Keep oblique/prepositional role readings as hypotheses. A marker can
+        # cue several roles (e.g. "by" may mark an agent or an instrument), so
+        # none of these candidates is promoted into a selected semantic role.
+        for argument, participant_mention_id, argument_evidence_id in rows:
+            if str(argument.relation).casefold() not in {"obl", "nmod"}:
+                continue
+            marker = str(argument.marker or "").casefold().replace("-", "_")
+            role_labels = _PREPOSITION_ROLE_CANDIDATES.get(marker, ())
+            for role_label in role_labels:
+                semantic_relations.append(SemanticRelation(
+                    relation_id=_stable_id(
+                        "relation-role-hypothesis", document_id, sentence_id,
+                        head_index, participant_mention_id, marker, role_label,
+                    ),
+                    source_id=event_id,
+                    label=f"role_candidate:{role_label}",
+                    target_id=participant_mention_id,
+                    relation_type="semantic_role_hypothesis",
+                    polarity="positive",
+                    claim_status="hypothesized",
+                    confidence=_confidence(argument.confidence, label="oblique role candidate"),
+                    evidence_ids=tuple(sorted({argument_evidence_id, predicate_evidence_id})),
+                ))
 
         # A deliberately narrow semantic grammar: an asserted copular clause
         # can express class membership. It is accepted only when both endpoints
@@ -383,20 +621,9 @@ def adapt_prepared_sentence(
             and row[0].child_index in tokens
             and tokens[row[0].child_index].upos in {"NOUN", "PROPN"}
         ]
-        clause_words = {
-            source_text[int(token.start):int(token.end)].casefold()
-            for token in tokens.values()
-        }
-        local_negation = (
-            bool(clause_words & {"not", "n't", "never"})
-            or any(
-                str(row[0].relation).casefold() == "neg"
-                for row in rows
-            )
-        )
-        conditional_markers = {"if", "unless", "whether"}
-        local_modality = bool(clause_words & modal_lemmas)
-        conditional = bool(clause_words & conditional_markers)
+        local_negation = polarity == "negative"
+        local_modality = modality != "unknown"
+        conditional = claim_status == "hypothesized"
         if copular and len(subject_rows) == 1 and len(complement_rows) == 1 and not (
             local_negation or local_modality or conditional
         ):
@@ -631,7 +858,11 @@ def adapt_prepared_sentence(
                             item.evidence_ids,
                         ),
                     )),
-                    claim_status="unknown",
+                    tense=base_event.tense,
+                    aspect=base_event.aspect,
+                    polarity=base_event.polarity,
+                    modality=base_event.modality,
+                    claim_status=base_event.claim_status,
                     status="candidate",
                     confidence=None,
                     evidence_ids=tuple(sorted(
@@ -664,6 +895,7 @@ def adapt_prepared_sentence(
         predicates=tuple(sorted(predicates.values(), key=lambda item: item.predicate_id)),
         events=tuple(sorted(events, key=lambda item: item.event_id)),
         relations=tuple(sorted(semantic_relations, key=lambda item: item.relation_id)),
+        scope_operators=tuple(sorted(scope_operators, key=lambda item: item.operator_id)),
         interpretation_groups=tuple(sorted(groups, key=lambda item: item.group_id)),
         evidence=tuple(sorted(evidence.values(), key=lambda item: item.evidence_id)),
     )
