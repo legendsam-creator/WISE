@@ -1241,6 +1241,7 @@ def test_passive_purpose_infinitive_is_adverbial_not_xcomp():
                 if token.surface == "investigate"
                 else token.morphology
             ),
+            upos="VERB" if token.surface == "investigate" else token.upos,
         )
         for token in _tokens(text)
     )
