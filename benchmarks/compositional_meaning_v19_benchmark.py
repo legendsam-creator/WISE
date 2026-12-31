@@ -50,6 +50,7 @@ def _select_threshold(dev_report: dict) -> dict:
         item for item in dev_report["threshold_sweep"]
         if item["selective_precision"] is not None
         and item["selective_precision"] >= 0.90
+        and item["selected_coverage"] >= 0.50
         and item["selected_predictions"] > 0
     ]
     if candidates:
