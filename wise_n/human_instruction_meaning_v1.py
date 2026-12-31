@@ -192,6 +192,7 @@ class HumanInstructionMeaningLearner:
         self.intent_model = SparseLabelMemory(min_score=0.0, min_margin=0.0)
         self.slot_tagger = InstructionSlotTagger()
         self.expected_slots_by_intent: dict[str, tuple[str, ...]] = {}
+        self.slot_profile_supported_by_intent: dict[str, bool] = {}
         self.intent_threshold = (0.0, 0.0)
         self.training_examples = 0
         self.fitted = False
@@ -212,21 +213,34 @@ class HumanInstructionMeaningLearner:
 
         intent_counts: Counter[str] = Counter()
         intent_slot_presence: dict[str, Counter[str]] = defaultdict(Counter)
+        no_slot_examples: Counter[str] = Counter()
         for row in examples:
             intent = str(row.intent)
             intent_counts[intent] += 1
             mentions = extract_slot_mentions(
                 str(row.text), str(row.annotated_text)
             )
+            if not mentions:
+                no_slot_examples[intent] += 1
             for label in {item.label for item in mentions}:
                 intent_slot_presence[intent][label] += 1
-        self.expected_slots_by_intent = {
-            intent: tuple(sorted(
+        self.expected_slots_by_intent = {}
+        self.slot_profile_supported_by_intent = {}
+        for intent, count in intent_counts.items():
+            expected = tuple(sorted(
                 label for label, support in intent_slot_presence[intent].items()
                 if support >= 20 and support / count >= 0.85
             ))
-            for intent, count in intent_counts.items()
-        }
+            # An empty profile is valid only when the training examples strongly
+            # support a genuinely slotless intent. Absence of slot evidence is
+            # otherwise unknown, not proof that no slot is needed.
+            slotless_profile_supported = (
+                no_slot_examples[intent] / count >= 0.85
+            )
+            self.expected_slots_by_intent[intent] = expected
+            self.slot_profile_supported_by_intent[intent] = bool(
+                count >= 20 and (expected or slotless_profile_supported)
+            )
         self.training_examples = len(examples)
         self.fitted = True
         return self
@@ -459,12 +473,17 @@ class InstructionMeaningReasoner:
         self,
         expected_slots_by_intent: dict[str, tuple[str, ...]],
         *,
+        slot_profile_supported_by_intent: dict[str, bool] | None = None,
         slot_model_validated: bool = True,
     ) -> None:
         self.slot_model_validated = bool(slot_model_validated)
         self.expected_slots_by_intent = {
             str(key): tuple(sorted(set(values)))
             for key, values in expected_slots_by_intent.items()
+        }
+        self.slot_profile_supported_by_intent = {
+            str(key): bool(value)
+            for key, value in (slot_profile_supported_by_intent or {}).items()
         }
 
     def reason(self, meaning: UtteranceMeaning) -> InstructionReasoning:
@@ -490,6 +509,7 @@ class InstructionMeaningReasoner:
             if participant.semantic_role.startswith("slot:")
         }))
         expected = self.expected_slots_by_intent.get(intent, ())
+        profile_supported = self.slot_profile_supported_by_intent.get(intent, False)
         missing = tuple(sorted(set(expected) - set(present)))
         evidence_ids = {item.evidence_id for item in meaning.evidence}
         unsupported = any(
@@ -499,13 +519,6 @@ class InstructionMeaningReasoner:
         if unsupported:
             status = "abstain_unsupported_slot_evidence"
             explanation = "Abstained: at least one slot participant lacks traceable source-span evidence."
-        elif missing:
-            status = "abstain_expected_slot_missing"
-            explanation = (
-                "Abstained: the training corpus strongly associates this intent with "
-                "slot type(s) " + ", ".join(missing)
-                + ", but those values were not grounded in the current utterance."
-            )
         elif meaning.unresolved:
             status = "abstain_unresolved_spans"
             explanation = (
@@ -517,6 +530,25 @@ class InstructionMeaningReasoner:
             explanation = (
                 "Abstained: the span-boundary and slot-type models did not meet "
                 "their separate validation precision gates."
+            )
+        elif not profile_supported:
+            status = "abstain_no_supported_slot_profile"
+            explanation = (
+                f"Abstained: training data does not establish a sufficiently "
+                f"supported completeness profile for intent '{intent}'."
+            )
+        elif missing:
+            status = "abstain_expected_slot_missing"
+            explanation = (
+                "Abstained: the training corpus strongly associates this intent with "
+                "slot type(s) " + ", ".join(missing)
+                + ", but those values were not grounded in the current utterance."
+            )
+        elif not expected and present:
+            status = "abstain_unexpected_slot_for_slotless_profile"
+            explanation = (
+                "Abstained: the supported training profile for this intent is "
+                "slotless, but the current interpretation contains slot candidates."
             )
         else:
             status = "candidate_meaning_complete"

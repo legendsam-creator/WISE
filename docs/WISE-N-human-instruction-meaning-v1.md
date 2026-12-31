@@ -12,8 +12,10 @@ The first gate uses AmazonScience MASSIVE 1.1, pinned to revision
 `94958ebe4ab780f71b185b8be505c1ef8e60dbd2` (CC BY 4.0). The English
 `en-US` official train split fits the intent and token-level slot models.
 The official validation split selects confidence and margin thresholds.
-The official test split is evaluated once and is not used for fitting,
-calibration, feature selection, or debugging. The report contains aggregate
+The official test split is not used for fitting or threshold calibration.
+However, it has been queried in several development iterations, so its
+reported results are developmental diagnostics rather than a fresh blind
+holdout. The report contains aggregate
 metrics, hashes and domain counts only; raw corpus text is not exported.
 
 MASSIVE contains 18 assistant-command domains, 60 intent labels and 55 slot
@@ -61,8 +63,10 @@ whether the requested validation selective-accuracy/precision targets were met.
   verified lexical sense or proof of user intent.
 - Slot roles are retained as dataset-defined `slot:<type>` labels. They are
   not converted into universal agent/patient/recipient roles.
-- High-frequency training slots are advisory expectations, not universal
-  semantic requirements. Missing expected slots cause abstention.
+- A completeness profile is required for every intent before the reasoner can
+  mark a meaning complete. Empty profiles are supported only when at least 85%
+  of 20 or more training examples are explicitly slotless. Missing or
+  inconsistent profiles cause abstention.
 - Uncertain candidate tokens remain explicit unresolved spans.
 - If either boundary precision or slot-type selective accuracy fails its
   validation gate, the reasoner abstains rather than treating the slot layer
@@ -71,7 +75,8 @@ whether the requested validation selective-accuracy/precision targets were met.
   open-domain conversation, full semantic-role interpretation, coreference,
   discourse, causal reasoning, or execution safety.
 
-**Promotion rule:** inspect the complete held-out test report and errors before
-changing the learner. Any future thresholds or rule changes must be selected
-on training/validation only; test data stays frozen. Success on MASSIVE is a
+**Promotion rule:** all future model and policy changes must be selected using
+training/validation only. A new independent human-authored test set is required
+before a final generalization claim; the reused MASSIVE test split remains
+diagnostic and must not be described as untouched. Success on MASSIVE is a
 measured milestone, not a claim of unrestricted English understanding.

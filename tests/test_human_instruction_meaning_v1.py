@@ -81,7 +81,8 @@ def test_reasoner_abstains_when_a_high_support_slot_pattern_is_missing():
     learner.slot_tagger.type_threshold = (1.01, 1.01)
     meaning = learner.interpret("book flight", utterance_id="missing-destination")
     assessment = InstructionMeaningReasoner(
-        learner.expected_slots_by_intent
+        learner.expected_slots_by_intent,
+        slot_profile_supported_by_intent=learner.slot_profile_supported_by_intent,
     ).reason(meaning)
 
     # The result may abstain earlier if the intent model cannot resolve the input.
@@ -112,10 +113,77 @@ def test_intent_unknown_prediction_preserves_full_utterance_as_unresolved():
         "utterly unknown request with unfamiliar vocabulary",
         utterance_id="unknown",
     )
-    reasoner = InstructionMeaningReasoner(learner.expected_slots_by_intent)
+    reasoner = InstructionMeaningReasoner(
+        learner.expected_slots_by_intent,
+        slot_profile_supported_by_intent=learner.slot_profile_supported_by_intent,
+    )
     assessment = reasoner.reason(meaning)
     assert meaning.executable is False
     assert not meaning.predicates
     assert assessment.status == "abstain_no_supported_intent"
     assert meaning.unresolved[0].surface == meaning.text
     assert all(item.end <= len(meaning.text) for item in meaning.unresolved)
+
+def test_reasoner_abstains_when_intent_has_no_supported_slot_completeness_profile():
+    rows = [
+        _row("check weather", "weather_check", "check weather", "weather")
+        for _ in range(25)
+    ] + [
+        _row(
+            f"play track{i}",
+            "music_play",
+            f"play [track_name : track{i}]",
+            "music",
+        )
+        for i in range(25)
+    ]
+    learner = HumanInstructionMeaningLearner().fit(rows)
+    learner.intent_threshold = (0.0, 0.0)
+    learner.slot_tagger.boundary_gate_passed = True
+    learner.slot_tagger.type_gate_passed = True
+    learner.slot_tagger.boundary_threshold = (200.0, 0.0)
+    learner.slot_tagger.type_threshold = (0.0, 0.0)
+    assert learner.slot_profile_supported_by_intent["weather_check"] is True
+    assert learner.expected_slots_by_intent["weather_check"] == ()
+
+    meaning = learner.interpret("check weather", utterance_id="supported-slotless")
+    supported_reasoner = InstructionMeaningReasoner(
+        learner.expected_slots_by_intent,
+        slot_profile_supported_by_intent=learner.slot_profile_supported_by_intent,
+        slot_model_validated=True,
+    )
+    assert supported_reasoner.reason(meaning).status == "candidate_meaning_complete"
+
+    unsupported_reasoner = InstructionMeaningReasoner(
+        learner.expected_slots_by_intent,
+        slot_profile_supported_by_intent={},
+        slot_model_validated=True,
+    )
+    result = unsupported_reasoner.reason(meaning)
+    assert result.status == "abstain_no_supported_slot_profile"
+    assert "does not establish" in result.explanation
+
+
+def test_reasoner_does_not_treat_missing_slot_profile_as_proof_of_no_slots():
+    rows = [
+        _row("play track1", "music_play", "play [track_name : track1]"),
+        _row("play track2", "music_play", "play [track_name : track2]"),
+        _row("play track3", "music_play", "play [track_name : track3]"),
+        _row("play track4", "music_play", "play [track_name : track4]"),
+    ]
+    learner = HumanInstructionMeaningLearner().fit(rows)
+    # A low-support intent has no completeness profile.
+    assert learner.slot_profile_supported_by_intent["music_play"] is False
+    reasoner = InstructionMeaningReasoner(
+        learner.expected_slots_by_intent,
+        slot_profile_supported_by_intent=learner.slot_profile_supported_by_intent,
+        slot_model_validated=True,
+    )
+    # Build a source-backed intent-only candidate through the current interpreter.
+    learner.intent_threshold = (0.0, 0.0)
+    learner.slot_tagger.boundary_gate_passed = True
+    learner.slot_tagger.type_gate_passed = True
+    learner.slot_tagger.boundary_threshold = (200.0, 0.0)
+    learner.slot_tagger.type_threshold = (0.0, 0.0)
+    meaning = learner.interpret("play track1", utterance_id="unsupported-profile")
+    assert reasoner.reason(meaning).status == "abstain_no_supported_slot_profile"

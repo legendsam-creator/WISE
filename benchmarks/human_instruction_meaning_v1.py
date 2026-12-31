@@ -60,6 +60,7 @@ def _evaluate(rows, learner, reasoner) -> dict:
     accepted_intent_correct = 0
     reasoner_complete = reasoner_correct = 0
     abstained_wrong_frames = 0
+    reasoner_status_counts: Counter[str] = Counter()
     predicted_slots: set[tuple] = set()
     gold_slots: set[tuple] = set()
     per_domain: dict[str, dict] = defaultdict(lambda: {
@@ -97,6 +98,7 @@ def _evaluate(rows, learner, reasoner) -> dict:
         domain_stats["exact_frames"] += int(exact)
 
         assessment = reasoner.reason(meaning)
+        reasoner_status_counts[assessment.status] += 1
         complete = assessment.status == "candidate_meaning_complete"
         reasoner_complete += int(complete)
         reasoner_correct += int(complete and exact)
@@ -123,6 +125,7 @@ def _evaluate(rows, learner, reasoner) -> dict:
                 reasoner_correct / reasoner_complete if reasoner_complete else 0.0
             ),
             "incorrect_frames_abstained": abstained_wrong_frames,
+            "status_counts": dict(sorted(reasoner_status_counts.items())),
             "policy": "candidate-only; checks evidence and training-supported expected slot patterns; never executes",
         },
         "per_domain": {
@@ -165,6 +168,7 @@ def run(cache_dir: Path, output: Path = RESULT_PATH) -> dict:
     reasoner = InstructionMeaningReasoner(
         learner.expected_slots_by_intent,
         slot_model_validated=learner.slot_tagger.validation_gate_passed,
+        slot_profile_supported_by_intent=learner.slot_profile_supported_by_intent,
     )
     test_metrics = _evaluate(test, learner, reasoner)
 
@@ -191,6 +195,11 @@ def run(cache_dir: Path, output: Path = RESULT_PATH) -> dict:
             "boundary_classes": len(learner.slot_tagger.boundary_model.labels),
             "slot_type_classes": len(learner.slot_tagger.type_model.labels),
             "expected_slot_intents": sum(bool(values) for values in learner.expected_slots_by_intent.values()),
+            "supported_slot_profiles": sum(learner.slot_profile_supported_by_intent.values()),
+            "supported_slotless_profiles": sum(
+                supported and not learner.expected_slots_by_intent[intent]
+                for intent, supported in learner.slot_profile_supported_by_intent.items()
+            ),
             "intent_memory_bytes": learner.intent_model.serialized_size_bytes,
             "slot_memory_bytes": learner.slot_tagger.serialized_size_bytes,
             "slot_validation_gate_passed": learner.slot_tagger.validation_gate_passed,
@@ -201,6 +210,8 @@ def run(cache_dir: Path, output: Path = RESULT_PATH) -> dict:
         "integrity": {
             "test_used_for_fitting": False,
             "test_used_for_threshold_selection": False,
+            "test_split_is_fresh_blind_holdout": False,
+            "test_split_reused_for_developmental_diagnostics": True,
             "gold_slot_spans_used_during_inference": False,
             "meaning_graph_is_executable": False,
             "raw_text_exported": False,
@@ -209,8 +220,10 @@ def run(cache_dir: Path, output: Path = RESULT_PATH) -> dict:
             "This is an end-to-end single-turn assistant-instruction benchmark on "
             "human-written MASSIVE utterances. It measures intent and slot-span "
             "meaning recovery plus a conservative evidence/completeness reasoner. "
-            "It does not establish open-domain conversation, unrestricted English, "
-            "general world reasoning, or execution safety."
+            "The MASSIVE test split has been queried in several development runs and "
+            "is therefore diagnostic, not a fresh blind holdout. It does not establish "
+            "open-domain conversation, unrestricted English, general world reasoning, "
+            "or execution safety."
         ),
     }
     output.parent.mkdir(parents=True, exist_ok=True)
