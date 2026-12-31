@@ -232,10 +232,9 @@ def parse_graf_wordnet_xml(raw: bytes, *, source_path: str) -> dict:
         # Annotation slot is useful provenance: it can distinguish multiple
         # annotators in round 1 without inventing an rater identity.
         slot = "annotation_feature_structure"
-        for child in list(parent.get(fs, [])) if parent.get(fs) is not None else []:
-            if child is fs and _local(child.tag) == "f":
-                slot = _attrs(child).get("name", slot)
-                break
+        slot_parent = parent.get(fs)
+        if slot_parent is not None and _local(slot_parent.tag) == "f":
+            slot = _attrs(slot_parent).get("name", slot)
 
         for annotator, sense in zip(annotators, senses):
             kind = _label_kind(sense)
