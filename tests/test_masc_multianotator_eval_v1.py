@@ -30,7 +30,7 @@ def test_graf_xml_extracts_individual_annotator_sense_and_span():
     assert (item["start"], item["end"]) == (40, 44)
     assert item["round"] == "round3"
     assert result["diagnostics"]["judgments_emitted"] == 1
-    assert item["annotation_slot"] == "annotation_feature_structure"
+    assert item["annotation_slot"] == "annotation0"
 
 
 def test_missing_annotator_is_not_silently_converted_to_abstention():
