@@ -365,3 +365,20 @@ def test_batch_adapter_associates_lse_cases_by_exact_document_and_sentence():
     assert meanings[0].text == "Ruth gave Ben a book."
     assert meanings[1].text == "Researchers study methods."
     assert meanings[0].evidence
+
+
+def test_intransitive_predicate_is_preserved_without_invented_arguments():
+    sentence = "Researchers publish."
+    prepared, _, _ = _prepared(
+        sentence,
+        [("Researchers", "Person", 0)],
+        [],
+    )
+
+    meaning = adapt_prepared_sentence(prepared)
+
+    assert len(meaning.predicates) == 1
+    assert meaning.predicates[0].lemma == "publish"
+    assert len(meaning.events) == 1
+    assert meaning.events[0].participants == ()
+    assert meaning.events[0].status == "candidate"
