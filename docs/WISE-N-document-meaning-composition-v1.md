@@ -107,20 +107,22 @@ aggregate metrics are retained.
 
 | Partition | Documents | Sentences | Paragraphs | Antecedent F1 | Precision | Recall | Gold-source coverage |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Development | 10 | 341 | 95 | 9.36% | 14.87% | 6.83% | 51.26% |
-| Test | 10 | 419 | 136 | 6.32% | 9.79% | 4.67% | 44.69% |
+| Development | 10 | 341 | 95 | 9.55% | 15.40% | 6.92% | 52.94% |
+| Test | 10 | 419 | 136 | 6.53% | 10.28% | 4.78% | 44.69% |
 
 These are the all-candidate top-seven precision/recall/F1 scores. When scoring
-only sources with human-annotated anaphoric links, pronominal F1 is 9.51% on
-development and 6.54% on test. Speech-act accuracy was 100% on development and
+only sources with human-annotated anaphoric links, pronominal F1 is 9.70% on
+development and 6.75% on test. Speech-act accuracy was 100% on development and
 99.67% on test. Candidate-generation coverage was 90.34% and 93.30%,
-respectively. Gold-antecedent candidate coverage was 51.26% and 44.69%.
+respectively. Gold-antecedent candidate coverage was 52.94% and 44.69%.
 Automatic antecedent selection remained zero on both partitions.
 
-The current candidate-only cataphora rule produced 61 development and 20 test
+The current candidate-only cataphora rule produced 95 development and 51 test
 future-reference hypotheses; these are excluded from the prior-antecedent
-coreference score. The test set's cross-paragraph true candidate links were 31
-against 1,915 gold cross-paragraph links. Long-distance reference remains weak.
+coreference score. Cross-paragraph true candidate links were 71/2,195 on
+development and 28/1,915 on test. The quota change preserves paragraph-focus
+slots when future-reference candidates compete for the same seven-slot budget,
+but long-distance reference remains weak.
 The GUM test result remains a post-hoc diagnostic, not a blind final score.
 
 **Evaluation integrity:** the initial GUM test results were inspected to
