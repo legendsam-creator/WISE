@@ -286,6 +286,7 @@ def main() -> None:
             "documents": genre_report["documents"],
             "coreference": genre_report["coreference"],
             "pronominal_coreference": genre_report["pronominal_coreference"],
+            "coreference_error_categories": genre_report["coreference_error_categories"],
             "ambiguity": genre_report["ambiguity"],
             "abstention": genre_report["abstention"],
             "speech_act": genre_report["speech_act"],
@@ -300,6 +301,7 @@ def main() -> None:
         "genres": sorted({item["document_id"].split("_", 2)[1] for item in records}),
         "source_licenses": LICENSES_BY_GENRE,
         "training_overlap": False,
+        "training_source": "UD English Web Treebank train partition only",
         "raw_text_exported": False,
         "coreference_gold": "explicit WebAnno relation targets; no nearest-mention reconstruction",
     }
