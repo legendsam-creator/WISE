@@ -496,8 +496,8 @@ def test_antecedent_ranking_matches_pronoun_argument_family_over_old_subject_sal
 
 
 
-def test_zero_relativizer_object_gap_links_nearest_matrix_event_only():
-    text = "The project I reviewed proceeded and attracted attention."
+def test_zero_relativizer_object_gap_is_a_low_confidence_relative_candidate():
+    text = "The project I reviewed proceeded."
     meaning = _meaning(
         "u-zero-relative",
         text,
@@ -506,22 +506,41 @@ def test_zero_relativizer_object_gap_links_nearest_matrix_event_only():
         event_specs=(
             ("e-reviewed-relative", "review", "reviewed", (("m-i-relative", "nsubj"),), "asserted"),
             ("e-proceeded-relative", "proceed", "proceeded", (("m-project-relative", "nsubj"),), "asserted"),
-            ("e-attracted-relative", "attract", "attracted", (("m-project-relative", "nsubj"),), "asserted"),
         ),
     )
     document = compose_document([meaning], token_sequences=[_tokens(text)])
 
-    links = [
+    link = next(
         item for item in document.clause_links
         if item.relation == "relative_clause_candidate" and item.marker == "implicit_gap"
-    ]
-    assert len(links) == 1
-    link = links[0]
+    )
     assert link.source_event_id == "e-proceeded-relative"
     assert link.target_event_id == "e-reviewed-relative"
     assert link.confidence <= 0.60
     assert link.status == "hypothesized"
     assert document.executable is False
+
+
+def test_zero_relativizer_does_not_attach_to_a_distant_event_across_temporal_clause():
+    text = "The project I reviewed happened before the committee praised it."
+    meaning = _meaning(
+        "u-zero-relative-distant",
+        text,
+        entities=(("m-project-distant", "project", "entity-project-distant", "project", ("entity_type:object",), "obj"),),
+        unresolved_mentions=(("m-i-distant", "I"), ("m-committee-distant", "the committee")),
+        event_specs=(
+            ("e-reviewed-distant", "review", "reviewed", (("m-i-distant", "nsubj"),), "asserted"),
+            ("e-happened-distant", "happen", "happened", (), "asserted"),
+            ("e-praised-distant", "praise", "praised", (("m-committee-distant", "nsubj"), ("m-project-distant", "obj")), "asserted"),
+        ),
+    )
+    document = compose_document([meaning], token_sequences=[_tokens(text)])
+
+    assert not any(
+        item.relation == "relative_clause_candidate"
+        and item.marker == "implicit_gap"
+        for item in document.clause_links
+    )
 
 
 def test_zero_relativizer_pattern_does_not_cross_coordination_boundary():
