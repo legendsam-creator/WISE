@@ -482,3 +482,74 @@ def test_document_ranker_does_not_change_cross_paragraph_priority():
     baseline = _candidate_priority(features, None)
     ranked = _candidate_priority(features, weights, 0.2)
     assert ranked == baseline
+
+
+def test_document_keeps_paragraph_focus_when_future_candidates_fill_slots():
+    first = _utterance(
+        "u1", "Ruth arrived.",
+        (
+            _mention("m-ruth", "Ruth", 0, 4),
+            _mention("m-ruth-arrived", "arrived", 5, 12, "predicate"),
+        ),
+        (PredicateNode("p-ruth-arrive", "arrive", mention_id="m-ruth-arrived"),),
+        (EventFrame("e-ruth-arrive", "p-ruth-arrive", (
+            RoleAssignment("m-ruth", "Agent", "nsubj"),
+        )),),
+    )
+    text = "Milo saw Ben and Zoe while Ava told Leo, she spoke, Mary left and Nora smiled."
+    names = ("Milo", "saw", "Ben", "Zoe", "Ava", "told", "Leo", "she", "spoke", "Mary", "left", "Nora", "smiled")
+    spans = {
+        name: (text.index(name), text.index(name) + len(name))
+        for name in names
+    }
+    mentions = (
+        _mention("m-milo", "Milo", *spans["Milo"]),
+        _mention("m-saw", "saw", *spans["saw"], "predicate"),
+        _mention("m-ben", "Ben", *spans["Ben"]),
+        _mention("m-zoe", "Zoe", *spans["Zoe"]),
+        _mention("m-ava", "Ava", *spans["Ava"]),
+        _mention("m-told", "told", *spans["told"], "predicate"),
+        _mention("m-leo", "Leo", *spans["Leo"]),
+        _mention("m-she", "she", *spans["she"]),
+        _mention("m-spoke", "spoke", *spans["spoke"], "predicate"),
+        _mention("m-mary", "Mary", *spans["Mary"]),
+        _mention("m-left", "left", *spans["left"], "predicate"),
+        _mention("m-nora", "Nora", *spans["Nora"]),
+        _mention("m-smiled", "smiled", *spans["smiled"], "predicate"),
+    )
+    predicates = tuple(
+        PredicateNode(f"p-{name}", lemma, mention_id=f"m-{name}")
+        for name, lemma in (
+            ("saw", "see"), ("told", "tell"), ("spoke", "speak"),
+            ("left", "leave"), ("smiled", "smile"),
+        )
+    )
+    events = (
+        EventFrame("e-saw", "p-saw", (
+            RoleAssignment("m-milo", "Agent", "nsubj"),
+            RoleAssignment("m-ben", "Patient", "obj"),
+        )),
+        EventFrame("e-told", "p-told", (
+            RoleAssignment("m-ava", "Agent", "nsubj"),
+            RoleAssignment("m-leo", "Recipient", "iobj"),
+        )),
+        EventFrame("e-spoke", "p-spoke", (
+            RoleAssignment("m-she", "Agent", "nsubj"),
+        )),
+        EventFrame("e-left", "p-left", (
+            RoleAssignment("m-mary", "Agent", "nsubj"),
+        )),
+        EventFrame("e-smiled", "p-smiled", (
+            RoleAssignment("m-nora", "Agent", "nsubj"),
+        )),
+    )
+    second = _utterance("u2", text, mentions, predicates, events)
+    document = compose_document((first, second), paragraph_breaks=(1,))
+
+    she_links = [
+        item for item in document.discourse_references
+        if item.source_mention_id == "m-she"
+    ]
+    assert any(item.target_mention_id == "m-ruth" for item in she_links)
+    assert len(she_links) <= 7
+    assert all(item.status == "candidate" for item in she_links)
