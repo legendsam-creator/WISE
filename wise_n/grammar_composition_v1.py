@@ -1,0 +1,508 @@
+"""Evidence-conservative composition from WISE packed grammar-chart parses.
+
+The chart is the source of attachment hypotheses. Its relation-marked
+nonterminals preserve grammatical functions, and its head indices identify
+which lexical token governs a dependent phrase. This module converts those
+structures into candidate-only relations over the existing UtteranceMeaning
+graph. It never promotes grammar candidates to asserted semantic roles.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from collections import defaultdict
+from dataclasses import dataclass
+from typing import Iterable
+
+from .grammar_chart_parser_v1 import Alternative, PackedForest
+from .linguistic_transfer_v17 import LinguisticTransferAnalysis
+from .utterance_meaning_v1 import (
+    MeaningEvidence,
+    SemanticRelation,
+    UnresolvedSpan,
+    UtteranceMeaning,
+)
+
+_SCHEMA = "WISE.GrammarComposition.v1"
+_CLAUSAL = frozenset({
+    "ccomp", "xcomp", "csubj", "advcl", "acl:relcl", "conj", "parataxis",
+})
+_ARGUMENTS = frozenset({"nsubj", "nsubj:pass", "obj", "iobj"})
+_MARKERS = frozenset({"mark"})
+_MODIFIERS = frozenset({"advmod", "obl", "nmod", "amod", "acl"})
+_RELATIVE_WORDS = frozenset({
+    "who", "whom", "whose", "which", "that", "where", "when",
+})
+_CAUSAL = frozenset({"because", "since"})
+_CONDITIONAL = frozenset({"if", "unless", "provided", "assuming"})
+_CONCESSIVE = frozenset({"although", "though", "whereas", "even_if"})
+_TEMPORAL = frozenset({
+    "when", "whenever", "after", "before", "until", "once", "while",
+})
+_AMBIGUOUS_MARKERS = frozenset({"as", "since", "while"})
+
+
+def _id(kind: str, *parts: object) -> str:
+    payload = json.dumps(
+        [kind, *parts], ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+    return f"grammar-{kind}-{hashlib.sha256(payload).hexdigest()[:20]}"
+
+
+def _base_relation(value: str) -> str:
+    return value.split(":", 1)[0].casefold()
+
+
+def _marker_class(marker: str | None) -> str:
+    value = (marker or "").casefold().replace(" ", "_")
+    if value in _AMBIGUOUS_MARKERS:
+        return "ambiguous_adverbial_relation"
+    if value in _CAUSAL:
+        return "causal_adverbial_candidate"
+    if value in _CONDITIONAL:
+        return "conditional_adverbial_candidate"
+    if value in _CONCESSIVE:
+        return "concessive_adverbial_candidate"
+    if value in _TEMPORAL:
+        return "temporal_adverbial_candidate"
+    return "adverbial_subordination_candidate"
+
+
+@dataclass(frozen=True)
+class GrammarAttachmentCandidate:
+    candidate_id: str
+    governor_index: int
+    dependent_index: int
+    relation: str
+    governor_alternative_id: str
+    dependent_alternative_id: str
+    dependent_start: int
+    dependent_end: int
+    score: float
+    status: str = "candidate"
+
+
+@dataclass(frozen=True)
+class GrammarAttachmentGroup:
+    group_id: str
+    dependent_index: int
+    relation: str
+    candidates: tuple[GrammarAttachmentCandidate, ...]
+    status: str
+
+
+@dataclass(frozen=True)
+class GrammarAttachmentForest:
+    schema: str
+    tokens: tuple[str, ...]
+    candidates: tuple[GrammarAttachmentCandidate, ...]
+    groups: tuple[GrammarAttachmentGroup, ...]
+    complete_parse: bool
+    truncated: bool
+    top_k_pruned: bool
+    budget_exhausted: bool
+
+
+@dataclass(frozen=True)
+class GrammarCompositionResult:
+    meaning: UtteranceMeaning
+    attachments: GrammarAttachmentForest
+    relation_count: int
+    control_candidates: int
+    shared_argument_candidates: int
+    unresolved_attachment_groups: int
+
+    @property
+    def executable(self) -> bool:
+        return False
+
+
+def build_grammar_attachment_forest(
+    forest: PackedForest,
+    analysis: LinguisticTransferAnalysis,
+) -> GrammarAttachmentForest:
+    """Extract relation-marked dependent phrases from all retained parse paths."""
+    if tuple(forest.tokens) != tuple(token.surface for token in analysis.tokens):
+        raise ValueError("packed-forest tokens must match transfer-analysis tokens")
+    if len(analysis.tokens) != len(forest.tokens):
+        raise ValueError("chart and transfer tokens must have identical lengths")
+    if tuple(token.index for token in analysis.tokens) != tuple(range(len(analysis.tokens))):
+        raise ValueError("transfer-analysis token indices must be contiguous from zero")
+
+    alternatives = {item.alternative_id: item for item in forest.alternatives}
+    if len(alternatives) != len(forest.alternatives):
+        raise ValueError("packed forest contains duplicate alternative IDs")
+
+    candidates: dict[tuple[int, int, str, str, str], GrammarAttachmentCandidate] = {}
+    for parent in forest.alternatives:
+        if parent.head_index is None:
+            continue
+        for child in (parent.left, parent.right):
+            if child is None or child.head_index is None or "|" not in child.symbol:
+                continue
+            relation = child.symbol.split("|", 1)[1].casefold()
+            # All function-marked arcs are kept, including nominal arguments
+            # and marker dependencies required by higher-level composition.
+            if not relation or parent.head_index == child.head_index:
+                continue
+            key = (
+                parent.head_index, child.head_index, relation,
+                parent.alternative_id, child.alternative_id,
+            )
+            candidate = GrammarAttachmentCandidate(
+                candidate_id=_id(
+                    "attachment", parent.alternative_id, child.alternative_id,
+                    parent.head_index, child.head_index, relation,
+                ),
+                governor_index=parent.head_index,
+                dependent_index=child.head_index,
+                relation=relation,
+                governor_alternative_id=parent.alternative_id,
+                dependent_alternative_id=child.alternative_id,
+                dependent_start=child.start,
+                dependent_end=child.end,
+                score=parent.score + child.score,
+            )
+            existing = candidates.get(key)
+            if existing is None or candidate.score > existing.score:
+                candidates[key] = candidate
+
+    ordered = tuple(sorted(
+        candidates.values(),
+        key=lambda item: (
+            item.dependent_index, item.relation, -item.score,
+            item.governor_index, item.candidate_id,
+        ),
+    ))
+    grouped: dict[tuple[int, str], list[GrammarAttachmentCandidate]] = defaultdict(list)
+    for item in ordered:
+        grouped[(item.dependent_index, item.relation)].append(item)
+    groups = []
+    for (dependent_index, relation), items in sorted(grouped.items()):
+        # Preserve every governor alternative. A unique maximum score is still
+        # not a calibrated probability and never commits an attachment.
+        groups.append(GrammarAttachmentGroup(
+            group_id=_id(
+                "attachment-group", dependent_index, relation,
+                tuple(item.candidate_id for item in items),
+            ),
+            dependent_index=dependent_index,
+            relation=relation,
+            candidates=tuple(items),
+            status="single" if len(items) == 1 else "ambiguous",
+        ))
+    return GrammarAttachmentForest(
+        schema="WISE.GrammarAttachmentForest.v1",
+        tokens=tuple(forest.tokens),
+        candidates=ordered,
+        groups=tuple(groups),
+        complete_parse=forest.complete,
+        truncated=forest.truncated,
+        top_k_pruned=forest.top_k_pruned,
+        budget_exhausted=forest.budget_exhausted,
+    )
+
+
+def _source_indexes(
+    meaning: UtteranceMeaning,
+    analysis: LinguisticTransferAnalysis,
+) -> tuple[dict[int, str], dict[int, str], dict[int, str]]:
+    mentions_by_span: dict[tuple[int, int], list[str]] = defaultdict(list)
+    for mention in meaning.mentions:
+        mentions_by_span[(mention.start, mention.end)].append(mention.mention_id)
+    predicates_by_span: dict[tuple[int, int], list[str]] = defaultdict(list)
+    for predicate in meaning.predicates:
+        if predicate.mention_id is None:
+            continue
+        mention = next(
+            (item for item in meaning.mentions if item.mention_id == predicate.mention_id),
+            None,
+        )
+        if mention is not None:
+            predicates_by_span[(mention.start, mention.end)].append(predicate.predicate_id)
+
+    token_to_mention: dict[int, str] = {}
+    token_to_predicate: dict[int, str] = {}
+    token_to_entity: dict[int, str] = {}
+    for token in analysis.tokens:
+        span = (token.start, token.end)
+        mentions = mentions_by_span.get(span, ())
+        predicates = predicates_by_span.get(span, ())
+        if len(mentions) == 1:
+            mention_id = mentions[0]
+            token_to_mention[token.index] = mention_id
+            mention = next(item for item in meaning.mentions if item.mention_id == mention_id)
+            if mention.entity_id is not None:
+                token_to_entity[token.index] = mention.entity_id
+        if len(predicates) == 1:
+            token_to_predicate[token.index] = predicates[0]
+    return token_to_mention, token_to_predicate, token_to_entity
+
+
+def _marker_for(
+    head_index: int,
+    dependent_start: int,
+    dependent_end: int,
+    attachments: GrammarAttachmentForest,
+    analysis: LinguisticTransferAnalysis,
+) -> tuple[str | None, GrammarAttachmentCandidate | None]:
+    by_index = {item.index: item for item in analysis.tokens}
+    choices = [
+        item for item in attachments.candidates
+        if item.relation == "mark"
+        and item.governor_index == head_index
+        and dependent_start <= item.dependent_index < dependent_end
+    ]
+    if not choices:
+        return None, None
+    choices.sort(key=lambda item: (-item.score, item.dependent_index, item.candidate_id))
+    token = by_index.get(choices[0].dependent_index)
+    return (token.lemma.casefold() if token is not None else None), choices[0]
+
+
+def compose_grammar_meaning(
+    meaning: UtteranceMeaning,
+    analysis: LinguisticTransferAnalysis,
+    forest: PackedForest,
+) -> GrammarCompositionResult:
+    """Compose chart-derived attachment candidates into an existing meaning graph.
+
+    All generated relations are hypothesized, source-aligned and non-executable.
+    Control/raising and shared-coordinate arguments retain all eligible
+    antecedent arguments. No semantic roles are inferred from grammatical labels.
+    """
+    if meaning.text != analysis.text:
+        raise ValueError("meaning and transfer-analysis text must match exactly")
+    attachments = build_grammar_attachment_forest(forest, analysis)
+    token_to_mention, token_to_predicate, _token_to_entity = _source_indexes(
+        meaning, analysis
+    )
+    tokens = {item.index: item for item in analysis.tokens}
+    evidence = {item.evidence_id: item for item in meaning.evidence}
+    relations = {item.relation_id: item for item in meaning.relations}
+    unresolved = {item.unresolved_id: item for item in meaning.unresolved}
+
+    relation_count = control_count = shared_count = 0
+
+    def add_relation(
+        source_id: str,
+        target_id: str,
+        label: str,
+        relation_type: str,
+        support: Iterable[str],
+        token_index: int,
+        detail: str,
+    ) -> None:
+        nonlocal relation_count
+        token = tokens[token_index]
+        evidence_id = _id(
+            "evidence", meaning.utterance_id, source_id, target_id, label,
+            tuple(sorted(set(support))), token.start, token.end,
+        )
+        evidence.setdefault(evidence_id, MeaningEvidence(
+            evidence_id=evidence_id,
+            kind="grammar_chart_composition_candidate",
+            value=f"relation={label};{detail};not_committed",
+            source="WISE.GrammarChartParser.v1",
+            confidence=None,
+            start=token.start,
+            end=token.end,
+            source_ref=f"utterance:{meaning.utterance_id};token:{token_index}",
+        ))
+        relation_id = _id(
+            "relation", meaning.utterance_id, source_id, label, target_id,
+            relation_type, evidence_id,
+        )
+        relations.setdefault(relation_id, SemanticRelation(
+            relation_id=relation_id,
+            source_id=source_id,
+            label=label,
+            target_id=target_id,
+            relation_type=relation_type,
+            claim_status="hypothesized",
+            confidence=None,
+            evidence_ids=(evidence_id,),
+        ))
+        relation_count += 1
+
+    # Index function arcs to support marker, control and coordination proposals.
+    by_governor: dict[int, list[GrammarAttachmentCandidate]] = defaultdict(list)
+    for candidate in attachments.candidates:
+        by_governor[candidate.governor_index].append(candidate)
+
+    clause_candidates: list[GrammarAttachmentCandidate] = []
+    for candidate in attachments.candidates:
+        relation = candidate.relation
+        base = _base_relation(relation)
+        governor_predicate = token_to_predicate.get(candidate.governor_index)
+        dependent_predicate = token_to_predicate.get(candidate.dependent_index)
+        dependent_mention = token_to_mention.get(candidate.dependent_index)
+        governor_mention = token_to_mention.get(candidate.governor_index)
+
+        if relation in _CLAUSAL and dependent_predicate is not None:
+            clause_candidates.append(candidate)
+            if relation == "acl:relcl":
+                if governor_mention is not None:
+                    add_relation(
+                        governor_mention, dependent_predicate, "acl:relcl",
+                        "relative_clause_candidate",
+                        (candidate.candidate_id,), candidate.dependent_index,
+                        "chart_dependency=acl:relcl",
+                    )
+                # The antecedent is carried by the head of the acl:relcl edge.
+                # A relative expression within the dependent clause is a
+                # separate candidate ref, never an identity merge.
+                for token in analysis.tokens:
+                    if not (
+                        candidate.dependent_start <= token.index < candidate.dependent_end
+                        and token.index != candidate.dependent_index
+                        and token.lemma.casefold() in _RELATIVE_WORDS
+                    ):
+                        continue
+                    relative_mention = token_to_mention.get(token.index)
+                    if governor_mention is not None and relative_mention is not None:
+                        add_relation(
+                            governor_mention, relative_mention, "ref",
+                            "relative_reference_candidate",
+                            (candidate.candidate_id,), token.index,
+                            "relative_clause_antecedent_candidate",
+                        )
+            elif governor_predicate is not None:
+                marker, marker_candidate = _marker_for(
+                    candidate.dependent_index, candidate.dependent_start,
+                    candidate.dependent_end, attachments, analysis,
+                ) if relation == "advcl" else (None, None)
+                label = relation
+                relation_type = {
+                    "ccomp": "complement_clause_candidate",
+                    "xcomp": "open_complement_candidate",
+                    "csubj": "subject_clause_candidate",
+                    "advcl": _marker_class(marker),
+                    "conj": "coordination_candidate",
+                    "parataxis": "parataxis_candidate",
+                }.get(relation, "clause_attachment_candidate")
+                if relation == "advcl" and marker is not None:
+                    label = marker.casefold()
+                support = [candidate.candidate_id]
+                if marker_candidate is not None:
+                    support.append(marker_candidate.candidate_id)
+                add_relation(
+                    governor_predicate, dependent_predicate, label, relation_type,
+                    support, candidate.dependent_index,
+                    f"chart_dependency={relation};marker={marker or 'unresolved'}",
+                )
+
+        elif relation in _MODIFIERS and governor_predicate is not None:
+            if dependent_mention is not None:
+                add_relation(
+                    governor_predicate, dependent_mention, relation,
+                    "grammatical_modifier_candidate",
+                    (candidate.candidate_id,), candidate.dependent_index,
+                    f"chart_dependency={relation}",
+                )
+
+    # Candidate-only control/raising subjects: xcomp dependent predicates can
+    # inherit an eligible matrix subject/object, but the grammar alone cannot
+    # tell subject-control from object-control or raising.
+    for xcomp in (item for item in clause_candidates if item.relation == "xcomp"):
+        child_has_subject = any(
+            item.governor_index == xcomp.dependent_index
+            and _base_relation(item.relation) == "nsubj"
+            for item in attachments.candidates
+        )
+        if child_has_subject:
+            continue
+        controllers = [
+            item for item in by_governor.get(xcomp.governor_index, ())
+            if item.relation in _ARGUMENTS
+        ]
+        for controller in controllers:
+            controller_mention = token_to_mention.get(controller.dependent_index)
+            embedded_predicate = token_to_predicate.get(xcomp.dependent_index)
+            if controller_mention is None or embedded_predicate is None:
+                continue
+            add_relation(
+                controller_mention, embedded_predicate, "nsubj:xsubj",
+                "control_or_raising_subject_candidate",
+                (xcomp.candidate_id, controller.candidate_id),
+                xcomp.dependent_index,
+                f"matrix_controller_relation={controller.relation};"
+                "control_vs_raising=unresolved",
+            )
+            control_count += 1
+
+    # Shared argument hypotheses for coordinated predicates. If the conjunct
+    # has an overt argument of the same grammatical function, retain that
+    # reading and do not duplicate the parent's argument as inherited.
+    for conjunct in (item for item in clause_candidates if item.relation == "conj"):
+        child_predicate = token_to_predicate.get(conjunct.dependent_index)
+        if child_predicate is None:
+            continue
+        for argument in by_governor.get(conjunct.governor_index, ()):
+            if argument.relation not in _ARGUMENTS:
+                continue
+            inherited_role = argument.relation
+            child_has_role = any(
+                item.governor_index == conjunct.dependent_index
+                and item.relation == inherited_role
+                for item in attachments.candidates
+            )
+            if child_has_role:
+                continue
+            source_mention = token_to_mention.get(argument.dependent_index)
+            if source_mention is None:
+                continue
+            add_relation(
+                source_mention, child_predicate, f"{inherited_role}:shared",
+                "coordination_shared_argument_candidate",
+                (conjunct.candidate_id, argument.candidate_id),
+                conjunct.dependent_index,
+                f"coordination=conj;inherited_grammatical_relation={inherited_role}",
+            )
+            shared_count += 1
+
+    # Preserve ambiguity as unresolved information while retaining all graph
+    # edges. A highest-scoring chart path is not treated as a commitment.
+    unresolved_count = 0
+    for group in attachments.groups:
+        if group.status != "ambiguous":
+            continue
+        token = tokens.get(group.dependent_index)
+        if token is None:
+            continue
+        unresolved_id = _id(
+            "unresolved-attachment", meaning.utterance_id,
+            group.dependent_index, group.relation,
+        )
+        unresolved.setdefault(unresolved_id, UnresolvedSpan(
+            unresolved_id=unresolved_id,
+            surface=token.surface,
+            start=token.start,
+            end=token.end,
+            reason=f"multiple_chart_attachment_candidates:{group.relation}",
+            source=_SCHEMA,
+        ))
+        unresolved_count += 1
+
+    composed = UtteranceMeaning(
+        utterance_id=meaning.utterance_id,
+        text=meaning.text,
+        mentions=meaning.mentions,
+        entities=meaning.entities,
+        predicates=meaning.predicates,
+        events=meaning.events,
+        relations=tuple(sorted(relations.values(), key=lambda item: item.relation_id)),
+        discourse_links=meaning.discourse_links,
+        scope_operators=meaning.scope_operators,
+        interpretation_groups=meaning.interpretation_groups,
+        evidence=tuple(sorted(evidence.values(), key=lambda item: item.evidence_id)),
+        unresolved=tuple(sorted(unresolved.values(), key=lambda item: item.unresolved_id)),
+    )
+    return GrammarCompositionResult(
+        meaning=composed,
+        attachments=attachments,
+        relation_count=relation_count,
+        control_candidates=control_count,
+        shared_argument_candidates=shared_count,
+        unresolved_attachment_groups=unresolved_count,
+    )
