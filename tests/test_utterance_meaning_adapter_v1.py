@@ -76,7 +76,8 @@ def _prepared(sentence, mention_specs, arguments, *, doc="doc-1", sid="s-1"):
             "PROPN" if word[:1].isupper() else "NOUN"
         )
         lemma = {
-            "gave": "give", "given": "give", "was": "be",
+            "gave": "give", "given": "give", "is": "be", "are": "be",
+            "was": "be", "were": "be",
             "study": "study", "publish": "publish", "improve": "improve",
             "evaluate": "evaluate", "reviewed": "review",
         }.get(low, low)
@@ -382,6 +383,7 @@ def test_assertive_copula_extracts_grounded_taxonomic_relation_and_rule_reasoner
 
     meaning = adapt_prepared_sentence(prepared)
     assert len(meaning.relations) == 1
+    assert meaning.predicates[0].lemma == "be"
     relation = meaning.relations[0]
     assert relation.label == "subclass_of"
     assert relation.claim_status == "asserted"
