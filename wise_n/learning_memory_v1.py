@@ -111,9 +111,10 @@ class LearningStore:
     """
 
     def __init__(self, path: str | Path = "wise-learning.sqlite3") -> None:
-        self.path = str(path)
+        raw_path = str(path)
+        self.path = ":memory:" if raw_path == ":memory:" else str(Path(raw_path).expanduser().resolve())
         if self.path != ":memory:":
-            Path(self.path).expanduser().resolve().parent.mkdir(parents=True, exist_ok=True)
+            Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._conn = sqlite3.connect(
             self.path, timeout=10.0, isolation_level=None, check_same_thread=False,

@@ -46,11 +46,11 @@ def test_morphology_adapter_learns_suffix_rule_then_generalises(tmp_path):
     store = LearningStore(tmp_path / "morphology.sqlite3")
     store.add_many((
         row("morph-tr-1", "morphology", "train", "tr-1",
-            {"form": "walked", "features": "VerbForm=Fin"}, {"lemma": "walk"}),
+            {"form": "walked", "features": "Tense=Past"}, {"lemma": "walk"}),
         row("morph-tr-2", "morphology", "train", "tr-2",
-            {"form": "talked", "features": "VerbForm=Fin"}, {"lemma": "talk"}),
+            {"form": "talked", "features": "Tense=Past"}, {"lemma": "talk"}),
         row("morph-dev", "morphology", "dev", "dev-1",
-            {"form": "jumped", "features": "VerbForm=Fin"}, {"lemma": "jump"}),
+            {"form": "jumped", "features": "Tense=Past"}, {"lemma": "jump"}),
     ))
     adapter = MorphologyLearningAdapter(min_support=2)
     coordinator = SharedLearningCoordinator(store)

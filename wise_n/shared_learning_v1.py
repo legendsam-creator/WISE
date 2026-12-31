@@ -183,9 +183,12 @@ class MorphologyLearningAdapter:
         candidate = model.predict(str(inputs["form"]))
         return None if candidate is None else {"lemma": candidate.lemma}
 
-    @staticmethod
-    def fingerprint(model: MorphemeRuleLearner) -> dict:
-        return model.summary()
+    def fingerprint(self, model: MorphemeRuleLearner) -> dict:
+        return {
+            **model.summary(),
+            "min_confidence": self.min_confidence,
+            "min_margin": self.min_margin,
+        }
 
 
 class PredicateRoleLearningAdapter:
