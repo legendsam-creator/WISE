@@ -91,7 +91,27 @@ def _stable_id(kind: str, *parts: object) -> str:
 
 
 def _base_relation(value: str) -> str:
-    return str(value or "").split(":", 1)[0].casefold()
+    raw = str(value or "").strip().casefold()
+    base = raw.split(":", 1)[0]
+    aliases = {
+        "sbj": "nsubj",
+        "subj": "nsubj",
+        "subject": "nsubj",
+        "obj": "obj",
+        "dobj": "obj",
+        "direct_object": "obj",
+        "iobj": "iobj",
+        "indirect_object": "iobj",
+        "obl": "obl",
+        "adv": "obl",
+        "advmod": "obl",
+        "nmod": "obl",
+        "pobj": "obl",
+        "loc": "obl",
+        "tmp": "obl",
+        "dir": "obl",
+    }
+    return aliases.get(base, base)
 
 
 def _upos_from_penn(tag: str) -> str:
