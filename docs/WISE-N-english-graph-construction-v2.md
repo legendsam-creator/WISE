@@ -87,3 +87,20 @@ The test set is not used to set training rules. The benchmark is a realistic, fi
 - MASC annotation rights and underlying text rights must be reviewed separately before any redistribution. The current CI workflow fetches data transiently and publishes aggregate metrics only.
 
 Do not promote the builder to a trusted parser until an independently reviewed test set shows the required precision/coverage and calibration, with explicit error slices for passive voice, argument swaps, PP attachment, copulas, coordinated clauses, negation scope and unseen predicates.
+
+
+## 8. Evidence-layer contract
+
+The graph's evidence records are not decorative metadata. They link a claim to its source and to the text or training annotation supporting it.
+
+- Each token-level candidate records its own evidence IDs. A word occurrence and a proposed lexical sense are separate claims: token evidence proves the occurrence, while a WordNet or SemCor model evidence record supports the specific sense proposal.
+- The schema validates evidence IDs inside nested mention and predicate candidates, as well as on the containing nodes and relations. Missing candidate evidence references reject the graph.
+- Automatically generated WordNet, SemCor and PropBank/NomBank relationships remain hypothesized. Evidence explains why a candidate was proposed; it does not itself turn a proposal into an accepted fact.
+- Human role-frame candidates include opaque fingerprints for each independent supporting training document. They are linked to the current candidate relation alongside the current sentence's syntactic evidence. Raw document IDs and training sentences are not included in those fingerprints.
+- The rule projection retains the original MeaningEvidence objects, source relations, confidence fields, evidence IDs and proof chains. Derived facts carry evidence collected recursively from their premises.
+- A relation cannot enter truth-bearing inference without an asserted or inferred claim status, a supported relation policy and at least one valid evidence reference.
+- A semantic-role fact additionally requires a selected event, an asserted/inferred event claim, event-level evidence and participant-role evidence. Selected by itself is insufficient.
+- Grammatical relations remain a separate syntax layer. They may support statements about grammatical attachment, but are never converted to agent, patient or other semantic roles by a generic subject/object rule.
+- The reasoning result includes an evidence audit: total and referenced evidence, source/kind counts, evidence supporting truth-bearing facts, evidence attached to candidate claims and orphan evidence IDs.
+
+No numerical confidence is manufactured by the evidence aggregator. Source confidences and raw model ranking scores remain distinguishable; the rule reasoner does not calibrate them or average them. An inferred result retains its original supporting records and logical proof. It still cannot execute a task.
