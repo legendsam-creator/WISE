@@ -16,7 +16,8 @@ from wise_n.document_meaning_v1 import compose_document
 from wise_n.english_meaning_graph_v2 import build_utterance_meaning_v2
 from wise_n.linguistic_transfer_v17 import EnglishLinguisticTransfer
 
-SCHEMA = "WISE.DocumentMeaningHeldoutEvaluation.v1"
+SCHEMA = "WISE.DocumentMeaningHeldoutEvaluation.v2"
+PRONOUNS = {"he", "him", "his", "she", "her", "hers", "it", "its", "they", "them", "their", "theirs", "this", "that", "these", "those", "who", "whom", "which"}
 
 
 def _prf(predicted: set, gold: set) -> dict:
@@ -71,6 +72,8 @@ def evaluate(records: Iterable[dict], analyzer: EnglishLinguisticTransfer) -> di
     pronominal_sources: set[tuple] = set()
     covered_sources: set[tuple] = set()
     bridge_edge_count = 0
+    utterance_index_by_id: dict[str, int] = {}
+    paragraph_index_by_id: dict[str, int] = {}
     document_count = utterance_count = paragraph_count = 0
 
     for record in records:
@@ -93,6 +96,7 @@ def evaluate(records: Iterable[dict], analyzer: EnglishLinguisticTransfer) -> di
         utterance_index = {
             meaning.utterance_id: index for index, meaning in enumerate(meanings)
         }
+        utterance_index_by_id.update(utterance_index)
         paragraph_index = []
         current_paragraph = 0
         break_set = set(paragraph_breaks)
@@ -100,6 +104,7 @@ def evaluate(records: Iterable[dict], analyzer: EnglishLinguisticTransfer) -> di
             if index in break_set:
                 current_paragraph += 1
             paragraph_index.append(current_paragraph)
+            paragraph_index_by_id[meanings[index].utterance_id] = current_paragraph
 
         for link in document.discourse_references:
             source_index = utterance_index[link.source_utterance_id]
@@ -194,8 +199,8 @@ def evaluate(records: Iterable[dict], analyzer: EnglishLinguisticTransfer) -> di
     ambiguous_recall = ambiguous_tp / len(ambiguous_gold) if ambiguous_gold else 0.0
 
     def edge_direction(edge: tuple) -> str:
-        source_index = utterance_index[edge[0]]
-        target_index = utterance_index[edge[3]]
+        source_index = utterance_index_by_id[edge[0]]
+        target_index = utterance_index_by_id[edge[3]]
         if target_index < source_index:
             return "prior_sentence"
         if target_index > source_index:
@@ -211,8 +216,7 @@ def evaluate(records: Iterable[dict], analyzer: EnglishLinguisticTransfer) -> di
     def cross_paragraph(edges: set[tuple]) -> set[tuple]:
         return {
             edge for edge in edges
-            if paragraph_index[utterance_index[edge[0]]] !=
-               paragraph_index[utterance_index[edge[3]]]
+            if paragraph_index_by_id[edge[0]] != paragraph_index_by_id[edge[3]]
         }
 
     # Direction and paragraph breakdowns are aggregated over all documents;
