@@ -6,7 +6,7 @@ from wise_n.shared_learning_v1 import (
     PredicateRoleLearningAdapter, MASCPropBankRoleLearningAdapter,
     SharedLearningCoordinator,
 )
-from wise_n.corpus_learning_v1 import DiscourseRelationAdapter, SparseCategoricalCorpusAdapter
+from wise_n.corpus_learning_v1 import BridgingRelationAdapter, DiscourseRelationAdapter, SparseCategoricalCorpusAdapter
 
 
 def row(example_id, objective, split, document, inputs, target):
@@ -199,3 +199,41 @@ def test_sparse_categorical_uses_feature_mass_not_example_count_as_denominator()
     assert adapter.predict(model, {"features": ["cue=beta", "shape=long"]}) == {
         "label": "B"
     }
+
+
+def test_bridging_uses_shared_candidate_sampling_and_independent_typed_labels():
+    training = (
+        row("br-e1", "bridging_relation", "train", "doc-e1",
+            {"features": ["candidate=positive", "cue=entity"]},
+            {"relation": "entity-associative"}),
+        row("br-e2", "bridging_relation", "train", "doc-e2",
+            {"features": ["candidate=positive", "cue=entity"]},
+            {"relation": "entity-associative"}),
+        row("br-c1", "bridging_relation", "train", "doc-c1",
+            {"features": ["candidate=positive", "cue=comparison"]},
+            {"relation": "comparison-relative"}),
+        row("br-c2", "bridging_relation", "train", "doc-c2",
+            {"features": ["candidate=positive", "cue=comparison"]},
+            {"relation": "comparison-relative"}),
+        row("br-m1", "bridging_relation", "train", "doc-m1",
+            {"features": ["candidate=positive", "cue=both"]},
+            {"relation": "comparison-relative;entity-associative"}),
+        row("br-m2", "bridging_relation", "train", "doc-m2",
+            {"features": ["candidate=positive", "cue=both"]},
+            {"relation": "comparison-relative;entity-associative"}),
+        row("br-n1", "bridging_relation", "train", "doc-n1",
+            {"features": ["candidate=negative", "cue=none"]},
+            {"relation": "__NO_BRIDGE__"}),
+        row("br-n2", "bridging_relation", "train", "doc-n2",
+            {"features": ["candidate=negative", "cue=none"]},
+            {"relation": "__NO_BRIDGE__"}),
+    )
+    adapter = BridgingRelationAdapter(min_support_documents=2)
+    model = adapter.fit(training)
+    assert model["representation"] == "binary_link_plus_independent_typed_relations_v1"
+    assert adapter.predict(model, {
+        "features": ["candidate=positive", "cue=both"],
+    }) == {"relation": "comparison-relative;entity-associative"}
+    assert adapter.predict(model, {
+        "features": ["candidate=negative", "cue=none"],
+    }) == {"relation": "__NO_BRIDGE__"}
