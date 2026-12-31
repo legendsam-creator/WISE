@@ -1413,7 +1413,7 @@ def test_modal_auxiliary_supports_finite_left_clause_in_parataxis():
     tokens = tuple(
         replace(token, upos="AUX")
         if token.surface == "could"
-        else replace(token, morphology="VerbForm=Fin")
+        else replace(token, morphology="VerbForm=Fin", upos="VERB")
         if token.surface == "told"
         else replace(token, morphology="VerbForm=Inf", upos="VERB")
         if token.surface == "spend"
