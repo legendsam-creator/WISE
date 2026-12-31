@@ -1,4 +1,4 @@
-from wise_n.document_meaning_v1 import compose_document
+from wise_n.document_meaning_v1 import compose_document, reason_document
 from wise_n.utterance_meaning_v1 import (
     EventFrame, MeaningMention, PredicateNode, UtteranceMeaning,
 )
@@ -100,3 +100,19 @@ def test_document_meaning_roundtrip_is_json_ready():
     payload = document.to_dict()
     assert payload["schema"] == "WISE.DocumentMeaning.v1"
     assert payload["utterances"][0]["utterance_id"] == "u1"
+
+
+
+def test_document_reasoning_reuses_shared_utterance_reasoner_without_cross_sentence_promotion():
+    first = _utterance("u1", "Ruth arrived.")
+    second = _utterance("u2", "She waited.")
+    document = compose_document((first, second))
+
+    class FakeReasoner:
+        def reason(self, meaning):
+            return {"utterance_id": meaning.utterance_id, "executable": False}
+
+    result = reason_document(document, FakeReasoner())
+    assert [item[0] for item in result.utterance_results] == ["u1", "u2"]
+    assert result.cross_utterance_inference_enabled is False
+    assert result.executable is False
