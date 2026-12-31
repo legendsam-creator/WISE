@@ -22,7 +22,7 @@ PRONOUNS = {
     "they", "them", "their", "theirs", "this", "that", "these", "those",
     "who", "whom", "which",
 }
-IDENTITY_RE = re.compile(r"([^|\\[\\]]+)\\[(\\d+)\\]")
+IDENTITY_RE = re.compile(r"([^|\[\]]+)\[(\d+)\]")
 
 
 def read_test_split(path: Path) -> tuple[str, ...]:
@@ -165,11 +165,14 @@ def document_record(gum_root: Path, document_id: str) -> dict:
     for index, (block, (sentence_type, paragraph_id)) in enumerate(zip(blocks, structure)):
         mentions = _identity_groups(block, index, tsv_path)
         all_mentions.extend(mentions)
-        utterances.append({
+        utterance = {
             "text": block["text"],
             "gold_coreference": [],
-            "speech_act": _speech_act(sentence_type),
-        })
+        }
+        act = _speech_act(sentence_type)
+        if act != "unknown":
+            utterance["speech_act"] = act
+        utterances.append(utterance)
         paragraph_ids.append(paragraph_id)
 
     cluster_mentions: dict[str, list[dict]] = defaultdict(list)
@@ -237,7 +240,7 @@ def main() -> None:
     records = build_test_records(args.gum_root)
     args.temporary_jsonl.parent.mkdir(parents=True, exist_ok=True)
     args.temporary_jsonl.write_text(
-        "".join(json.dumps(record, ensure_ascii=False) + "\\n" for record in records),
+        "".join(json.dumps(record, ensure_ascii=False) + "\n" for record in records),
         encoding="utf-8",
     )
     checked_records = _read_test_jsonl(args.temporary_jsonl)
@@ -255,7 +258,7 @@ def main() -> None:
         "raw_text_exported": False,
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(report, indent=2, sort_keys=True) + "\\n",
+    args.output.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n",
                            encoding="utf-8")
     print(json.dumps(report, indent=2, sort_keys=True))
 
