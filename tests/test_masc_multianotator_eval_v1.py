@@ -30,14 +30,14 @@ def test_graf_xml_extracts_individual_annotator_sense_and_span():
     assert (item["start"], item["end"]) == (40, 44)
     assert item["round"] == "round3"
     assert result["diagnostics"]["judgments_emitted"] == 1
-    assert "annotation0" in result["annotation_slot_counts"]
+    assert item["annotation_slot"] == "annotation_feature_structure"
 
 
 def test_missing_annotator_is_not_silently_converted_to_abstention():
     xml = b'<graph><node id="n1"><fs><f name="sense" value="2" /></fs></node></graph>'
     result = parser.parse_graf_wordnet_xml(xml, source_path="word-wn.xml")
     assert result["judgments"] == []
-    assert result["diagnostics"]["sense_nodes_without_annotator"] == 1
+    assert result["diagnostics"]["sense_feature_structures_without_annotator"] == 1
 
 
 def test_iaa_table_header_ids_and_disagreement_are_preserved():
@@ -146,12 +146,12 @@ def test_nested_annotation_slot_feature_structure_is_parsed():
 def test_readme_sense_inventory_maps_masc_ids_to_wordnet_numbers():
     files = {
         "masc_wordsense/data/IAA/round3/README.data.round3": (
-            b"annotators: 107, 108\\n"
-            b"senses, try-v:\\n"
-            b"masc_sense_id | wn_sensenum | wn_sense\\n"
-            b"1 | 4 | first gloss\\n"
-            b"2 | 7 | second gloss\\n"
-            b"999 | 999 | GLOB\\n"
+            b"annotators: 107, 108\n"
+            b"senses, try-v:\n"
+            b"masc_sense_id | wn_sensenum | wn_sense\n"
+            b"1 | 4 | first gloss\n"
+            b"2 | 7 | second gloss\n"
+            b"999 | 999 | GLOB\n"
         )
     }
     raters, maps = parser._readme_metadata(
@@ -166,15 +166,15 @@ def test_readme_sense_inventory_maps_masc_ids_to_wordnet_numbers():
 def test_iaa_votes_use_wordnet_mapping_and_keep_collocation_separate():
     files = {
         "masc_wordsense/data/IAA/round3/README.data.round3": (
-            b"annotators: 107, 108\\n"
-            b"senses, try-v:\\n"
-            b"masc_sense_id | wn_sensenum | wn_sense\\n"
-            b"1 | 4 | first gloss\\n"
-            b"2 | 7 | second gloss\\n"
-            b"999 | 999 | GLOB\\n"
+            b"annotators: 107, 108\n"
+            b"senses, try-v:\n"
+            b"masc_sense_id | wn_sensenum | wn_sense\n"
+            b"1 | 4 | first gloss\n"
+            b"2 | 7 | second gloss\n"
+            b"999 | 999 | GLOB\n"
         ),
         "masc_wordsense/data/IAA/round3/try-v.txt": (
-            b"107 108\\n1 2\\n1 1\\n999 999\\n"
+            b"107 108\n1 2\n1 1\n999 999\n"
         ),
     }
     result = parser._parse_iaa(files)
