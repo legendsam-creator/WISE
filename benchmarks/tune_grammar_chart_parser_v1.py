@@ -60,6 +60,16 @@ def metrics(evaluation):
             evaluation.truncated_sentences / evaluation.sentences
             if evaluation.sentences else 0.0
         ),
+        "top_k_pruned_sentences": evaluation.top_k_pruned_sentences,
+        "top_k_pruned_sentence_rate": (
+            evaluation.top_k_pruned_sentences / evaluation.sentences
+            if evaluation.sentences else 0.0
+        ),
+        "global_budget_exhausted_sentences": evaluation.budget_exhausted_sentences,
+        "global_budget_exhausted_sentence_rate": (
+            evaluation.budget_exhausted_sentences / evaluation.sentences
+            if evaluation.sentences else 0.0
+        ),
         "best_parse_missed_spans_by_label": dict(evaluation.best_missed_by_label),
         "forest_missed_spans_by_label": dict(evaluation.forest_missed_by_label),
         "best_parse_extra_spans_by_label": dict(evaluation.best_extra_by_label),
@@ -110,7 +120,8 @@ def main():
         key=lambda row: (
             row["metrics"]["best_parse_f1"],
             row["metrics"]["packed_forest_oracle_span_recall"],
-            -row["metrics"]["truncated_sentences"],
+            -row["metrics"]["global_budget_exhausted_sentences"],
+            -row["metrics"]["top_k_pruned_sentences"],
             -row["config"]["budget"],
         ),
     )
@@ -136,7 +147,7 @@ def main():
         "tuning_results": tuning_results,
         "selected_config": selected,
         "selected_config_full_validation": metrics(final_validation),
-        "selection_rule": "best parse F1, then forest oracle recall, then fewer truncated sentences, then lower budget",
+        "selection_rule": "best parse F1, then forest oracle recall, then fewer global budget exhaustions, then fewer top-K pruned sentences, then lower budget",
     }
     Path(args.report).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(report, indent=2))
