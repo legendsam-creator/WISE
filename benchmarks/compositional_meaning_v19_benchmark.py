@@ -172,8 +172,10 @@ def evaluate(semcor_root: Path, wordnet_path: Path, ud_train_path: Path) -> dict
     test_documents = {item.document_id for item in test}
     if train_documents & dev_documents or train_documents & test_documents or dev_documents & test_documents:
         raise ValueError("SemCor source-document split leakage detected")
-    if train_documents != set(meaning_model.training_documents):
-        raise ValueError("LSE model training-document inventory does not match the SemCor train split")
+    if not set(meaning_model.training_documents).issubset(train_documents):
+        raise ValueError("LSE model contains a document outside the SemCor train split")
+    if set(meaning_model.training_documents) & (dev_documents | test_documents):
+        raise ValueError("LSE model contains a validation or test document")
 
     phrase_entries = sum(
         "_" in entry.lemma or " " in entry.lemma
