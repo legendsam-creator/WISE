@@ -62,11 +62,15 @@ def phrase_category(tag: str, relation: str) -> str:
 
 
 def sentence_root_category(tag: str, relation: str) -> str:
-    """Give sentence roots a typed, trainable category distinct from phrases."""
+    """Give each sentence-root production a category conditioned on head POS."""
     normalized = upos(tag)
     if normalized in {"VERB", "AUX"}:
-        return "S"
-    return "FRAG_" + base_category(phrase_category(normalized, relation))
+        base = "S"
+    else:
+        base = "FRAG_" + base_category(phrase_category(normalized, relation))
+    # The ROOT_ feature distinguishes root productions by lexical head POS.
+    # base_category() deliberately strips this suffix for coarse span labels.
+    return f"{base}|ROOT_{normalized}"
 
 
 def category(tag: str, relation: str, root: bool) -> str:
@@ -386,22 +390,6 @@ class GrammarChartParser:
         self.fitted = bool(self.rules) and bool(self.start_rules) and bool(self.reachable_rule_ids)
         return self
 
-    def _root_pos_likelihood(self, root_symbol: str, head_pos: str | None) -> float:
-        """Estimate P(head POS | sentence-root category) from training roots only."""
-        if not head_pos or self.start_total <= 0:
-            return 1.0
-        category_total = self.start_counts.get(root_symbol, 0)
-        if category_total <= 0:
-            return 1.0
-        alpha = 1.0
-        global_pos_prior = (
-            self.root_pos_counts.get(head_pos, 0) + 1.0
-        ) / (self.start_total + len(POS))
-        return (
-            self.start_pos_counts.get((root_symbol, head_pos), 0)
-            + alpha * global_pos_prior
-        ) / (category_total + alpha)
-
     def pos_candidates(self, word: str, limit: int | None = None):
         """Return every learned POS candidate unless an explicit limit is supplied.
 
@@ -592,13 +580,8 @@ class GrammarChartParser:
                 for child in tuple(full_span.get(child_symbol, ())):
                     item = Alternative(
                         new_id("s"), START_SYMBOL, 0, n,
-                        child.score + self.grammar_weight * (
-                            math.log(max(rule.probability, 1e-12))
-                            + math.log(max(
-                                self._root_pos_likelihood(child_symbol, child.pos_tag),
-                                1e-12,
-                            ))
-                        ),
+                        child.score + self.grammar_weight
+                        * math.log(max(rule.probability, 1e-12)),
                         rule.rule_id, left_id=child.alternative_id,
                         pos_tag=child.pos_tag,
                         left=child, head_index=child.head_index,
@@ -784,13 +767,8 @@ class GrammarChartParser:
                 for child in tuple(full_span.get(child_symbol, {}).values()):
                     root_items.append(Alternative(
                         new_id(), START_SYMBOL, 0, size,
-                        child.score + self.grammar_weight * (
-                            math.log(max(rule.probability, 1e-12))
-                            + math.log(max(
-                                self._root_pos_likelihood(child_symbol, child.pos_tag),
-                                1e-12,
-                            ))
-                        ),
+                        child.score + self.grammar_weight
+                        * math.log(max(rule.probability, 1e-12)),
                         rule.rule_id, left_id=child.alternative_id,
                         pos_tag=child.pos_tag,
                         left=child, head_index=child.head_index,
@@ -842,9 +820,8 @@ class GrammarChartParser:
             "grammar_weight": self.grammar_weight,
             "function_marked_grammatical_relations": True,
             "lexical_head_propagation": True,
-            "root_head_pos_conditioning": True,
-            "root_pos_likelihood_smoothing_alpha": 1.0,
-            "root_pos_counts_by_category": {
+            "root_productions_conditioned_on_head_pos": True,
+            "root_pos_counts_by_root_subtype": {
                 category_symbol: {
                     pos: count
                     for (symbol, pos), count in sorted(self.start_pos_counts.items())

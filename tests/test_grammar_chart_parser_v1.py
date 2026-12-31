@@ -79,23 +79,53 @@ def test_viterbi_retains_each_licensed_root_category_candidate():
         item for item in forest.alternatives if item.symbol == "START"
     ]
     assert {item.left.symbol for item in root_items if item.left} == {
-        "FRAG_NP"
+        "FRAG_NP|ROOT_NOUN"
     }
 
 
 
-def test_root_start_likelihood_is_conditioned_on_training_head_pos():
+def test_root_productions_are_induced_separately_for_each_head_pos():
     training = [
-        _sentence("verb-a", ["arrived"], ["VB"], [-1], ["root"]),
-        _sentence("verb-b", ["waited"], ["VB"], [-1], ["root"]),
-        _sentence("noun-a", ["silence"], ["NN"], [-1], ["root"]),
+        _sentence(
+            "verb-root",
+            ["Researchers", "arrived"],
+            ["NOUN", "VERB"],
+            [1, -1],
+            ["nsubj", "root"],
+        ),
+        _sentence(
+            "aux-root",
+            ["Researchers", "are"],
+            ["NOUN", "AUX"],
+            [1, -1],
+            ["nsubj", "root"],
+        ),
+        _sentence(
+            "noun-fragment",
+            ["Silence"],
+            ["NOUN"],
+            [-1],
+            ["root"],
+        ),
     ]
     parser = GrammarChartParser().fit(training)
 
-    assert parser.start_pos_counts[("S", "VERB")] == 2
-    assert parser.start_pos_counts[("FRAG_NP", "NOUN")] == 1
-    assert parser._root_pos_likelihood("FRAG_NP", "NOUN") > parser._root_pos_likelihood("S", "NOUN")
-    assert parser._root_pos_likelihood("S", "VERB") > parser._root_pos_likelihood("FRAG_NP", "VERB")
+    assert parser.start_counts["S|ROOT_VERB"] == 1
+    assert parser.start_counts["S|ROOT_AUX"] == 1
+    assert parser.start_counts["FRAG_NP|ROOT_NOUN"] == 1
+    assert {rule.lhs for rule in parser.rules if rule.lhs.startswith("S|ROOT_")} == {
+        "S|ROOT_VERB", "S|ROOT_AUX"
+    }
+    assert parser.start_by_symbol["S|ROOT_VERB"].probability == pytest.approx(1 / 3)
+    assert parser.start_by_symbol["S|ROOT_AUX"].probability == pytest.approx(1 / 3)
+    assert parser.start_by_symbol["FRAG_NP|ROOT_NOUN"].probability == pytest.approx(1 / 3)
+
+
+def test_root_category_base_labels_preserve_the_coarse_phrase_category():
+    assert category("VERB", "root", True) == "S|ROOT_VERB"
+    assert category("AUX", "root", True) == "S|ROOT_AUX"
+    assert category("NOUN", "root", True) == "FRAG_NP|ROOT_NOUN"
+    assert category("ADP", "root", True) == "FRAG_PP|ROOT_ADP"
 
 
 def test_viterbi_keeps_competing_head_pos_states_for_the_same_span_and_category():
@@ -112,7 +142,9 @@ def test_viterbi_keeps_competing_head_pos_states_for_the_same_span_and_category(
     roots = [item for item in forest.alternatives if item.symbol == "START"]
     assert len(roots) == 2
     assert {item.left.pos_tag for item in roots if item.left is not None} == {"VERB", "AUX"}
-    assert all(item.left.symbol == "S" for item in roots if item.left is not None)
+    assert {item.left.symbol for item in roots if item.left is not None} == {
+        "S|ROOT_VERB", "S|ROOT_AUX"
+    }
 
 
 def test_chart_keeps_competing_pos_and_parse_alternatives():
@@ -341,10 +373,10 @@ def test_start_symbol_is_learned_from_single_root_training_sentences():
     )
     parser = GrammarChartParser().fit(_training() + [fragment])
 
-    assert parser.start_counts["S"] == 2
-    assert parser.start_counts["FRAG_NP"] == 1
-    assert parser.start_by_symbol["S"].probability == pytest.approx(2 / 3)
-    assert parser.start_by_symbol["FRAG_NP"].probability == pytest.approx(1 / 3)
+    assert parser.start_counts["S|ROOT_VERB"] == 2
+    assert parser.start_counts["FRAG_NP|ROOT_NOUN"] == 1
+    assert parser.start_by_symbol["S|ROOT_VERB"].probability == pytest.approx(2 / 3)
+    assert parser.start_by_symbol["FRAG_NP|ROOT_NOUN"].probability == pytest.approx(1 / 3)
     assert parser.parse(["Silence"]).complete
     assert (0, 1, "FRAG_NP") in parser.parse(["Silence"]).best_spans()
 
@@ -382,7 +414,10 @@ def test_root_reachability_prunes_only_grammar_islands_outside_start_derivations
     assert parser.parse(["The", "pilot", "waved", "."]).complete
     island = parser.parse(["!"])
     assert not island.complete
-    assert all(item.symbol != "FRAG_PUNCTP" for item in island.alternatives)
+    assert all(
+        not item.symbol.startswith("FRAG_PUNCTP|ROOT_")
+        for item in island.alternatives
+    )
 
 
 def test_phrase_categories_are_typed_instead_of_collapsed_to_frag():
@@ -391,8 +426,10 @@ def test_phrase_categories_are_typed_instead_of_collapsed_to_frag():
     assert phrase_category("CCONJ", "cc") == "CONJP|cc"
     assert phrase_category("PUNCT", "punct") == "PUNCTP|punct"
     assert phrase_category("X", "dep") == "XP|dep"
-    assert category("NOUN", "root", True) == "FRAG_NP"
-    assert category("VERB", "root", True) == "S"
+    assert category("NOUN", "root", True) == "FRAG_NP|ROOT_NOUN"
+    assert category("PROPN", "root", True) == "FRAG_NP|ROOT_PROPN"
+    assert category("VERB", "root", True) == "S|ROOT_VERB"
+    assert category("AUX", "root", True) == "S|ROOT_AUX"
 
 
 

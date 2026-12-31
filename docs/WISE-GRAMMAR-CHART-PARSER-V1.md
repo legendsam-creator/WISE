@@ -15,10 +15,14 @@ The parser now distinguishes sentence roots from ordinary constituents.
 - A full-span chart item is a complete parse only when it is licensed by one
   of these learned start productions. A full-span NP, VP, or other phrase does
   not become a sentence merely because it covers all tokens.
-- Verbal and auxiliary dependency roots map to clause category `S`.
-  Non-verbal sentence roots become typed fragments, for example
-  `FRAG_NP`, `FRAG_ADJP`, or `FRAG_ADVP`. This preserves legitimate
-  non-clausal utterances without treating `FRAG` as a universal fallback.
+- Verbal and auxiliary dependency roots map to coarse clause category `S`,
+  but grammar induction separates their root productions as `S|ROOT_VERB`
+  and `S|ROOT_AUX`. Non-verbal roots likewise retain their coarse fragment
+  class and head POS, for example `FRAG_NP|ROOT_NOUN` and
+  `FRAG_NP|ROOT_PROPN`. Evaluation strips this root-only subtype when
+  reporting coarse phrase/root-category accuracy. This keeps the full root
+  production distribution conditioned on lexical head POS instead of merely
+  applying a post-hoc POS likelihood to a pooled grammar.
 - Constituent types are head-driven and explicit: NP, VP, ADJP, ADVP, PP, DP,
   NUMP, CONJP, CP, PARTP, INTJP, PUNCTP, and XP. Clausal dependency relations
   such as ccomp, xcomp, csubj, advcl, acl, and parataxis project to S.
@@ -93,10 +97,12 @@ claiming coreference accuracy.
 
 ## Current limitations
 
-- The start prior is a maximum-likelihood category distribution over the
-  training corpus's observed single-root categories. It is a principled first
-  root model, not a complete model of clause mood, coordination, discourse
-  function, or ellipsis.
+- The START prior is estimated over observed root-category/head-POS subtypes.
+  The corresponding root PCFG productions are also induced separately for
+  each head-POS subtype. This conditions both the root prior and the local
+  root expansion grammar on the lexical head; it does not constitute a
+  complete model of clause mood, coordination, discourse function, or
+  ellipsis.
 - Head-driven phrase categories and grammatical-function features are induced
   from the coarse UPOS and dependency labels available in MASC. They inherit
   the source annotation's limitations and do not constitute a complete

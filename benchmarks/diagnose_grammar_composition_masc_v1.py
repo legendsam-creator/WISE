@@ -22,6 +22,7 @@ from wise_n.grammar_chart_parser_v1 import (
     START_SYMBOL,
     GrammarChartParser,
     category,
+    base_category,
     projected_gold_spans,
     upos,
 )
@@ -265,13 +266,15 @@ def evaluate_validation(
         root_items = [
             by_id[item_id] for item_id in forest.roots if item_id in by_id
         ]
+        root_category_symbols = []
         root_categories = []
         root_head_pos_tags = []
         root_head_indexes = []
         for root_item in root_items:
             child = root_item.left or by_id.get(root_item.left_id or "")
             if child is not None:
-                root_categories.append(child.symbol)
+                root_category_symbols.append(child.symbol)
+                root_categories.append(base_category(child.symbol))
                 root_head_pos_tags.append(child.pos_tag or "<unknown>")
                 root_head_indexes.append(child.head_index)
         if root_head_pos_tags:
@@ -291,11 +294,12 @@ def evaluate_validation(
         if len(gold_root_positions) == 1:
             root_gold_sentences += 1
             gold_root = gold_root_positions[0]
-            gold_root_category = category(
+            gold_root_subtype = category(
                 sentence.pos[gold_root],
                 sentence.dependency_relations[gold_root],
                 True,
             )
+            gold_root_category = base_category(gold_root_subtype)
             predicted_root = (
                 root_categories[0]
                 if forest.complete and root_categories else "<no_complete_root>"
@@ -324,10 +328,12 @@ def evaluate_validation(
             gold_head_candidates = [
                 {
                     "category": category_symbol,
+                    "root_subtype": root_subtype,
                     "pos_tag": root_pos,
                 }
-                for category_symbol, root_pos, head_index in zip(
-                    root_categories, root_head_pos_tags, root_head_indexes
+                for category_symbol, root_subtype, root_pos, head_index in zip(
+                    root_categories, root_category_symbols,
+                    root_head_pos_tags, root_head_indexes
                 )
                 if head_index == gold_root
             ]
@@ -364,7 +370,12 @@ def evaluate_validation(
                         "sentence_id": sentence.sentence_id,
                         "gold_root_token_index": gold_root,
                         "gold_root_category": gold_root_category,
+                        "gold_root_subtype": gold_root_subtype,
                         "predicted_root_category": predicted_root,
+                        "predicted_root_subtype": (
+                            root_category_symbols[0]
+                            if forest.complete and root_category_symbols else "<no_complete_root>"
+                        ),
                         "gold_root_pos": gold_root_pos,
                         "predicted_root_pos": predicted_root_pos,
                         "predicted_root_head_index": predicted_root_head_index,
@@ -490,7 +501,11 @@ def evaluate_validation(
             "multi_root_training_sentences": root_model.get(
                 "multi_root_training_sentences"
             ),
-            "accepted_root_categories": sorted(
+            "accepted_root_categories": sorted({
+                base_category(symbol)
+                for symbol in getattr(parser, "start_by_symbol", {})
+            }),
+            "accepted_root_subtypes": sorted(
                 getattr(parser, "start_by_symbol", {})
             ),
             "research_search_unbounded": root_model.get(
