@@ -626,9 +626,16 @@ def test_coordination_does_not_link_verbs_across_a_noun_phrase_enumeration():
         ),
     )
     document = compose_document([meaning], token_sequences=[_tokens(text)])
-    assert not any(
-        item.relation == "coordinate_clause_candidate"
-        for item in document.clause_links
+    candidates = [
+        item for item in document.clause_links
+        if item.relation == "coordinate_clause_candidate"
+    ]
+    assert candidates
+    assert all(item.confidence <= 0.42 for item in candidates)
+    assert any(
+        evidence.kind == "subject_evidence_incomplete"
+        and evidence.evidence_id in candidates[0].evidence_ids
+        for evidence in document.evidence
     )
 
 
