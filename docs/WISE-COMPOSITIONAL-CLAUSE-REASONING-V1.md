@@ -59,8 +59,8 @@ covers transfer-generated complement, adverbial, subject, relative, infinitive,
 coordination and parataxis hypotheses, including conservative abstention.
 The integrated adapter and quality-metric tests verify that clause composition
 does not contaminate nominal argument-attachment scores.
-Workflow Run #45 (`52949582528`, commit
-`7bf046d2118a038eb884430c6a8c2ea40c099631`) passed 37 focused clause,
+Workflow Run #47 (`52949685081`, commit
+`50813211931beef1db4aca1342d967a0f07239a1`) passed 37 focused clause,
 dependency, adapter and metric tests, followed by the full WISE regression
 suite: 349 passed. Both stages ran under a 2 GiB virtual-memory limit.
 The workflow
