@@ -652,13 +652,18 @@ def _clause_links(
             # relation. A VERB-looking token that is actually a case-marked
             # preposition, nominal argument, ACL modifier, xcomp or conjunct
             # is not accepted as an advcl/parataxis/csubj predicate.
+            conflicting_clause_relations = {
+                "acl", "advcl", "ccomp", "csubj", "parataxis", "xcomp",
+            } - {expected_dependency}
             non_clause_child_roles = {
                 "case", "nsubj", "obj", "iobj", "obl", "nmod",
-                "amod", "advmod", "det", "compound", "acl", "conj",
+                "amod", "advmod", "det", "compound", "conj",
             }
             if (
                 expected_dependency not in child_attachment_relations
-                or child_attachment_relations.intersection(non_clause_child_roles)
+                or child_attachment_relations.intersection(
+                    non_clause_child_roles | conflicting_clause_relations
+                )
             ):
                 continue
             parent_event_ids = verbal_events_by_token_index.get(parent_index, ())
@@ -968,14 +973,19 @@ def _clause_links(
                 "adverbial_infinitive_candidate": "advcl",
                 "infinitival_complement_candidate": "xcomp",
             }[relation]
+            conflicting_clause_relations = {
+                "acl", "advcl", "ccomp", "csubj", "parataxis", "xcomp",
+            } - {expected_target_relation}
             non_clause_target_roles = {
                 "case", "nsubj", "obj", "iobj", "obl", "nmod",
-                "amod", "advmod", "det", "compound", "acl", "conj",
+                "amod", "advmod", "det", "compound", "conj",
             }
             if (
                 target_attachment_relations
                 and expected_target_relation not in target_attachment_relations
-            ) or target_attachment_relations.intersection(non_clause_target_roles):
+            ) or target_attachment_relations.intersection(
+                non_clause_target_roles | conflicting_clause_relations
+            ):
                 continue
         if (
             relation == "infinitival_complement_candidate"
