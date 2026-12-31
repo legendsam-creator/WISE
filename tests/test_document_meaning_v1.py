@@ -1,3 +1,5 @@
+import pytest
+
 from wise_n.document_meaning_v1 import DocumentMeaning, compose_document, reason_document
 from wise_n.utterance_meaning_v1 import (
     EventFrame, MeaningMention, PredicateNode, UtteranceMeaning,
