@@ -17,11 +17,12 @@ selection.
 
 ## Important evaluation boundary
 
-The first evaluation supplies gold predicate anchors and gold dependency-child
-argument candidates. Therefore it measures semantic-role classification
-conditional on predicate and candidate attachment being correct. It does not
-measure predicate detection, argument span recall, end-to-end argument
-discovery, or general English understanding.
+The first evaluation supplies gold predicate anchors and gold argument-span
+heads, with dependency paths derived from the source dependency tree. It
+therefore measures semantic-role classification conditional on predicate and
+argument-span identification being correct. It does not measure predicate
+detection, argument span recall, end-to-end argument discovery, or general
+English understanding.
 
 The model reports uncalibrated softmax-normalized scores. They are ranking
 scores, not calibrated probabilities. Predictions remain candidates and are
