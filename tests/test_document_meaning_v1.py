@@ -313,16 +313,13 @@ def test_document_candidate_ranker_changes_order_without_selecting_identity():
 
 
 def test_document_candidate_budget_can_expand_for_offline_diagnostics_only():
+    text = "Ruth Ben Milo Nora Zoe Ava Leo Mia."
+    names = ("Ruth", "Ben", "Milo", "Nora", "Zoe", "Ava", "Leo", "Mia")
     mentions = tuple(
-        _mention(f"m-{name.lower()}", name, start, start + len(name))
-        for name, start in (
-            ("Ruth", 0), ("Ben", 5), ("Milo", 10), ("Nora", 16),
-            ("Zoe", 22), ("Ava", 27), ("Leo", 32), ("Mia", 37),
-        )
+        _mention(f"m-{name.lower()}", name, text.index(name), text.index(name) + len(name))
+        for name in names
     )
-    first = _utterance(
-        "u1", "Ruth Ben Milo Nora Zoe Ava Leo Mia.", mentions
-    )
+    first = _utterance("u1", text, mentions)
     second = _utterance("u2", "She waited.", (_mention("m-she", "She", 0, 3),))
 
     device_document = compose_document((first, second))
