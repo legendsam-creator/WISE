@@ -1623,17 +1623,25 @@ def test_controlled_participial_clause_after_comma_is_advcl():
         for token in _tokens(text)
     )
 
+    clause_evidence = replace(
+        _dependency_evidence(
+            text, "arriving", "sailed", "advcl",
+            "ev-arriving-controlled-advcl",
+        ),
+        kind="grammatical_clause",
+    )
+    meaning = replace(meaning, evidence=(clause_evidence,))
     document = compose_document([meaning], token_sequences=[tokens])
 
     assert any(
-        item.relation == "controlled_adverbial_participle_candidate"
+        item.relation == "adverbial_dependency_candidate"
         and item.source_event_id == "e-sail-controlled"
         and item.target_event_id == "e-arrive-controlled"
         for item in document.clause_links
     )
 
 
-def test_controlled_gerund_without_comma_is_advcl():
+def test_unmarked_controlled_gerund_without_clause_evidence_abstains():
     text = "Norton lost his fortune investing in Peruvian rice."
     meaning = _meaning(
         "u-controlled-participial-advcl-investing",
@@ -1665,10 +1673,13 @@ def test_controlled_gerund_without_comma_is_advcl():
 
     document = compose_document([meaning], token_sequences=[tokens])
 
-    assert any(
-        item.relation == "controlled_adverbial_participle_candidate"
-        and item.source_event_id == "e-lose-invest"
+    assert not any(
+        item.source_event_id == "e-lose-invest"
         and item.target_event_id == "e-invest-invest"
+        and item.relation in {
+            "controlled_adverbial_participle_candidate",
+            "adverbial_dependency_candidate",
+        }
         for item in document.clause_links
     )
 
