@@ -1303,8 +1303,48 @@ def _evaluate_clause_links(
                 sentence_meaning = meaning_by_sentence[sentence.sentence_id][0]
                 event_by_id = {value.event_id: value for value in sentence_meaning.events}
                 mention_by_id = {value.mention_id: value for value in sentence_meaning.mentions}
+                predicate_by_id = {
+                    value.predicate_id: value for value in sentence_meaning.predicates
+                }
+                evidence_by_id = {
+                    value.evidence_id: value for value in sentence_meaning.evidence
+                }
+
+                def event_provenance(event_id: str | None) -> dict | None:
+                    event = event_by_id.get(event_id) if event_id is not None else None
+                    if event is None:
+                        return None
+                    predicate = predicate_by_id.get(event.predicate_id)
+                    mention = (
+                        mention_by_id.get(predicate.mention_id)
+                        if predicate is not None and predicate.mention_id else None
+                    )
+                    return {
+                        "event_id": event.event_id,
+                        "predicate_id": event.predicate_id,
+                        "predicate_lemma": predicate.lemma if predicate is not None else None,
+                        "predicate_mention": mention.surface if mention is not None else None,
+                        "predicate_span": (
+                            [mention.start, mention.end] if mention is not None else None
+                        ),
+                    }
+
                 target_event = event_by_id.get(link.target_event_id) if link is not None else None
                 participants = []
+                candidate_evidence = [
+                    {
+                        "kind": evidence_by_id[evidence_id].kind,
+                        "value": evidence_by_id[evidence_id].value,
+                        "source": evidence_by_id[evidence_id].source,
+                        "source_ref": evidence_by_id[evidence_id].source_ref,
+                        "span": [
+                            evidence_by_id[evidence_id].start,
+                            evidence_by_id[evidence_id].end,
+                        ],
+                    }
+                    for evidence_id in (link.evidence_ids if link is not None else ())
+                    if evidence_id in evidence_by_id
+                ]
                 if target_event is not None:
                     participants = [
                         {
@@ -1322,6 +1362,13 @@ def _evaluate_clause_links(
                     "predicted_marker": marker_key,
                     "candidate_relation": link.relation if link is not None else "unknown",
                     "candidate_confidence": link.confidence if link is not None else None,
+                    "source_event_provenance": event_provenance(
+                        link.source_event_id if link is not None else None
+                    ),
+                    "target_event_provenance": event_provenance(
+                        link.target_event_id if link is not None else None
+                    ),
+                    "candidate_evidence": candidate_evidence,
                     "matrix_event_token": head.form,
                     "embedded_event_token": child.form,
                     "embedded_token_head_form": (
