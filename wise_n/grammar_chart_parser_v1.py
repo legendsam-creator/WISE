@@ -376,18 +376,18 @@ def evaluate_projected_spans(parser: GrammarChartParser, sentences: Iterable[obj
         for predicate in getattr(sentence,"predicates",()):
             index=predicate.token_index
             forest_clause=next((span for span in forest_clauses
-                                if span[0] <= index < span[1]),(0,len(sentence.tokens)))
+                                if span[0] <= index < span[1]),None)
             best_clause=next((span for span in best_clauses
-                              if span[0] <= index < span[1]),(0,len(sentence.tokens)))
+                              if span[0] <= index < span[1]),None)
             for argument in predicate.arguments:
                 arg_gold+=1
                 relation=argument.grammatical_relation or "unknown"
                 arg_by_relation[relation]+=1
                 span=(argument.start_token,argument.end_token+1)
-                best_hit=(span in best_phrases and best_clause[0] <= span[0]
-                          and span[1] <= best_clause[1])
-                forest_hit=(span in forest_phrases and forest_clause[0] <= span[0]
-                            and span[1] <= forest_clause[1])
+                best_hit=(best_clause is not None and span in best_phrases
+                          and best_clause[0] <= span[0] and span[1] <= best_clause[1])
+                forest_hit=(forest_clause is not None and span in forest_phrases
+                            and forest_clause[0] <= span[0] and span[1] <= forest_clause[1])
                 arg_best+=int(best_hit); arg_forest+=int(forest_hit)
                 arg_best_by_relation[relation]+=int(best_hit)
                 arg_forest_by_relation[relation]+=int(forest_hit)
