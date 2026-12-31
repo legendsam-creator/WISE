@@ -20,6 +20,9 @@ def _tokens(text: str):
         "asked", "ask", "said", "say", "arrived", "arrive", "continued",
         "continue", "passed", "pass", "met", "meet", "close", "help",
         "approved", "approve", "proceed", "proceeds", "spoke", "speak",
+        "want", "wants", "retain", "leave", "work", "fail", "failed",
+        "repair", "repaired", "call", "called", "ask", "asked", "wonder",
+        "include", "included", "discuss", "laugh", "laughed", "run", "ran",
     }
     auxiliaries = {"can", "could", "will", "would", "did", "do", "does", "is", "are", "was"}
     subordinators = {"that", "if", "because", "although", "when", "while", "whether", "since", "before", "after", "until"}
@@ -34,9 +37,10 @@ def _tokens(text: str):
             else "VERB" if low in verbs or low.endswith(("ed", "ing"))
             else "SCONJ" if low in subordinators
             else "CCONJ" if low in coordinators
-            else "ADP" if low == "to"
+            else "ADP" if low in {"to", "as"}
             else "DET" if low in {"a", "an", "the"}
-            else "PRON" if low in {"he", "she", "it", "they", "we", "i", "you", "who", "which"}
+            else "PRON" if low in {"he", "she", "it", "they", "we", "i", "you", "who", "which", "them"}
+            else "ADJ" if low in {"desirable", "likely", "ready"}
             else "PROPN" if word[:1].isupper()
             else "NOUN"
         )
@@ -46,6 +50,9 @@ def _tokens(text: str):
             "arrived": "arrive", "continued": "continue",
             "passed": "pass", "spoke": "speak", "met": "meet",
             "approved": "approve", "proceeds": "proceed",
+            "wants": "want", "asked": "ask", "failed": "fail",
+            "repaired": "repair", "called": "call", "included": "include",
+            "laughed": "laugh", "ran": "run",
         }.get(low, low)
         rows.append(TransferToken(
             index=index,
@@ -493,3 +500,132 @@ def test_antecedent_ranking_matches_pronoun_argument_family_over_old_subject_sal
     assert top.target_mention_id == "m-reports"
     assert top.status in {"candidate", "ambiguous"}
     assert document.executable is False
+
+
+
+def test_infinitival_complement_requires_a_nearby_verbal_selector():
+    text = "It is desirable to retain them."
+    meaning = _meaning(
+        "u-desirable-infinitive",
+        text,
+        unresolved_mentions=(("m-it-desirable", "It"), ("m-them-desirable", "them")),
+        event_specs=(
+            ("e-be-desirable", "be", "is", (("m-it-desirable", "nsubj"),), "asserted"),
+            ("e-retain-desirable", "retain", "retain", (("m-them-desirable", "obj"),), "asserted"),
+        ),
+    )
+    document = compose_document([meaning], token_sequences=[_tokens(text)])
+    assert not any(
+        item.relation == "infinitival_complement_candidate"
+        for item in document.clause_links
+    )
+
+
+def test_infinitival_complement_is_retained_after_a_verb_selector():
+    text = "She wants to leave."
+    meaning = _meaning(
+        "u-want-infinitive",
+        text,
+        unresolved_mentions=(("m-she-wants", "She"),),
+        event_specs=(
+            ("e-want", "want", "wants", (("m-she-wants", "nsubj"),), "asserted"),
+            ("e-leave", "leave", "leave", (), "asserted"),
+        ),
+    )
+    document = compose_document([meaning], token_sequences=[_tokens(text)])
+    assert any(
+        item.relation == "infinitival_complement_candidate"
+        and item.source_event_id == "e-want"
+        and item.target_event_id == "e-leave"
+        for item in document.clause_links
+    )
+
+
+def test_as_nominal_supplement_is_not_linked_as_a_causal_clause():
+    text = "The machine failed as a result, and the team repaired it."
+    meaning = _meaning(
+        "u-as-result",
+        text,
+        unresolved_mentions=(("m-machine-as", "machine"), ("m-team-as", "the team"), ("m-it-as", "it")),
+        event_specs=(
+            ("e-fail-as", "fail", "failed", (("m-machine-as", "nsubj"),), "asserted"),
+            ("e-repair-as", "repair", "repaired", (("m-team-as", "nsubj"), ("m-it-as", "obj")), "asserted"),
+        ),
+    )
+    document = compose_document([meaning], token_sequences=[_tokens(text)])
+    assert not any(
+        item.relation == "causal_clause_candidate" and item.marker == "as"
+        for item in document.clause_links
+    )
+
+
+def test_as_introduces_a_subject_bearing_clause_when_its_subject_follows():
+    text = "As he left, she called."
+    meaning = _meaning(
+        "u-as-clause",
+        text,
+        unresolved_mentions=(("m-he-as", "he"), ("m-she-as", "she")),
+        event_specs=(
+            ("e-left-as", "leave", "left", (("m-he-as", "nsubj"),), "asserted"),
+            ("e-called-as", "call", "called", (("m-she-as", "nsubj"),), "asserted"),
+        ),
+    )
+    document = compose_document([meaning], token_sequences=[_tokens(text)])
+    assert any(
+        item.relation == "causal_clause_candidate" and item.marker == "as"
+        for item in document.clause_links
+    )
+
+
+def test_whether_clause_requires_a_question_or_complement_taking_predicate():
+    text = "The device failed or whether it would work."
+    meaning = _meaning(
+        "u-whether-after-failed",
+        text,
+        unresolved_mentions=(("m-device-whether", "device"), ("m-it-whether", "it")),
+        event_specs=(
+            ("e-fail-whether", "fail", "failed", (("m-device-whether", "nsubj"),), "asserted"),
+            ("e-work-whether", "work", "work", (("m-it-whether", "nsubj"),), "asserted"),
+        ),
+    )
+    document = compose_document([meaning], token_sequences=[_tokens(text)])
+    assert not any(
+        item.marker == "whether" and item.relation == "complement_clause_candidate"
+        for item in document.clause_links
+    )
+
+
+def test_whether_clause_is_candidate_after_a_question_complement_taker():
+    text = "The team asked whether it would work."
+    meaning = _meaning(
+        "u-asked-whether",
+        text,
+        unresolved_mentions=(("m-team-whether", "team"), ("m-it-asked-whether", "it")),
+        event_specs=(
+            ("e-asked-whether", "ask", "asked", (("m-team-whether", "nsubj"),), "asserted"),
+            ("e-work-asked-whether", "work", "work", (("m-it-asked-whether", "nsubj"),), "asserted"),
+        ),
+    )
+    document = compose_document([meaning], token_sequences=[_tokens(text)])
+    assert any(
+        item.marker == "whether" and item.relation == "complement_clause_candidate"
+        for item in document.clause_links
+    )
+
+
+def test_coordination_does_not_link_verbs_across_a_noun_phrase_enumeration():
+    text = "The initiative included students and specialists to discuss topics."
+    meaning = _meaning(
+        "u-nominal-enumeration",
+        text,
+        unresolved_mentions=(("m-initiative-enum", "initiative"), ("m-students-enum", "students"), ("m-specialists-enum", "specialists")),
+        event_specs=(
+            ("e-included-enum", "include", "included", (("m-initiative-enum", "nsubj"), ("m-students-enum", "obj")), "asserted"),
+            ("e-discuss-enum", "discuss", "discuss", (("m-specialists-enum", "nsubj"),), "asserted"),
+        ),
+    )
+    document = compose_document([meaning], token_sequences=[_tokens(text)])
+    assert not any(
+        item.relation == "coordinate_clause_candidate"
+        for item in document.clause_links
+    )
