@@ -991,6 +991,28 @@ class EnglishLinguisticTransfer:
             marker = item.surface.casefold()
             if marker not in subordinators:
                 continue
+            previous_token_index = marker_index - 1
+            if (
+                previous_token_index >= 0
+                and rows[previous_token_index].upos == "VERB"
+                and is_participial(rows[previous_token_index])
+            ):
+                preceding_event_arguments = arguments_by_head.get(
+                    previous_token_index, ()
+                )
+                preceding_has_subject = any(
+                    argument.relation in {"nsubj", "csubj"}
+                    for argument in preceding_event_arguments
+                )
+                preceding_has_object = any(
+                    argument.relation in {"obj", "iobj", "obl"}
+                    for argument in preceding_event_arguments
+                )
+                if preceding_has_object and not preceding_has_subject:
+                    # A preposition-like participle such as "including"
+                    # can take a when/because clause. Do not attach that
+                    # complement directly to a distant matrix predicate.
+                    continue
             child_index = next_verb(marker_index + 1, stop_at_clause_marker=True)
             if child_index is None:
                 continue
