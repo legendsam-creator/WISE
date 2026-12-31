@@ -1,7 +1,8 @@
 # WISE compositional clause reasoning v1
 
-**Status:** first implementation gate; research branch only. This is not a
-complete English parser and does not establish unrestricted understanding.
+**Status:** first implementation gate; research branch only. The dedicated CI
+workflow validates focused tests and full regression on this branch. This is
+not a complete English parser and does not establish unrestricted understanding.
 
 ## Scope
 
