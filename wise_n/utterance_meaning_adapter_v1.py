@@ -484,6 +484,33 @@ def adapt_prepared_sentence(
             argument, participant_mention_id, argument_evidence_id
         ))
 
+    # Clause relations are kept separate from semantic participants. They
+    # retain token-head provenance without making an embedded predicate look
+    # like an entity argument of the governing event.
+    for clause in getattr(analysis, "clause_relations", ()):
+        child_token = tokens.get(int(clause.child_index))
+        if child_token is None:
+            continue
+        add_evidence(MeaningEvidence(
+            evidence_id=_stable_id(
+                "evidence-clause-dependency",
+                document_id, sentence_id,
+                clause.head_index, clause.child_index,
+                clause.relation, clause.marker,
+            ),
+            kind="grammatical_clause",
+            value=";".join((
+                str(clause.relation),
+                str(clause.source),
+                str(clause.marker or "no_marker"),
+            )),
+            source="wise_v18_clause_relation_hypothesis",
+            confidence=_confidence(clause.confidence, label="clause relation"),
+            start=int(child_token.start),
+            end=int(child_token.end),
+            source_ref=f"{document_id}:{sentence_id}:head:{clause.head_index}",
+        ))
+
     predicates: dict[str, PredicateNode] = {}
     raw_to_predicate: dict[str, str] = {}
     head_by_raw_id: dict[str, int] = {}
