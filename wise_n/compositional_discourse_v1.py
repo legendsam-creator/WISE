@@ -859,10 +859,6 @@ def _clause_links(
         )
         if token_position is None:
             continue
-        left_boundary = token_position > 0 and _surface(rows[token_position - 1], meaning.text) == ","
-        right_boundary = token_position + 1 < len(rows) and _surface(rows[token_position + 1], meaning.text) == ","
-        if not (left_boundary or right_boundary):
-            continue
         other_events = sorted(
             (
                 (event_id, event_token) for event_id, event_token in event_tokens.items()
@@ -873,6 +869,13 @@ def _clause_links(
         if not other_events:
             continue
         matrix_id, matrix_token = other_events[0]
+        between_clause = [
+            item for item in rows
+            if min(int(matrix_token.index), int(reduced_token.index))
+            < int(item.index) < max(int(matrix_token.index), int(reduced_token.index))
+        ]
+        if not any(_surface(item, meaning.text) == "," for item in between_clause):
+            continue
         if any(
             str(getattr(item, "upos", "")).upper() == "PUNCT"
             and _surface(item, meaning.text) in _HARD_BOUNDARIES
