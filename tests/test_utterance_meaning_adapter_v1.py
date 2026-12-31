@@ -13,6 +13,7 @@ from wise_n.linguistic_connection_v18 import (
 )
 from wise_n.linguistic_transfer_v17 import (
     ArgumentHypothesis,
+    ClauseHypothesis,
     LinguisticTransferAnalysis,
     TransferToken,
 )
@@ -709,3 +710,43 @@ def test_argumentless_infinitival_predicates_are_retained_as_event_candidates():
         ) == "investigate"
     )
     assert investigate.participants == ()
+
+
+
+def test_clause_relation_hypotheses_are_preserved_as_nonparticipant_evidence():
+    prepared, raw_tokens, _mentions = _prepared(
+        "The students arriving early were admitted.",
+        [("students", "Organisation", 1)],
+        (),
+    )
+    analysis = replace(
+        prepared.analysis,
+        clause_relations=(
+            ClauseHypothesis(
+                head_index=1,
+                child_index=2,
+                relation="acl",
+                confidence=0.74,
+                source="test_dependency_clause",
+                marker=None,
+            ),
+        ),
+    )
+    prepared = replace(prepared, analysis=analysis)
+
+    meaning = adapt_prepared_sentence(prepared)
+
+    clause_evidence = next(
+        item for item in meaning.evidence
+        if item.kind == "grammatical_clause"
+    )
+    assert clause_evidence.value.split(";", 1)[0] == "acl"
+    assert clause_evidence.source_ref.endswith(":head:1")
+    assert (clause_evidence.start, clause_evidence.end) == (
+        raw_tokens[2].start, raw_tokens[2].end
+    )
+    assert all(
+        participant.grammatical_role != "acl"
+        for event in meaning.events
+        for participant in event.participants
+    )
