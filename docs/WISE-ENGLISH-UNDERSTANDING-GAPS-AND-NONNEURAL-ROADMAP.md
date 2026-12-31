@@ -109,6 +109,19 @@ argumentless/intransitive clauses from disappearing from the graph. It does
 not infer missing arguments, resolve semantic roles, or claim that the
 predicate token itself has been semantically understood.
 
+The chart grammar now treats the MASC-CONLL CoNLL-2008 `SUB` relation as
+a subordinate-clause category while preserving the original `sub` feature.
+This is a source-specific structural mapping, not a claim that legacy CoNLL
+labels are interchangeable with UD labels. The MASC source audit still blocks
+UD-specific construction scoring until a compatible annotation source is used.
+
+Coreference candidate generation now reads nominal spans from the full packed
+chart rather than only the Viterbi-best parse, and retains all antecedents by
+default. An explicit antecedent limit remains available for a separately
+measured deployment profile. Candidate ranking is still heuristic and no
+antecedent is automatically resolved; agreement, speaker attribution and
+human-annotated document-level validation remain open requirements.
+
 The current MASC/IAA work also exposed a test-fixture compatibility issue:
 Round 1's global crosswalk parser must not disable the older per-lemma
 Round 1 schema when the global header is absent. The parser now selects the
