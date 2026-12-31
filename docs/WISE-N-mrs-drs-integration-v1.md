@@ -147,3 +147,19 @@ but the existing synthetic 23.85 MiB document smoke is not a full-system
 acceptance test. A fresh integrated cold-start and sustained-workload test
 must include the new projections and all shipped assets before making a
 device-fit claim.
+
+
+## Component memory check
+
+The focused CI workflow runs `benchmarks/mrs_drs_runtime_smoke_v1.py` for 250
+iterations under a 1.5 GiB virtual-address-space ceiling and a 512 MiB RSS
+ceiling. On the current research-branch run, the component measured
+**21.164 MiB peak process RSS**.
+
+This smoke repeatedly projects two small, prebuilt meaning graphs and one
+prebuilt document. It excludes the upstream parser, trained lexical assets,
+the rest of the WISE application, Windows background services, and realistic
+long-document workloads. It is evidence only for the projection component,
+not the complete device runtime. A fresh integrated cold-start and
+sustained-workload test must include the new projections and all shipped
+assets before making a full 2 GiB device-fit claim.
