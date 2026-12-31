@@ -37,7 +37,9 @@ A separate experimental decoder was added without changing the baseline. For eac
 
 The decoder's fit method rejects any sentence outside the training split. The evaluator checks document separation, compares both methods on exactly the same validation predicate groups and candidates, and reports per-role precision/recall/F1, confusion, candidate accuracy, and macro role F1. The reserved test partition is counted but not evaluated.
 
-This remains a conditional experiment: it inherits the gold predicate and argument-head candidate boundaries, and it is not connected to WISE's meaning graph or execution path. Its score is not calibrated and must not be treated as a probability or accepted meaning. The experiment is retained only if validation evidence shows a useful improvement without unacceptable regressions in frequent roles and candidate accuracy.
+This remains a conditional experiment: it inherits the gold predicate and argument-head candidate boundaries, and it is not connected to WISE's meaning graph or execution path. Its score is not calibrated and must not be treated as a probability or accepted meaning.
+
+**Validation decision: reject the structured reranker.** On the same 1,481 candidate labels across 525 validation predicates, independent classification scored 78.055% candidate accuracy and 48.730% macro role F1. The structured reranker scored 78.055% accuracy and 48.573% macro role F1. It made no net candidate-correctness gain and reduced macro F1 by 0.157 percentage points. A0 and A1 F1 were unchanged; the A0-to-A1 and A1-to-A0 errors remained 67 and 28. A2 F1 rose by 0.257 points, but AM-LOC F1 fell by 2.299 points. The target A0/A1 ambiguity was not improved. Keep this implementation only as a reproducible negative experiment; do not integrate it or replace the independent baseline. The reserved 603-sentence test split remains untouched.
 
 ## Earlier rejected experiments
 
