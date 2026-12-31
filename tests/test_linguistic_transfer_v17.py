@@ -2,8 +2,11 @@ from __future__ import annotations
 
 from wise_n.linguistic_analysis_v15 import ConlluSentence, ConlluToken
 from wise_n.linguistic_transfer_v17 import (
+    ArgumentHypothesis,
+    ClauseHypothesis,
     EnglishLinguisticTransfer,
     LinguisticTransferAnalysis,
+    TransferToken,
 )
 from wise_n.wordnet_semantics_v15 import (
     LexicalEntry,
@@ -501,3 +504,136 @@ def test_role_matching_uses_three_hypernym_hops_and_disambiguates_a_verb_sense()
     diagnostics = analyzer.summary()["semantic_role_matching_diagnostics"]
     assert diagnostics["role_matches_depth_3"] >= 1
     assert diagnostics["arguments_with_role_relation_disambiguation"] >= 1
+
+
+
+def _transfer_tokens(words):
+    return tuple(
+        TransferToken(
+            index=index,
+            surface=surface,
+            lemma=lemma,
+            upos=upos,
+            start=start,
+            end=start + len(surface),
+            morphology=morphology,
+            lemma_confidence=0.95,
+            pos_confidence=0.95,
+        )
+        for index, (surface, lemma, upos, morphology, start) in enumerate(words)
+    )
+
+
+def test_clause_relation_channel_recovers_nominal_acl_and_reduced_relative():
+    analyzer = EnglishLinguisticTransfer()
+    tokens = _transfer_tokens([
+        ("The", "the", "DET", "unspecified", 0),
+        ("students", "student", "NOUN", "plural", 4),
+        ("arriving", "arrive", "VERB", "gerund", 13),
+        ("early", "early", "ADV", "unspecified", 22),
+        ("were", "be", "AUX", "past", 28),
+        ("admitted", "admit", "VERB", "past_participle", 33),
+    ])
+
+    relations = analyzer._clause_relations(tokens, ())
+
+    assert any(
+        item.relation == "acl"
+        and item.head_index == 1
+        and item.child_index == 2
+        for item in relations
+    )
+
+
+def test_clause_relation_channel_recovers_overt_relative_acl():
+    analyzer = EnglishLinguisticTransfer()
+    tokens = _transfer_tokens([
+        ("Researchers", "researcher", "NOUN", "plural", 0),
+        ("examined", "examine", "VERB", "past", 12),
+        ("students", "student", "NOUN", "plural", 21),
+        ("who", "who", "PRON", "unspecified", 30),
+        ("arrived", "arrive", "VERB", "past", 34),
+    ])
+
+    relations = analyzer._clause_relations(tokens, ())
+
+    assert any(
+        item.relation == "acl"
+        and item.head_index == 2
+        and item.child_index == 4
+        and item.marker == "who"
+        for item in relations
+    )
+
+
+def test_clause_relation_channel_distinguishes_advcl_infinitive_from_xcomp():
+    analyzer = EnglishLinguisticTransfer()
+    tokens = _transfer_tokens([
+        ("The", "the", "DET", "unspecified", 0),
+        ("studies", "study", "NOUN", "plural", 4),
+        ("were", "be", "AUX", "past", 12),
+        ("designed", "design", "VERB", "past_participle", 17),
+        ("to", "to", "PART", "unspecified", 26),
+        ("investigate", "investigate", "VERB", "infinitive", 29),
+        ("effects", "effect", "NOUN", "plural", 41),
+    ])
+    arguments = (
+        ArgumentHypothesis(5, 6, "obj", 0.72, "test"),
+    )
+
+    relations = analyzer._clause_relations(tokens, arguments)
+
+    assert any(
+        item.relation == "advcl"
+        and item.head_index == 3
+        and item.child_index == 5
+        and item.marker == "to"
+        for item in relations
+    )
+
+
+def test_clause_relation_channel_recovers_fronted_csubj():
+    analyzer = EnglishLinguisticTransfer()
+    tokens = _transfer_tokens([
+        ("To", "to", "PART", "unspecified", 0),
+        ("fix", "fix", "VERB", "infinitive", 3),
+        ("them", "they", "PRON", "unspecified", 7),
+        ("requires", "require", "VERB", "present", 12),
+        ("computers", "computer", "NOUN", "plural", 21),
+    ])
+    arguments = (
+        ArgumentHypothesis(1, 2, "obj", 0.72, "test"),
+    )
+
+    relations = analyzer._clause_relations(tokens, arguments)
+
+    assert any(
+        item.relation == "csubj"
+        and item.head_index == 3
+        and item.child_index == 1
+        for item in relations
+    )
+
+
+def test_clause_relation_channel_requires_independent_subjects_for_parataxis():
+    analyzer = EnglishLinguisticTransfer()
+    tokens = _transfer_tokens([
+        ("Alice", "Alice", "PROPN", "unspecified", 0),
+        ("arrived", "arrive", "VERB", "past", 6),
+        (",", ",", "PUNCT", "unspecified", 13),
+        ("Bob", "Bob", "PROPN", "unspecified", 15),
+        ("left", "leave", "VERB", "past", 19),
+    ])
+    arguments = (
+        ArgumentHypothesis(1, 0, "nsubj", 0.72, "test"),
+        ArgumentHypothesis(4, 3, "nsubj", 0.72, "test"),
+    )
+
+    relations = analyzer._clause_relations(tokens, arguments)
+
+    assert any(
+        item.relation == "parataxis"
+        and item.head_index == 1
+        and item.child_index == 4
+        for item in relations
+    )
