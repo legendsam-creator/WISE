@@ -18,6 +18,9 @@
   forest, with an explicit truncation flag.
 - Transfer-analysis POS hypotheses can be combined with grammar lexical
   alternatives through `parse_transfer`.
+- A separate coreference candidate generator uses chart-derived NP spans and
+  quotation boundaries to produce broad antecedent lists. It does not select
+  a link; its scores are ranking heuristics, not calibrated probabilities.
 
 ## Evaluation contract
 
@@ -36,10 +39,11 @@ annotated constituency benchmark. It measures whether the chart grammar
 recovers dependency-supported phrase groupings; it does not prove complete
 constituency understanding.
 
-The MASC-CONLL source does not contain coreference chains. Coreference
-candidate generation can be developed separately, but it cannot be described
-as human-validated until a document-level corpus with explicit antecedent
-annotations is acquired, split by document, and evaluated independently.
+The MASC-CONLL source does not contain coreference chains. The initial
+coreference candidate generator is therefore unit-tested only, not
+human-validated. It cannot be tuned against MASC or presented as measured
+coreference accuracy. A document-level corpus with explicit antecedent
+annotations must be acquired, split by document, and evaluated independently.
 
 ## Current limitations
 
@@ -58,12 +62,13 @@ annotations is acquired, split by document, and evaluated independently.
 
 ## Next gates
 
-1. Run the held-out MASC chart benchmark and inspect structural error classes.
-2. Use development-only errors to improve grammar induction, attachment
-   hypotheses and candidate ranking; preserve alternatives and abstention.
+1. Run the MASC validation chart benchmark and inspect structural error classes.
+2. Use development-only errors to improve grammar induction and attachment
+   hypotheses; preserve high-recall alternatives and abstention.
 3. Acquire a licensed, human-annotated document-level coreference corpus
-   (for example, GUM) and add quotation/speaker-aware evaluation.
+   (for example, GUM) and add quotation/speaker-aware evaluation before
+   promoting coreference heuristics.
 4. Add predicate-specific dependency attachment evaluation against held-out
    MASC gold separately from phrase-span evaluation.
-5. Profile inference memory and runtime on long paragraphs after accuracy
-   stabilizes; training and corpus analysis may use more resources.
+5. Freeze the grammar, run the independent MASC test split exactly once, and
+   profile inference memory/runtime on long paragraphs.
