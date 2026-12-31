@@ -973,10 +973,52 @@ def _clause_links(
                 canonical = canonical_matrix_event(
                     int(head_token.index), right[0]
                 )
-                if canonical is None:
-                    continue
-                matrix_id, _path, path_confidence = canonical
-                matrix_token = event_tokens[matrix_id]
+                if canonical is not None:
+                    matrix_id, _path, path_confidence = canonical
+                    matrix_token = event_tokens[matrix_id]
+                else:
+                    # Overt relative markers can still be anchored by an
+                    # explicit event participant projection when dependency
+                    # governor evidence is unavailable. This is not a
+                    # proximity-only fallback: the exact nominal antecedent
+                    # must be a recorded argument of the candidate matrix
+                    # event, and the event predicate cannot lie inside the NP.
+                    supported = []
+                    for candidate_id, candidate_token in event_tokens.items():
+                        candidate_event = event_by_id.get(candidate_id)
+                        if (
+                            candidate_id == right[0]
+                            or candidate_event is None
+                            or str(getattr(candidate_token, "upos", "")).upper() == "AUX"
+                            or int(antecedent.start) <= int(candidate_token.start) < int(antecedent.end)
+                        ):
+                            continue
+                        roles = [
+                            (participant.grammatical_role or "").split(":", 1)[0]
+                            for participant in candidate_event.participants
+                            if participant.mention_id == antecedent.mention_id
+                        ]
+                        if not roles:
+                            continue
+                        role_priority = min(
+                            0 if role in {"nsubj", "csubj", "obj"} else
+                            1 if role in {"iobj", "nmod"} else 2
+                            for role in roles
+                        )
+                        supported.append((
+                            role_priority,
+                            abs(int(candidate_token.start) - int(antecedent.start)),
+                            int(candidate_token.index),
+                            candidate_id,
+                            candidate_token,
+                        ))
+                    if not supported:
+                        continue
+                    (
+                        _role_priority, _distance, _index,
+                        matrix_id, matrix_token,
+                    ) = min(supported, key=lambda item: item[:3])
+                    path_confidence = 0.56
                 if (
                     int(antecedent.start) <= int(matrix_token.start)
                     and int(matrix_token.end) <= int(antecedent.end)
