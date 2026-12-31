@@ -811,3 +811,62 @@ def test_round_two_point_two_lemma_names_keep_pos_suffix_for_exact_join():
         "fair-j",
         {"fair-j", "know-v", "land-n"},
     )[1] == "exact_lemma"
+
+
+def test_duplicate_gloss_is_counted_as_ambiguous_not_mapped():
+    sense_map = {
+        "1": {"wordnet_sense_number": "4", "display_label": "same gloss", "label_kind": "wordnet_sense"},
+        "2": {"wordnet_sense_number": "8", "display_label": "same gloss", "label_kind": "wordnet_sense"},
+    }
+    assert parser._sense_mapping_status("same gloss", sense_map) == "ambiguous"
+    assert parser._sense_mapping_status("same gloss; 1", sense_map) == "ambiguous"
+
+
+def test_sentence_index_join_rejects_nonsequential_item_ids():
+    files = {
+        "masc_wordsense/data/IAA/round3/README.data.round3": b"annotators: 107, 108\\n",
+        "masc_wordsense/data/IAA/round3/try-v.txt": (
+            b"item\\t107\\t108\\n10\\t1\\t2\\n30\\t2\\t1\\n"
+        ),
+        "masc_wordsense/data/IAA/round3/round3-try-v-sentences.txt": (
+            b"first context\\nsecond context\\n"
+        ),
+    }
+    result = parser._parse_iaa(files)
+    diagnostics = result["sentence_index_diagnostics"]
+    assert diagnostics["table_sentence_index_item_id_mismatches"] == 1
+    assert diagnostics.get("tables_joined_to_sentence_index", 0) == 0
+    assert all("sentence_index_record" not in vote for vote in result["judgments"])
+
+
+def test_sentence_index_join_rejects_blank_context_rows():
+    files = {
+        "masc_wordsense/data/IAA/round3/README.data.round3": b"annotators: 107, 108\\n",
+        "masc_wordsense/data/IAA/round3/try-v.txt": b"107\\t108\\n1\\t2\\n2\\t1\\n",
+        "masc_wordsense/data/IAA/round3/round3-try-v-sentences.txt": (
+            b"first context\\n\\n"
+        ),
+    }
+    result = parser._parse_iaa(files)
+    diagnostics = result["sentence_index_diagnostics"]
+    assert diagnostics["sentence_index_blank_rows"] == 1
+    assert diagnostics.get("tables_joined_to_sentence_index", 0) == 0
+    assert all("sentence_index_record" not in vote for vote in result["judgments"])
+
+
+def test_round_one_readme_diagnostics_expose_only_inventory_signal_lines():
+    files = {
+        "masc_wordsense/data/Full_set/round1/README.round1": (
+            b"annotators: 101, 102\\n"
+            b"WordNet Sense Inventory\\n"
+            b"demolish-v sense list\\n"
+            b"1 | 2 | destroy or ruin\\n"
+        )
+    }
+    diagnostic = parser._readme_structure_diagnostics(
+        files, "masc_wordsense/data/IAA/round1"
+    )
+    assert diagnostic["readme_signal_lines"] == [
+        "WordNet Sense Inventory", "demolish-v sense list"
+    ]
+    assert "annotators: 101" not in json.dumps(diagnostic)
