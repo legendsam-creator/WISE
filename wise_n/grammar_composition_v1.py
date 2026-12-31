@@ -33,6 +33,9 @@ _MODIFIERS = frozenset({"advmod", "obl", "nmod", "amod", "acl"})
 _RELATIVE_WORDS = frozenset({
     "who", "whom", "whose", "which", "that", "where", "when",
 })
+_RELATIVE_ARGUMENTS = frozenset({
+    "nsubj", "nsubj:pass", "obj", "iobj", "obl", "nmod", "advmod", "det",
+})
 _CAUSAL = frozenset({"because", "since"})
 _CONDITIONAL = frozenset({"if", "unless", "provided", "assuming"})
 _CONCESSIVE = frozenset({"although", "though", "whereas", "even_if"})
@@ -426,11 +429,24 @@ def compose_grammar_meaning(
                 # The antecedent is carried by the head of the acl:relcl edge.
                 # A relative expression within the dependent clause is a
                 # separate candidate ref, never an identity merge.
+                # A relative-form token is not enough: require an explicit
+                # grammatical-function attachment within the relative clause.
+                # This rejects complementizer "that" and other marker-only uses.
+                relative_argument_indexes = {
+                    item.dependent_index
+                    for item in attachments.candidates
+                    if (
+                        candidate.dependent_start <= item.governor_index < candidate.dependent_end
+                        and item.dependent_index != candidate.dependent_index
+                        and item.relation in _RELATIVE_ARGUMENTS
+                        and candidate.root_ids
+                        and bool(set(item.root_ids) & set(candidate.root_ids))
+                    )
+                }
                 for token in analysis.tokens:
-                    if not (
-                        candidate.dependent_start <= token.index < candidate.dependent_end
-                        and token.index != candidate.dependent_index
-                        and token.lemma.casefold() in _RELATIVE_WORDS
+                    if (
+                        token.index not in relative_argument_indexes
+                        or token.lemma.casefold() not in _RELATIVE_WORDS
                     ):
                         continue
                     relative_mention = token_to_mention.get(token.index)
@@ -439,7 +455,8 @@ def compose_grammar_meaning(
                             governor_mention, relative_mention, "ref",
                             "relative_reference_candidate",
                             (candidate.candidate_id,), token.index,
-                            "relative_clause_antecedent_candidate",
+                            "relative_clause_antecedent_candidate;"
+                            "explicit_relative_argument_attachment",
                         )
             elif governor_predicate is not None:
                 marker_rows = (
