@@ -79,6 +79,18 @@ class ArgumentHypothesis:
 
 
 @dataclass(frozen=True)
+class ClauseHypothesis:
+    """A syntactic relation between a governing head and a clause predicate."""
+
+    head_index: int
+    child_index: int
+    relation: str
+    confidence: float
+    source: str
+    marker: str | None = None
+
+
+@dataclass(frozen=True)
 class LinguisticTransferAnalysis:
     schema: str
     text: str
@@ -88,10 +100,24 @@ class LinguisticTransferAnalysis:
     morphology_coverage: float
     pos_coverage: float
     semantic_grounding_coverage: float
+    clause_relations: tuple[ClauseHypothesis, ...] = ()
 
     def __post_init__(self) -> None:
         if self.schema != LINGUISTIC_TRANSFER_SCHEMA:
             raise ValueError("unsupported linguistic transfer schema")
+        object.__setattr__(self, "clause_relations", tuple(self.clause_relations))
+        token_count = len(self.tokens)
+        for item in self.clause_relations:
+            if not (
+                0 <= item.head_index < token_count
+                and 0 <= item.child_index < token_count
+                and item.head_index != item.child_index
+            ):
+                raise ValueError("clause hypothesis token index is outside the analysis")
+            if item.relation not in {"acl", "advcl", "csubj", "parataxis", "ccomp", "xcomp"}:
+                raise ValueError("unsupported clause hypothesis relation")
+            if not 0.0 <= float(item.confidence) <= 1.0:
+                raise ValueError("clause hypothesis confidence must be between 0 and 1")
 
     @staticmethod
     def feature_family(feature: str) -> str:
@@ -171,6 +197,7 @@ class EnglishLinguisticTransfer:
         self.verb_relation_child_pos_counts: Counter[tuple[str, str, str]] = Counter()
         self.verb_oblique_marker_counts: Counter[tuple[str, str]] = Counter()
         self.verb_oblique_marker_totals: Counter[str] = Counter()
+        self.verb_clause_relation_counts: Counter[tuple[str, str]] = Counter()
 
     def fit(self, sentences: Sequence[ConlluSentence]) -> "EnglishLinguisticTransfer":
         if not sentences:
@@ -189,7 +216,12 @@ class EnglishLinguisticTransfer:
                 verb_lemma = normalize_lemma(head.lemma)
                 self.verb_occurrences[verb_lemma] += 1
                 for child in children_by_head.get(head.token_id, ()):
-                    relation = child.deprel.split(":", 1)[0]
+                    raw_relation = child.deprel
+                    relation = raw_relation.split(":", 1)[0]
+                    if child.upos in {"VERB", "AUX"} and relation in {
+                        "acl", "advcl", "ccomp", "csubj", "parataxis", "xcomp",
+                    }:
+                        self.verb_clause_relation_counts[(verb_lemma, relation)] += 1
                     if relation not in {"nsubj", "obj", "obl"}:
                         continue
                     self.verb_relation_counts[(verb_lemma, relation)] += 1
@@ -219,6 +251,9 @@ class EnglishLinguisticTransfer:
                 direction = "left" if token.token_id < head.token_id else "right"
                 key = (head.upos, token.upos, direction)
                 self.edge_counts[(*key, token.deprel)] += 1
+                base_relation = token.deprel.split(":", 1)[0]
+                if base_relation != token.deprel:
+                    self.edge_counts[(*key, base_relation)] += 1
                 self.edge_totals[key] += 1
         return self
 
