@@ -118,6 +118,22 @@ class GrammarCompositionResult:
         return False
 
 
+@dataclass(frozen=True)
+class GrammarParseComposition:
+    """One parse forest and its evidence-preserving WISE meaning projection."""
+
+    forest: PackedForest
+    composition: GrammarCompositionResult
+
+    @property
+    def meaning(self) -> UtteranceMeaning:
+        return self.composition.meaning
+
+    @property
+    def executable(self) -> bool:
+        return False
+
+
 def build_grammar_attachment_forest(
     forest: PackedForest,
     analysis: LinguisticTransferAnalysis,
@@ -591,3 +607,27 @@ def compose_grammar_meaning(
         shared_argument_candidates=shared_count,
         unresolved_attachment_groups=unresolved_count,
     )
+
+
+
+def parse_and_compose_grammar_meaning(
+    parser,
+    meaning: UtteranceMeaning,
+    analysis: LinguisticTransferAnalysis,
+) -> GrammarParseComposition:
+    """Run the WISE chart parser and project its packed alternatives to meaning.
+
+    This is the public end-to-end grammar-composition entry point. The parser
+    must already be fitted on training data only. The resulting graph remains
+    non-executable and candidate-only.
+    """
+    if meaning.text != analysis.text:
+        raise ValueError("meaning and transfer-analysis text must match exactly")
+    parse_transfer = getattr(parser, "parse_transfer", None)
+    if not callable(parse_transfer):
+        raise TypeError("parser must expose parse_transfer(analysis)")
+    forest = parse_transfer(analysis)
+    if not isinstance(forest, PackedForest):
+        raise TypeError("parser.parse_transfer must return a PackedForest")
+    composition = compose_grammar_meaning(meaning, analysis, forest)
+    return GrammarParseComposition(forest=forest, composition=composition)
