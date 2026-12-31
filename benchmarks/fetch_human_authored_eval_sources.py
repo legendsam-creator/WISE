@@ -88,29 +88,98 @@ def _download(url: str, destination: Path, *, max_bytes: int = MAX_ARCHIVE_BYTES
     }
 
 
-def _masc_links() -> dict[str, str]:
+def _probe_url(url: str) -> bool:
     request = urllib.request.Request(
-        MASC_DOWNLOAD_PAGE,
+        url,
+        method="HEAD",
         headers={"User-Agent": "WISE-human-authored-evaluation/1.0"},
     )
-    with urllib.request.urlopen(request, timeout=45) as response:
-        page = response.read().decode("utf-8", errors="replace")
-        page_url = response.geturl()
-    parser = _Anchors()
-    parser.feed(page)
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            return 200 <= response.status < 400
+    except urllib.error.HTTPError as exc:
+        if exc.code not in {403, 405, 501}:
+            return False
+    except (urllib.error.URLError, TimeoutError):
+        return False
+
+    # Some static archive hosts reject HEAD but honour a one-byte range GET.
+    request = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "WISE-human-authored-evaluation/1.0",
+            "Range": "bytes=0-0",
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            return response.status in {200, 206}
+    except (urllib.error.URLError, TimeoutError, urllib.error.HTTPError):
+        return False
+
+
+def _masc_links() -> dict[str, str]:
     wanted = ("masc-conll.zip", "masc_wordsense.zip")
-    found: dict[str, str] = {}
-    for href, label in parser.links:
-        absolute = urllib.parse.urljoin(page_url, href)
-        basename = PurePosixPath(urllib.parse.urlparse(absolute).path).name.casefold()
-        for target in wanted:
-            if basename == target.casefold():
-                found[target] = absolute
-    missing = [item for item in wanted if item not in found]
-    if missing:
+    page_errors: list[str] = []
+    page_urls = (
+        MASC_DOWNLOAD_PAGE,
+        "http://anc.org/data/masc/downloads/data-download/",
+        "http://www.anc.org/data/masc/downloads/data-download/",
+    )
+    for page_url in page_urls:
+        try:
+            request = urllib.request.Request(
+                page_url,
+                headers={"User-Agent": "WISE-human-authored-evaluation/1.0"},
+            )
+            with urllib.request.urlopen(request, timeout=30) as response:
+                page = response.read().decode("utf-8", errors="replace")
+                final_page_url = response.geturl()
+            parser = _Anchors()
+            parser.feed(page)
+            found: dict[str, str] = {}
+            for href, _label in parser.links:
+                absolute = urllib.parse.urljoin(final_page_url, href)
+                basename = PurePosixPath(
+                    urllib.parse.urlparse(absolute).path
+                ).name.casefold()
+                for target in wanted:
+                    if basename == target.casefold():
+                        found[target] = absolute
+            if len(found) == len(wanted):
+                return found
+            page_errors.append(
+                f"{page_url}: download page parsed but missing {sorted(set(wanted)-set(found))}"
+            )
+        except Exception as exc:
+            page_errors.append(f"{page_url}: {type(exc).__name__}: {str(exc)[:180]}")
+
+    # Static-file fallbacks mirror the official page's documented filenames.
+    # Every candidate is probed before selection and the actual download is
+    # still checked by _download's byte count and SHA-256.
+    bases = (
+        "https://anc.org/data/masc/downloads/",
+        "https://www.anc.org/data/masc/downloads/",
+        "http://anc.org/data/masc/downloads/",
+        "http://www.anc.org/data/masc/downloads/",
+        "http://www.anc.org/MASC/download/",
+        "https://anc.org/data/masc/downloads/data-download/",
+    )
+    found = {}
+    probe_errors: list[str] = []
+    for target in wanted:
+        for base in bases:
+            candidate = urllib.parse.urljoin(base, target)
+            if _probe_url(candidate):
+                found[target] = candidate
+                break
+            probe_errors.append(candidate)
+    if len(found) != len(wanted):
+        missing = sorted(set(wanted) - set(found))
         raise RuntimeError(
-            "Official MASC download page did not expose expected assets: "
-            + ", ".join(missing)
+            "Could not resolve official MASC archive URLs. "
+            + " | ".join(page_errors[:3])
+            + f" | missing={missing}; probed={len(probe_errors)} static URLs"
         )
     return found
 
