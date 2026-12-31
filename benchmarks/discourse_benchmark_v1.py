@@ -1060,6 +1060,8 @@ def _evaluate_clause_links(
     gold_clause_edge_count = 0
     event_alignment_examples: list[dict] = []
     error_examples: list[dict] = []
+    missed_error_examples: list[dict] = []
+    false_positive_error_examples: list[dict] = []
     for sentence in document.sentences:
         gold_edges = _gold_clause_edges(sentence)
         gold_tokens = {item.token_id: item for item in sentence.tokens}
@@ -1168,7 +1170,7 @@ def _evaluate_clause_links(
             link = predicted_link_by_edge.get(item)
             head = gold_tokens.get(item[0])
             child = gold_tokens.get(item[1])
-            if len(error_examples) < 12 and head is not None and child is not None:
+            if len(false_positive_error_examples) < 40 and head is not None and child is not None:
                 sentence_meaning = meaning_by_sentence[sentence.sentence_id][0]
                 event_by_id = {value.event_id: value for value in sentence_meaning.events}
                 mention_by_id = {value.mention_id: value for value in sentence_meaning.mentions}
@@ -1183,7 +1185,7 @@ def _evaluate_clause_links(
                         for participant in target_event.participants
                         if participant.mention_id in mention_by_id
                     ]
-                error_examples.append({
+                false_positive_error_examples.append({
                     "kind": "false_positive",
                     "sentence_id": sentence.sentence_id,
                     "sentence": sentence.text,
@@ -1206,8 +1208,8 @@ def _evaluate_clause_links(
             missed_connectors[f"{item[2]}:{subtype_key}:{marker_key}"] += 1
             head = gold_tokens.get(item[0])
             child = gold_tokens.get(item[1])
-            if len(error_examples) < 12 and head is not None and child is not None:
-                error_examples.append({
+            if len(missed_error_examples) < 60 and head is not None and child is not None:
+                missed_error_examples.append({
                     "kind": "missed_gold",
                     "sentence_id": sentence.sentence_id,
                     "sentence": sentence.text,
@@ -1220,6 +1222,12 @@ def _evaluate_clause_links(
                         gold_tokens[child.head].form if child.head in gold_tokens else "ROOT"
                     ),
                     "embedded_token_deprel": child.deprel,
+                    "embedded_head_deprel": (
+                        gold_tokens[child.head].deprel if child.head in gold_tokens else "root"
+                    ),
+                    "embedded_head_upos": (
+                        gold_tokens[child.head].upos if child.head in gold_tokens else "ROOT"
+                    ),
                 })
     result = _metric(tp, fp, fn)
     result.update({
@@ -1245,7 +1253,9 @@ def _evaluate_clause_links(
         "predicted_connectors_by_relation": dict(sorted(predicted_connectors.items())),
         "missed_connectors": dict(missed_connectors.most_common(40)),
         "false_positive_connectors": dict(false_positive_connectors.most_common(40)),
-        "error_examples": error_examples,
+        "error_examples": false_positive_error_examples[:12] + missed_error_examples[:18],
+        "false_positive_error_examples": false_positive_error_examples,
+        "missed_error_examples": missed_error_examples,
         "scope": "event-headed UD ccomp/xcomp/advcl/conj/parataxis/csubj arcs only",
     })
     return result
