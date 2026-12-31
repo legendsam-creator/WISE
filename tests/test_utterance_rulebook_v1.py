@@ -82,11 +82,16 @@ def test_negative_and_hypothesized_relations_are_not_promoted_to_positive_facts(
         entities=(EntityNode("a", "a"), EntityNode("b", "b")),
         relations=(
             SemanticRelation("negative", "a", "subclass_of", "b",
-                             polarity="negative", claim_status="asserted"),
+                             polarity="negative", claim_status="asserted",
+                             evidence_ids=("ev-negative",)),
             SemanticRelation("hypothesis", "b", "subclass_of", "a",
                              claim_status="hypothesized"),
             SemanticRelation("cause", "a", "causes", "b",
-                             claim_status="asserted"),
+                             claim_status="asserted", evidence_ids=("ev-cause",)),
+        ),
+        evidence=(
+            MeaningEvidence("ev-negative", "reviewed_negative", "a is not a subtype of b", "reviewer"),
+            MeaningEvidence("ev-cause", "human_assertion", "a causes b", "reviewer"),
         ),
     )
     projected = meaning_to_rule_facts(meaning)
@@ -109,9 +114,14 @@ def test_synonym_and_antonym_are_symmetric_but_not_transitive():
             EntityNode("c", "gamma"),
         ),
         relations=(
-            SemanticRelation("s1", "a", "synonym", "b", claim_status="asserted"),
-            SemanticRelation("s2", "b", "synonym", "c", claim_status="asserted"),
-            SemanticRelation("a1", "a", "antonym", "c", claim_status="asserted"),
+            SemanticRelation("s1", "a", "synonym", "b", claim_status="asserted", evidence_ids=("ev-s1",)),
+            SemanticRelation("s2", "b", "synonym", "c", claim_status="asserted", evidence_ids=("ev-s2",)),
+            SemanticRelation("a1", "a", "antonym", "c", claim_status="asserted", evidence_ids=("ev-a1",)),
+        ),
+        evidence=(
+            MeaningEvidence("ev-s1", "human_review", "alpha is a synonym of beta", "reviewer"),
+            MeaningEvidence("ev-s2", "human_review", "beta is a synonym of gamma", "reviewer"),
+            MeaningEvidence("ev-a1", "human_review", "alpha is an antonym of gamma", "reviewer"),
         ),
     )
     result = UtteranceRuleReasoner().reason(meaning)
@@ -136,9 +146,14 @@ def test_grammatical_subject_is_not_promoted_to_semantic_agent():
         events=(
             EventFrame(
                 "e-give", "p-give",
-                (RoleAssignment("m-ruth", "unresolved", "nsubj"),),
+                (RoleAssignment("m-ruth", "unresolved", "nsubj", evidence_ids=("ev-ruth-syntax",)),),
                 status="candidate",
+                evidence_ids=("ev-give-frame",),
             ),
+        ),
+        evidence=(
+            MeaningEvidence("ev-ruth-syntax", "dependency_parse", "Ruth is nsubj of give", "reviewed_fixture"),
+            MeaningEvidence("ev-give-frame", "predicate_anchor", "give predicate", "reviewed_fixture"),
         ),
     )
     projected = meaning_to_rule_facts(meaning)
@@ -163,6 +178,7 @@ def test_selected_semantic_role_keeps_a_separate_evidence_path():
                 (RoleAssignment("m-ruth", "giver", "nsubj",
                                 evidence_ids=("ev-role",)),),
                 status="selected",
+                claim_status="asserted",
                 evidence_ids=("ev-event",),
             ),
         ),
@@ -249,12 +265,16 @@ def test_part_whole_temporal_and_entailment_rules_keep_relation_types_separate()
             "claim-a", "claim-b", "claim-c",
         )),
         relations=(
-            SemanticRelation("p1", "wheel", "part_of", "car", claim_status="asserted"),
-            SemanticRelation("p2", "car", "part_of", "vehicle", claim_status="asserted"),
-            SemanticRelation("t1", "event-a", "before", "event-b", claim_status="asserted"),
-            SemanticRelation("t2", "event-b", "before", "event-c", claim_status="asserted"),
-            SemanticRelation("e1", "claim-a", "entails", "claim-b", claim_status="asserted"),
-            SemanticRelation("e2", "claim-b", "entails", "claim-c", claim_status="asserted"),
+            SemanticRelation("p1", "wheel", "part_of", "car", claim_status="asserted", evidence_ids=("ev-p1",)),
+            SemanticRelation("p2", "car", "part_of", "vehicle", claim_status="asserted", evidence_ids=("ev-p2",)),
+            SemanticRelation("t1", "event-a", "before", "event-b", claim_status="asserted", evidence_ids=("ev-t1",)),
+            SemanticRelation("t2", "event-b", "before", "event-c", claim_status="asserted", evidence_ids=("ev-t2",)),
+            SemanticRelation("e1", "claim-a", "entails", "claim-b", claim_status="asserted", evidence_ids=("ev-e1",)),
+            SemanticRelation("e2", "claim-b", "entails", "claim-c", claim_status="asserted", evidence_ids=("ev-e2",)),
+        ),
+        evidence=tuple(
+            MeaningEvidence(f"ev-{key}", "human_review", key, "reviewer")
+            for key in ("p1", "p2", "t1", "t2", "e1", "e2")
         ),
     )
     result = UtteranceRuleReasoner().reason(meaning)
@@ -275,10 +295,16 @@ def test_positive_and_negative_evidence_produces_an_explicit_conflict():
             EntityNode("a", "a"), EntityNode("b", "b"), EntityNode("c", "c"),
         ),
         relations=(
-            SemanticRelation("ab", "a", "subclass_of", "b", claim_status="asserted"),
-            SemanticRelation("bc", "b", "subclass_of", "c", claim_status="asserted"),
+            SemanticRelation("ab", "a", "subclass_of", "b", claim_status="asserted", evidence_ids=("ev-ab",)),
+            SemanticRelation("bc", "b", "subclass_of", "c", claim_status="asserted", evidence_ids=("ev-bc",)),
             SemanticRelation("not-ac", "a", "subclass_of", "c",
-                             polarity="negative", claim_status="asserted"),
+                             polarity="negative", claim_status="asserted",
+                             evidence_ids=("ev-not-ac",)),
+        ),
+        evidence=(
+            MeaningEvidence("ev-ab", "human_review", "a subtype of b", "reviewer"),
+            MeaningEvidence("ev-bc", "human_review", "b subtype of c", "reviewer"),
+            MeaningEvidence("ev-not-ac", "human_review", "a not subtype of c", "reviewer"),
         ),
     )
     result = UtteranceRuleReasoner().reason(meaning)
