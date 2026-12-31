@@ -374,6 +374,20 @@ def test_semcor_adapter_uses_dev_selected_contextual_log_odds_defaults():
     captured = {}
 
     class ModelStub:
+        sense_counts = {}
+        feature_counts = {}
+        feature_totals = {}
+        document_feature_counts = {}
+        document_feature_totals = {}
+        global_document_feature_counts = {}
+        global_document_totals = {}
+        genre_sense_counts = {}
+        genre_document_totals = {}
+        genre_feature_counts = {}
+        genre_sense_feature_counts = {}
+        vocabularies = {}
+        training_keys = set()
+
         def predict(self, example, supplied_graph, **options):
             captured.update(options)
             assert supplied_graph is graph
