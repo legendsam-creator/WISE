@@ -50,7 +50,7 @@ _AUX_QUESTION_START = frozenset({
     "am", "is", "are", "was", "were", "do", "does", "did", "have", "has",
     "had", "can", "could", "may", "might", "must", "shall", "should", "will", "would",
 })
-_QUOTE_PAIRS = (("\"", "\""), ("“", "”"), ("‘", "’'))
+_QUOTE_PAIRS = (("\"", "\""), ("“", "”"), ("‘", "’"))
 _HARD_BOUNDARIES = frozenset({".", "!", "?", ";", ":"})
 
 
@@ -229,6 +229,8 @@ def _compatible_antecedent(
         "entity_type:group", "entity_type:organisation", "entity_type:organization",
         "entity_type:company", "entity_type:team", "entity_type:collection",
     })
+    if pronoun in _REFLEXIVE_PRONOUNS:
+        return True, 0.16, "reflexive_candidate_requires_local_binding_check"
     if pronoun in _PERSON_PRONOUNS:
         if not person:
             return False, 0.0, "person_pronoun_requires_person_evidence"
@@ -256,8 +258,6 @@ def _compatible_antecedent(
         return True, 0.10, "demonstrative_reference_candidate"
     if pronoun in {"who", "whom", "whose"}:
         return person, 0.16 if person else 0.0, "relative_person_candidate"
-    if pronoun in _REFLEXIVE_PRONOUNS:
-        return True, 0.16, "reflexive_candidate_requires_local_binding_check"
     return False, 0.0, "not_a_resolvable_third_person_reference"
 
 
@@ -325,8 +325,7 @@ def _candidate_coreference(
             len(eligible) == 1
             and best_score >= 0.78
             and (
-                pronoun in _NONPERSON_PRONOUNS
-                or pronoun in {"this", "that"}
+                pronoun in {"it", "its", "this", "that"}
                 or gender_verified
             )
         )
@@ -395,8 +394,16 @@ def _clause_links(
             relation = "concessive_clause_candidate"
         elif marker in _TEMPORAL:
             relation = "temporal_clause_candidate"
+        elif marker in {"who", "whom", "whose", "which"} and upos in {"PRON", "DET"}:
+            relation = "relative_clause_candidate"
         elif marker in _COMPLEMENT and upos in {"SCONJ", "PRON", "DET"}:
-            relation = "complement_clause_candidate"
+            previous = rows[position - 1] if position > 0 else None
+            previous_upos = str(getattr(previous, "upos", "")).upper() if previous is not None else ""
+            relation = (
+                "relative_clause_candidate"
+                if previous_upos in {"NOUN", "PROPN"}
+                else "complement_clause_candidate"
+            )
         elif marker in {"and", "but", "or", "nor", "yet"} and upos == "CCONJ":
             relation = "coordinate_clause_candidate"
         elif marker == "to" and upos == "ADP" and position + 1 < len(rows):
@@ -408,6 +415,14 @@ def _clause_links(
 
         left = _nearest_event(token, event_tokens, left=True)
         right = _nearest_event(token, event_tokens, left=False)
+        if marker == "if" and left is not None:
+            left_event = next((event for event in meaning.events if event.event_id == left[0]), None)
+            left_predicate = next(
+                (item for item in meaning.predicates if left_event and item.predicate_id == left_event.predicate_id),
+                None,
+            )
+            if left_predicate is not None and left_predicate.lemma.casefold() in _REPORTING:
+                relation = "embedded_polar_question_candidate"
         if left is None or right is None:
             # Fronted adverbial clauses reverse surface order: subordinate first,
             # then matrix clause. The two nearest following events are only
@@ -538,7 +553,12 @@ def _quote_spans(text: str) -> list[tuple[int, int]]:
     return sorted(set(spans))
 
 
-def _classify_text_act(text: str, tokens: Sequence[object]) -> tuple[str, float]:
+def _classify_text_act(
+    text: str,
+    tokens: Sequence[object],
+    *,
+    source_text: str | None = None,
+) -> tuple[str, float]:
     stripped = text.strip()
     if not stripped:
         return "unknown", 0.40
@@ -546,7 +566,8 @@ def _classify_text_act(text: str, tokens: Sequence[object]) -> tuple[str, float]
         return "question", 0.96
     rows = _token_rows(tokens)
     first = rows[0] if rows else None
-    first_word = _surface(first, text).casefold() if first is not None else ""
+    token_source = text if source_text is None else source_text
+    first_word = _surface(first, token_source).casefold() if first is not None else ""
     if first_word in _WH_WORDS or first_word in _AUX_QUESTION_START:
         if first_word in _WH_WORDS or len(rows) >= 2:
             return "question", 0.72
@@ -557,14 +578,9 @@ def _classify_text_act(text: str, tokens: Sequence[object]) -> tuple[str, float]
     if first_word == "please" and len(rows) > 1:
         return "command", 0.82
     if first is not None and str(getattr(first, "upos", "")).upper() == "VERB":
-        has_subject = any(
-            item.grammatical_role in {"nsubj", "nsubj:pass", "csubj"}
-            for event in () for item in event.participants
-        )
-        # The upstream transfer representation does not expose a full
-        # imperative mood tag. Initial bare verbs are therefore commands only
-        # as moderate-confidence candidates.
-        return "command", 0.62 if not has_subject else 0.50
+        # Initial bare verbs are moderate-confidence command candidates. The
+        # upstream transfer representation does not expose imperative mood.
+        return "command", 0.62
     return "statement", 0.78
 
 
@@ -622,7 +638,9 @@ def _speech_acts(
             token for token in tokens
             if int(token.start) >= start and int(token.end) <= end
         ]
-        quote_act, quote_confidence = _classify_text_act(quote_text, quote_tokens)
+        quote_act, quote_confidence = _classify_text_act(
+            quote_text, quote_tokens, source_text=text
+        )
         contained_events = tuple(sorted(
             event_id for event_id, token in event_tokens.items()
             if int(token.start) >= start and int(token.end) <= end
