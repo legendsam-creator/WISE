@@ -438,7 +438,11 @@ class InstructionSlotTagger:
                     self.type_model.predict(_span_type_context(mention)),
                 ))
 
-        threshold_grid = (-2.0, -1.0, -0.5, 0.0, 0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0)
+        threshold_grid = (
+            -2.0, -1.0, -0.5, 0.0, 0.5, 1.0, 2.0, 3.0, 4.0, 6.0,
+            8.0, 10.0, 12.0, 15.0, 20.0, 30.0, 40.0, 50.0,
+        )
+        threshold_sweep = []
         best_passing = None
         best_fallback = None
         for outside_bias in threshold_grid:
@@ -452,6 +456,10 @@ class InstructionSlotTagger:
                     (row_index, span.start, span.end) for span, _ in spans
                 )
             metrics = _span_metrics(predicted_boundaries, gold_boundaries)
+            threshold_sweep.append({
+                "outside_bias": outside_bias,
+                **metrics,
+            })
             candidate = (
                 metrics["f1"], metrics["precision"], metrics["recall"],
                 -outside_bias, outside_bias, metrics,
@@ -539,6 +547,7 @@ class InstructionSlotTagger:
                 "precision_target": self.target_boundary_precision,
                 "precision_target_met": self.boundary_gate_passed,
                 "minimum_support": self.min_calibration_support,
+                "threshold_sweep": threshold_sweep,
             },
             "slot_type": {
                 "accepted": type_count,
