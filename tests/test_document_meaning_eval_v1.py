@@ -49,3 +49,41 @@ def test_heldout_loader_rejects_duplicate_document_ids(tmp_path):
                     encoding="utf-8")
     with pytest.raises(ValueError, match="duplicate document_id"):
         _read_test_jsonl(path)
+
+
+def test_gum_prior_coreference_metric_excludes_candidate_only_cataphora(monkeypatch):
+    from types import SimpleNamespace
+    import benchmarks.document_meaning_eval_v1 as evaluation
+
+    mention = SimpleNamespace(mention_id="m-she", start=0, end=3)
+    meaning = SimpleNamespace(
+        utterance_id="u1", text="She spoke, Mary left.",
+        mentions=(mention,), events=(), predicates=(),
+    )
+    link = SimpleNamespace(
+        source_utterance_id="u1", source_mention_id="m-she",
+        target_utterance_id="u1", target_mention_id="m-mary",
+        relation="cataphora_candidate", rank=1,
+    )
+    document = SimpleNamespace(
+        discourse_references=(link,), clauses=(), speech_acts=(),
+    )
+    monkeypatch.setattr(
+        evaluation, "build_utterance_meaning_v2",
+        lambda text, analyzer, utterance_id: meaning,
+    )
+    monkeypatch.setattr(
+        evaluation, "compose_document",
+        lambda meanings, document_id, paragraph_breaks: document,
+    )
+
+    report = evaluation.evaluate(({
+        "document_id": "doc-1", "split": "test",
+        "source": "human annotation", "annotator_id": "annotator-1",
+        "utterances": [{"text": meaning.text}],
+    },), analyzer=object())
+
+    assert report["coreference"]["predicted"] == 0
+    assert report["coreference_error_categories"][
+        "cataphora_candidate_links_excluded_from_prior_coreference_scoring"
+    ] == 1
