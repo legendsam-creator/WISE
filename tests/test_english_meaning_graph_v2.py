@@ -154,6 +154,24 @@ def test_human_trained_predicate_role_frame_is_document_counted_and_never_select
     assert all(item.claim_status == "hypothesized" for item in candidates)
     assert meaning.events[0].status == "candidate"
     assert all(item.semantic_role == "unresolved" for item in meaning.events[0].participants)
+    role_candidate = candidates[0]
+    candidate_record = next(
+        item for item in meaning.relations
+        if item.relation_id == role_candidate.relation_id
+    )
+    referenced = {
+        evidence.evidence_id: evidence
+        for evidence in meaning.evidence
+    }
+    assert all(key in referenced for key in candidate_record.evidence_ids)
+    training_records = [
+        referenced[key] for key in candidate_record.evidence_ids
+        if referenced[key].kind == "human_role_frame_training_support"
+    ]
+    assert len(training_records) >= 2
+    assert all("doc-a" not in item.source_ref and "doc-b" not in item.source_ref
+               for item in training_records)
+    assert all(item.source_ref.startswith("masc_training_support:") for item in training_records)
 
     unseen = learner.candidates("invent", "obj", "NOUN")
     assert unseen == ()
@@ -371,3 +389,25 @@ def test_passive_subject_is_not_mislabelled_as_active_agent_and_uses_masc_frame(
         and relation.claim_status == "hypothesized"
         for relation in meaning.relations
     )
+
+
+def test_every_raw_sentence_claim_has_source_evidence_and_exact_token_spans():
+    meaning = build_utterance_meaning_v2(
+        "Nora repairs engine", _analyzer(_graph())
+    )
+    evidence = {item.evidence_id: item for item in meaning.evidence}
+    assert meaning.evidence
+    for mention in meaning.mentions:
+        assert mention.evidence_ids
+        for evidence_id in mention.evidence_ids:
+            record = evidence[evidence_id]
+            if record.start is not None:
+                assert meaning.text[record.start:record.end] == mention.surface
+    for relation in meaning.relations:
+        assert relation.evidence_ids
+        assert all(evidence_id in evidence for evidence_id in relation.evidence_ids)
+    for event in meaning.events:
+        assert event.evidence_ids
+        for participant in event.participants:
+            assert participant.evidence_ids
+    assert meaning.executable is False
