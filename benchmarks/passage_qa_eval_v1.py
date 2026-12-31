@@ -100,7 +100,7 @@ def read_records(path: Path, *, expected_split: str) -> tuple[dict, ...]:
 
 def _empty_counts() -> dict:
     return {
-        "documents": 0, "questions": 0, "answerable": 0, "unanswerable": 0,
+        "documents": 0, "questions": 0, "answerable": 0, "unanswerable": 0, "correct_decisions": 0,
         "answered": 0, "abstained": 0, "exact_correct": 0,
         "wrong_answer": 0, "missed_answer": 0,
         "false_answer_on_unanswerable": 0, "traceable_answers": 0,
@@ -114,7 +114,7 @@ def _metrics(counts: dict) -> dict:
     answerable = c["answerable"]
     unanswerable = c["unanswerable"]
     c.update({
-        "exact_accuracy_all": c["exact_correct"] / total if total else 0.0,
+        "exact_accuracy_all": c["correct_decisions"] / total if total else 0.0,
         "coverage": answered / total if total else 0.0,
         "selective_risk": c["wrong_answer"] / answered if answered else 0.0,
         "answerable_exact_match": c["exact_correct"] / answerable if answerable else 0.0,
