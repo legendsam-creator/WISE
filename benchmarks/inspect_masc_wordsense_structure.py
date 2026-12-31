@@ -249,25 +249,46 @@ def inspect_archive(path: str) -> dict:
             agreement_summaries.append(_agreement_file_summary(name, archive.read(item)))
             agreement_summaries[-1]["category"] = category
 
-        agreement_by_path = {item["path"]: item for item in agreement_summaries}
+        agreement_tables_by_key = defaultdict(list)
+        for candidate in agreement_summaries:
+            if candidate["category"] not in {
+                "per_lemma_agreement_table",
+                "multi_annotator_raw_table",
+                "masi_distance_or_adjudication",
+            }:
+                continue
+            candidate_path = PurePosixPath(candidate["path"])
+            round_name = candidate_path.parent.name.casefold()
+            lemma_name = candidate_path.stem
+            lemma_name = re.sub(r"\\.\\d+ann$", "", lemma_name, flags=re.I)
+            lemma_name = re.sub(r"\\.(?:masi|alpha-scores)$", "", lemma_name, flags=re.I)
+            agreement_tables_by_key[(round_name, lemma_name.casefold())].append(candidate)
+
         sentence_index_pairings = []
         for item in agreement_summaries:
             if item["category"] != "sentence_index_or_context_list":
                 continue
             match = re.fullmatch(
-                r"(round\d+(?:\.\d+)?)-(.+)-sentences\.txt",
+                r"(round\\d+(?:\\.\\d+)?)-(.+)-sentences\\.txt",
                 PurePosixPath(item["path"]).name,
                 re.I,
             )
             if not match:
                 continue
-            round_id, lemma = match.group(1), match.group(2)
-            table_path = str(PurePosixPath(item["path"]).parent / f"{lemma}.txt")
-            table = agreement_by_path.get(table_path)
-            if table is None:
-                status = "agreement_table_missing"
-                table_rows = None
-            else:
+            round_id, lemma = match.group(1).casefold(), match.group(2).casefold()
+            tables = agreement_tables_by_key.get((round_id, lemma), [])
+            if not tables:
+                sentence_index_pairings.append({
+                    "round": round_id,
+                    "lemma": lemma,
+                    "sentence_index_file": item["path"],
+                    "agreement_table_file": None,
+                    "sentence_index_rows": item["nonempty_line_count"],
+                    "agreement_table_rows": None,
+                    "status": "agreement_table_missing",
+                })
+                continue
+            for table in tables:
                 table_rows = table["nonempty_line_count"]
                 delta = table_rows - item["nonempty_line_count"]
                 if delta == 0:
@@ -276,15 +297,15 @@ def inspect_archive(path: str) -> dict:
                     status = "row_count_matches_with_possible_annotator_header"
                 else:
                     status = "row_count_mismatch"
-            sentence_index_pairings.append({
-                "round": round_id,
-                "lemma": lemma,
-                "sentence_index_file": item["path"],
-                "agreement_table_file": table_path if table else None,
-                "sentence_index_rows": item["nonempty_line_count"],
-                "agreement_table_rows": table_rows,
-                "status": status,
-            })
+                sentence_index_pairings.append({
+                    "round": round_id,
+                    "lemma": lemma,
+                    "sentence_index_file": item["path"],
+                    "agreement_table_file": table["path"],
+                    "sentence_index_rows": item["nonempty_line_count"],
+                    "agreement_table_rows": table_rows,
+                    "status": status,
+                })
 
         doc_summaries = [
             _documentation_excerpt(item.filename, archive.read(item))
