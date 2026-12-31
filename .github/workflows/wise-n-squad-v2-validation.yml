@@ -76,7 +76,9 @@ jobs:
           grep -q "Attribution-ShareAlike 4.0 International" data/external/ewt/LICENSE.txt
           test "$(wc -c < data/external/ewt/train.conllu)" -gt 1000000
           curl --fail --location --retry 3 --silent --show-error "https://rajpurkar.github.io/SQuAD-explorer/dataset/dev-v2.0.json" -o /tmp/wise-squad/dev-v2.0.json
-          test "$(wc -c < /tmp/wise-squad/dev-v2.0.json)" -gt 10000000
+          test -s /tmp/wise-squad/dev-v2.0.json
+          wc -c /tmp/wise-squad/dev-v2.0.json
+          python -c 'import json; p=json.load(open("/tmp/wise-squad/dev-v2.0.json", encoding="utf-8")); assert isinstance(p.get("data"), list) and p["data"], "SQuAD JSON has no data array"'
       - name: Export trained graph-free compact analyzer
         run: |
           python -m benchmarks.export_compact_analyzer_v1 \
