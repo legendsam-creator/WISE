@@ -104,6 +104,14 @@ def test_wordnet_senses_and_relations_remain_candidates_not_assertions():
         item for item in meaning.relations if item.label == "candidate_sense"
     ]
     assert candidate_sense_edges
+    evidence = {item.evidence_id: item for item in meaning.evidence}
+    assert engine.candidates
+    assert all(item.evidence_ids for item in engine.candidates)
+    assert all(
+        evidence[evidence_id].kind == "wordnet_sense_candidate"
+        for candidate in engine.candidates
+        for evidence_id in candidate.evidence_ids
+    )
     assert all(item.claim_status == "hypothesized" for item in meaning.relations)
     assert any(item.label == "hypernym" for item in meaning.relations)
     assert meaning.executable is False
