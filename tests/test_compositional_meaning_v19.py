@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from wise_n.compositional_meaning_v19 import (
     CompositionalMeaningEngine,
     DerivationalAffixLearner,
@@ -8,6 +10,8 @@ from wise_n.compositional_meaning_v19 import (
 )
 from wise_n.linguistic_analysis_v15 import MorphemeRuleLearner
 from wise_n.word_sense_v16 import WordSenseExample
+from wise_n.semantic_ir import COMPOSITIONAL_MEANING_PREDICTION_SCHEMA, SemanticFrame
+from wise_n.unified import UnsupportedTaskError, WorldTaskExecutor
 from wise_n.wordnet_semantics_v15 import (
     LexicalEntry,
     LexicalSense,
@@ -262,3 +266,84 @@ def test_adjective_satellite_senses_are_included_in_adjective_candidates():
     assert {item.synset_id for item in result.candidates} == {
         "bright-common", "bright-satellite"
     }
+
+
+
+def test_selected_compositional_meaning_maps_to_non_executable_semantic_frame():
+    graph = _graph()
+    training = _bank_training(graph)
+    model, _ = fit_meaning_evidence_model(training, graph)
+    engine = CompositionalMeaningEngine(graph, evidence_model=model)
+    analysis = engine.analyse(
+        "bank",
+        "The financial institution approved the loan and manages customer deposits.",
+        "n",
+        document_id="frame-finance-heldout",
+    )
+
+    frame = analysis.to_semantic_frame(
+        surface="bank", start=4, end=8
+    )
+
+    assert frame.task_schema == COMPOSITIONAL_MEANING_PREDICTION_SCHEMA
+    assert frame.executable is False
+    assert frame.task["status"] == "selected"
+    assert frame.task["selected_candidate_id"] == analysis.decision.selected_view_id
+    assert frame.task["selection_policy"]["minimum_posterior_probability"] == 0.75
+    assert frame.task["selection_policy"]["minimum_margin"] == 0.20
+    assert frame.evidence[0].surface == "bank"
+    assert frame.evidence[0].label.startswith("meaning_candidate:")
+    with pytest.raises(UnsupportedTaskError):
+        WorldTaskExecutor().execute(frame, object())
+
+
+def test_ambiguous_compositional_meaning_maps_to_unresolved_not_selected_evidence():
+    graph = _graph()
+    analysis = CompositionalMeaningEngine(graph).analyse("bank", "", "n")
+    frame = analysis.to_semantic_frame(surface="bank", start=10, end=14)
+
+    assert frame.task["status"] == "ambiguous"
+    assert frame.task["selected_candidate_id"] is None
+    assert frame.evidence == ()
+    assert len(frame.unresolved) == 1
+    assert frame.unresolved[0].reason == "compositional_meaning_ambiguous"
+    assert frame.executable is False
+
+
+def test_semantic_frame_revalidates_lse_selection_policy_instead_of_trusting_selected_flag():
+    graph = _graph()
+    training = _bank_training(graph)
+    model, _ = fit_meaning_evidence_model(training, graph)
+    analysis = CompositionalMeaningEngine(
+        graph, evidence_model=model
+    ).analyse(
+        "bank",
+        "The financial institution approved the loan and manages customer deposits.",
+        "n",
+    )
+    frame = analysis.to_semantic_frame()
+    task = frame.to_dict()["task"]
+    task["selection_policy"]["minimum_posterior_probability"] = 1.0
+
+    with pytest.raises(ValueError, match="does not satisfy"):
+        SemanticFrame(
+            task=task,
+            source="test",
+            confidence=frame.confidence,
+            evidence=frame.evidence,
+            unresolved=frame.unresolved,
+        )
+
+
+def test_semantic_frame_round_trip_preserves_abstention_and_candidate_alternatives():
+    graph = _graph()
+    analysis = CompositionalMeaningEngine(graph).analyse("bank", "", "n")
+    frame = analysis.to_semantic_frame(surface="bank", start=0, end=4)
+
+    restored = SemanticFrame.from_dict(frame.to_dict())
+
+    assert restored.task == frame.task
+    assert restored.task["selected_candidate_id"] is None
+    assert len(restored.task["ranked_candidates"]) == 2
+    assert restored.unresolved == frame.unresolved
+    assert restored.executable is False
