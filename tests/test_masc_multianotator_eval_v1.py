@@ -432,13 +432,13 @@ def test_round_readme_lookup_and_mapping_support_real_masc_header_variants():
         "MASC/masc_wordsense/data/IAA/round3/README.data.round3": (
             b"annotators: 107, 108, 105\n"
             b"senses,chance-n:\n"
-            b"masc_sense_id | wn_sensenum | wn_sense\n"
-            b"1 | 2 | first gloss\n"
-            b"2 | 5 | second gloss\n"
-            b"999 | 999 | GLOB\n"
-            b"senses cool-j:\n"
-            b"masc_sense_id | wn_sensenum | wn_sense\n"
-            b"1 | 3 | cool gloss\n"
+            b"masc_sense_id\\t|\\twn_sensenum\\t|\\twn_sense\\n"
+            b"1\\t|\\t2\\t|\\tfirst gloss\\n"
+            b"2\\t|\\t5\\t|\\tsecond gloss\\n"
+            b"999\\t|\\t999\\t|\\tGLOB\\n"
+            b"senses cool-j:\\n"
+            b"masc_sense_id\\t|\\twn_sensenum\\t|\\twn_sense\\n"
+            b"1\\t|\\t3\\t|\\tcool gloss\\n"
         )
     }
     raters, maps = parser._readme_metadata(
@@ -483,3 +483,10 @@ def test_inspector_pairs_annotator_suffixed_tables_with_sentence_indexes():
     }
     exported = json.dumps(report)
     assert "opaque sentence context" not in exported
+
+
+
+def test_readme_fields_prioritize_pipe_delimiter_over_tab_alignment():
+    assert parser._readme_fields("1\\t|\\t4\\t|\\tfirst sense gloss") == [
+        "1", "4", "first sense gloss"
+    ]
