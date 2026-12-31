@@ -646,6 +646,7 @@ def build_utterance_meaning_v2(
                     kind="wordnet_synset_candidate",
                     source=f"OpenEnglishWordNet:{graph.version}",
                     confidence=None,
+                    evidence_ids=(sense_evidence,),
                 ))
                 synset_node = concept_node(candidate.sense.synset_id)
                 add_relation(
@@ -751,6 +752,7 @@ def build_utterance_meaning_v2(
                         kind="semcor_contextual_sense_candidate",
                         source="WISE.WordSensePrediction.v1",
                         confidence=None,
+                        evidence_ids=(model_evidence_id,),
                     ))
                 add_relation(
                     mention_id, "candidate_sense_contextual_model",
