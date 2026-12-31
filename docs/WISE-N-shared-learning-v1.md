@@ -186,3 +186,47 @@ A further integration gate remains for MASC's original GrAF PropBank files and
 additional MASC coreference/discourse layers. The adapter in this version
 targets the MASC-CONLL dependency + predicate-indexed semantic-role release;
 it does not claim to cover every MASC annotation package.
+
+
+## Pinned real-corpus experiment runner
+
+`benchmarks/run_corpus_shared_learning_v1.py` and
+`.github/workflows/wise-n-corpus-shared-learning-v1.yml` provide a reproducible
+real-release import and development-comparison run. The workflow fetches pinned
+SemCor, Open English WordNet 2026, UD English-EWT, MASC-CONLL and GUM V12.2.0
+inputs; it verifies the SemCor and GUM commits and checksums the WordNet and
+MASC assets. UD train/dev/test document IDs are checked for overlap. UD test
+content is only scanned for `# newdoc id` markers to report the reserved
+document count; no test tokens, heads, relations or labels are imported.
+
+MASC-CONLL has no universal official split manifest in the selected archive.
+This experiment therefore applies a fixed SHA-256 document split
+(`WISE-MASC-CONLL-document-split-v1`, 70/15/15) to archive document paths.
+The split rule is deterministic and the chosen test documents are never read
+beyond their archive names. GUM uses the pinned upstream `splits.md` manifest.
+SemCor reuses the previously established SHA-256 Brown-document assignment;
+test filenames are counted but their YAML is never opened.
+
+The runner streams each train/dev source into SQLite in batches, fits one
+WISE adapter and one transparent training-only baseline per objective, and
+validates both on document-disjoint development examples. It records document
+counts, imported-example counts, train/dev coverage, accuracy, coverage,
+selective accuracy and selective error rate. It does not promote a model, load
+or score test annotations, or export corpus text. Only aggregate report JSON is
+uploaded by CI. The workflow has a 2 GiB process virtual-memory limit.
+
+Invocation is available in the workflow, or locally with:
+
+    python -m benchmarks.run_corpus_shared_learning_v1 \
+      --semcor-root /path/to/semcor/data \
+      --wordnet /path/to/english-wordnet-2026.xml.gz \
+      --ud-train /path/to/en_ewt-ud-train.conllu \
+      --ud-dev /path/to/en_ewt-ud-dev.conllu \
+      --ud-test /path/to/en_ewt-ud-test.conllu \
+      --masc-conll-archive /path/to/masc-conll.zip \
+      --gum-root /path/to/gum \
+      --output results/wise-real-corpus-report.json
+
+This workflow is the execution path for the pinned real data. Synthetic importer
+tests do not substitute for the full-corpus report, and corpus import success
+must not be reported until the workflow artifact contains a completed run.

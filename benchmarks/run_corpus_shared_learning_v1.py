@@ -96,6 +96,21 @@ def _iter_ud_documents(path: Path) -> Iterator[tuple[str, str]]:
         yield current_id, "".join(current)
 
 
+def _reserved_ud_document_ids(path: Path) -> tuple[str, ...]:
+    """Count only #newdoc identifiers; do not parse held-out tokens or labels."""
+    ids = []
+    with path.open("r", encoding="utf-8") as stream:
+        for line in stream:
+            if line.startswith("# newdoc id = "):
+                value = line.split("=", 1)[1].strip()
+                if not value:
+                    raise ValueError("empty reserved UD test document ID")
+                ids.append(value)
+    if not ids or len(ids) != len(set(ids)):
+        raise ValueError("reserved UD test document IDs are empty or duplicated")
+    return tuple(ids)
+
+
 def _read_semcor(root: Path, store: LearningStore) -> dict[str, Any]:
     try:
         import yaml
@@ -160,9 +175,10 @@ def _read_semcor(root: Path, store: LearningStore) -> dict[str, Any]:
 
 
 def _read_ud(
-    train_path: Path, dev_path: Path, store: LearningStore,
+    train_path: Path, dev_path: Path, test_path: Path, store: LearningStore,
 ) -> dict[str, Any]:
     documents = {"train": set(), "dev": set()}
+    reserved_test_documents = set(_reserved_ud_document_ids(test_path))
     objective_counts = {"train": Counter(), "dev": Counter()}
     sentence_counts = Counter()
     token_counts = Counter()
@@ -191,6 +207,10 @@ def _read_ud(
     overlap = documents["train"].intersection(documents["dev"])
     if overlap:
         raise ValueError(f"UD train/dev share {len(overlap)} source documents")
+    if documents["train"].intersection(reserved_test_documents):
+        raise ValueError("UD train and reserved test document IDs overlap")
+    if documents["dev"].intersection(reserved_test_documents):
+        raise ValueError("UD development and reserved test document IDs overlap")
     if not documents["train"] or not documents["dev"]:
         raise ValueError("UD EWT train or development document set is empty")
     return {
@@ -198,6 +218,7 @@ def _read_ud(
         "license": "CC BY-SA 4.0 annotations; source text retains source-specific rights",
         "documents": {
             "train": len(documents["train"]), "dev": len(documents["dev"]),
+            "test_reserved_ids_only": len(reserved_test_documents),
         },
         "sentences": {
             "train": sentence_counts["train"], "dev": sentence_counts["dev"],
@@ -213,6 +234,7 @@ def _read_ud(
         },
         "negative_candidate_budget": 1,
         "test_split_imported": False,
+        "test_document_handling": "counted #newdoc IDs only; no tokens, heads, labels, or examples read",
         "annotation_boundary": (
             "UD DEPREL is grammatical syntax, not semantic-role supervision."
         ),
@@ -476,14 +498,14 @@ def _objective_comparisons(
 
 
 def run(
-    *, semcor_root: Path, wordnet_path: Path, ud_train: Path, ud_dev: Path,
+    *, semcor_root: Path, wordnet_path: Path, ud_train: Path, ud_dev: Path, ud_test: Path,
     masc_archive: Path, gum_root: Path, output_path: Path,
 ) -> dict[str, Any]:
     output_path.parent.mkdir(parents=True, exist_ok=True)
     store = LearningStore(output_path.with_suffix(".sqlite3"))
     try:
         semcor_report = _read_semcor(semcor_root, store)
-        ud_report = _read_ud(ud_train, ud_dev, store)
+        ud_report = _read_ud(ud_train, ud_dev, ud_test, store)
         masc_report = _read_masc(masc_archive, store)
         gum_report = _read_gum(gum_root, store)
 
@@ -552,13 +574,14 @@ def main() -> None:
     parser.add_argument("--wordnet", type=Path, required=True)
     parser.add_argument("--ud-train", type=Path, required=True)
     parser.add_argument("--ud-dev", type=Path, required=True)
+    parser.add_argument("--ud-test", type=Path, required=True)
     parser.add_argument("--masc-conll-archive", type=Path, required=True)
     parser.add_argument("--gum-root", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     report = run(
         semcor_root=args.semcor_root, wordnet_path=args.wordnet,
-        ud_train=args.ud_train, ud_dev=args.ud_dev,
+        ud_train=args.ud_train, ud_dev=args.ud_dev, ud_test=args.ud_test,
         masc_archive=args.masc_conll_archive, gum_root=args.gum_root,
         output_path=args.output,
     )

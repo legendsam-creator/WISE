@@ -42,13 +42,13 @@ def test_ud_document_iterator_preserves_newdoc_groups(tmp_path: Path):
     path.write_text(
         "# newdoc id = source-document-A\n"
         "# sent_id = source-document-A-0001\n"
-        "1\\tAlice\\tAlice\\tPROPN\\tNNP\\tNumber=Sing\\t2\\tnsubj\\t_\\t_\\n"
-        "2\\tarrived\\tarrive\\tVERB\\tVBD\\tTense=Past\\t0\\troot\\t_\\t_\\n"
+        "1\tAlice\tAlice\tPROPN\tNNP\tNumber=Sing\t2\tnsubj\t_\t_\\n"
+        "2\tarrived\tarrive\tVERB\tVBD\tTense=Past\t0\troot\t_\t_\\n"
         "\\n"
         "# newdoc id = source-document-B\n"
         "# sent_id = source-document-B-0001\n"
-        "1\\tBen\\tBen\\tPROPN\\tNNP\\tNumber=Sing\\t2\\tnsubj\\t_\\t_\\n"
-        "2\\tleft\\tleave\\tVERB\\tVBD\\tTense=Past\\t0\\troot\\t_\\t_\\n"
+        "1\tBen\tBen\tPROPN\tNNP\tNumber=Sing\t2\tnsubj\t_\t_\\n"
+        "2\tleft\tleave\tVERB\tVBD\tTense=Past\t0\troot\t_\t_\\n"
         "\\n",
         encoding="utf-8",
     )
@@ -57,6 +57,24 @@ def test_ud_document_iterator_preserves_newdoc_groups(tmp_path: Path):
         "source-document-A", "source-document-B",
     ]
     assert all("# sent_id =" in item[1] for item in docs)
+
+
+def test_reserved_ud_counter_reads_document_markers_only(tmp_path: Path):
+    from benchmarks.run_corpus_shared_learning_v1 import _reserved_ud_document_ids
+
+    path = tmp_path / "heldout.conllu"
+    path.write_text(
+        "# newdoc id = heldout-A\n"
+        "# sent_id = heldout-A-0001\n"
+        "1\\tFORM-MUST-NOT-BE-READ\\tLEMMA\\tNOUN\\t_\\t_\\t0\\troot\\t_\\t_\n"
+        "\n"
+        "# newdoc id = heldout-B\n"
+        "# sent_id = heldout-B-0001\n"
+        "1\\tOTHER-FORM\\tOTHER-LEMMA\\tVERB\\t_\\t_\\t0\\troot\\t_\\t_\n"
+        "\n",
+        encoding="utf-8",
+    )
+    assert _reserved_ud_document_ids(path) == ("heldout-A", "heldout-B")
 
 
 def test_semcor_baseline_is_lemma_and_pos_conditioned_mfs():
