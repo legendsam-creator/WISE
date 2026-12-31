@@ -69,7 +69,8 @@ def test_discovered_span_model_trains_on_generated_spans():
             train[0], 1, max_span_tokens=3
         ) if (start, end) == (2, 4)
     )
-    assert model.predict(candidate).ranked_roles
+    assert model.predict(candidate).top_role == "A1"
+    assert model.summary()["class_prior"] == "uniform_balanced"
 
 
 def test_discovered_span_model_rejects_validation_training_data():
