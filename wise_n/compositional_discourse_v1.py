@@ -112,6 +112,40 @@ def _event_token_map(meaning: UtteranceMeaning, tokens: Sequence[object]) -> dic
             token for token in tokens
             if int(token.start) < mention.end and int(token.end) > mention.start
         ]
+        verbal_matches = [
+            token for token in matches
+            if str(getattr(token, "upos", "")).upper() in {"VERB", "AUX"}
+        ]
+        if verbal_matches:
+            matches = verbal_matches
+        elif not matches:
+            # A predicate mention can occasionally be shifted by upstream
+            # mention alignment or tokenization. Recover only from an exact
+            # lemma match on a verbal token, and abstain when two occurrences
+            # are equally plausible. This is a span-recovery path, not a
+            # nearest-word guess.
+            lemma = str(predicate.lemma or "").casefold()
+            candidates = [
+                token for token in tokens
+                if str(getattr(token, "upos", "")).upper() in {"VERB", "AUX"}
+                and str(getattr(token, "lemma", "")).casefold() == lemma
+            ]
+            if candidates:
+                ranked = sorted(
+                    candidates,
+                    key=lambda token: (
+                        abs(int(token.start) - mention.start),
+                        abs(int(token.end) - mention.end),
+                        int(token.index),
+                    ),
+                )
+                if len(ranked) == 1:
+                    matches = ranked
+                else:
+                    first_distance = abs(int(ranked[0].start) - mention.start)
+                    second_distance = abs(int(ranked[1].start) - mention.start)
+                    if second_distance - first_distance >= 2:
+                        matches = ranked[:1]
         if matches:
             result[event.event_id] = min(
                 matches,
