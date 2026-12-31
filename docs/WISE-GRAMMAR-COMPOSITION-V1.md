@@ -33,6 +33,13 @@ inference bounds belong to a later measured deployment profile.
 
 - `build_grammar_attachment_forest(forest, analysis)`
 - `compose_grammar_meaning(meaning, analysis, forest)`
+- `parse_and_compose_grammar_meaning(parser, meaning, analysis)`
+
+The one-call entry point runs the already-fitted WISE chart parser with the
+supplied source-aligned transfer analysis and returns both the packed forest
+and its composition result. The public classes and functions are exposed
+lazily through `wise_n` so the older import paths do not eagerly load the
+chart-parser research modules.
 
 The attachment forest extracts function-marked parent/child hypotheses from
 all retained chart alternatives. Every candidate keeps its supporting
