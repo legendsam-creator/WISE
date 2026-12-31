@@ -8,6 +8,8 @@ from wise_n.compositional_meaning_v19 import (
     build_meaning_training_examples,
     fit_meaning_evidence_model,
     transferable_gloss_scores,
+    transferable_context_scores,
+    unique_transfer_winner,
 )
 from wise_n.linguistic_analysis_v15 import MorphemeRuleLearner
 from wise_n.word_sense_v16 import WordSenseExample
@@ -32,6 +34,7 @@ def _graph() -> WordNetLexicalGraph:
         LexicalEntry("work-v", "work", "v"),
         LexicalEntry("worker-n", "worker", "n"),
         LexicalEntry("bright-a", "bright", "a"),
+        LexicalEntry("drama-n", "drama", "n"),
     ]
     senses = [
         LexicalSense("bank-finance", None, "bank-n", "bank", "n", "bank-finance"),
@@ -46,6 +49,7 @@ def _graph() -> WordNetLexicalGraph:
         LexicalSense("worker-agent", None, "worker-n", "worker", "n", "worker-agent"),
         LexicalSense("bright-common", None, "bright-a", "bright", "a", "bright-common"),
         LexicalSense("bright-satellite", None, "bright", "bright", "s", "bright-satellite"),
+        LexicalSense("drama-sense", None, "drama-n", "drama", "n", "drama-concept"),
     ]
     synsets = [
         WordNetSynset("bank-finance", "n", None,
@@ -72,6 +76,8 @@ def _graph() -> WordNetLexicalGraph:
                       ("giving out or reflecting much light",), (), ("bright-a",)),
         WordNetSynset("bright-satellite", "s", None,
                       ("intelligent and quick to learn",), (), ("bright",)),
+        WordNetSynset("drama-concept", "n", None,
+                      ("theatrical performance acted by actors on stage",), (), ("drama-n",)),
     ]
     relations = [
         WordNetRelation("teacher-agent", "teach-action", "agent", "sense", "sense"),
@@ -405,3 +411,25 @@ def test_transfer_features_are_trained_and_no_context_still_abstains():
     )
     assert result.decision.selected_view_id is None
     assert result.status in {"ambiguous", "abstained"}
+
+
+
+def test_semantic_context_ranker_expands_monosemous_anchors_and_abstains_on_ties():
+    graph = _graph()
+    engine = CompositionalMeaningEngine(graph)
+    candidates = engine._derivational_candidates(
+        "replay", "v", frozenset({"drama"})
+    )
+
+    scores = transferable_context_scores(
+        graph, candidates, frozenset({"drama"}), ("p:n:drama",)
+    )
+
+    assert scores["morph:re:repetition:play-performance"] > scores[
+        "morph:re:repetition:play-activity"
+    ]
+    assert unique_transfer_winner(scores) == "morph:re:repetition:play-performance"
+    assert unique_transfer_winner({"left": 0.2, "right": 0.2}) is None
+    no_context = transferable_context_scores(graph, candidates, frozenset())
+    assert unique_transfer_winner(no_context) is None
+    assert all(value == 0.0 for value in no_context.values())
