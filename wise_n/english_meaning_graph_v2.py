@@ -639,12 +639,15 @@ def build_utterance_meaning_v2(
             return ()
         return tuple(sorted(
             (
-                key,
-                tuple(sorted(value.items()))
-                if hasattr(value, "items") else tuple(sorted(value)),
-            )
-            for key, value in mapping.items()
-        , key=lambda item: repr(item[0])))
+                (
+                    key,
+                    tuple(sorted(value.items()))
+                    if hasattr(value, "items") else tuple(sorted(value)),
+                )
+                for key, value in mapping.items()
+            ),
+            key=lambda item: repr(item[0]),
+        ))
 
     morphology = getattr(analyzer, "morphology", None)
     morphology_state = (
@@ -660,9 +663,12 @@ def build_utterance_meaning_v2(
         )),
         counter_mapping_snapshot(getattr(morphology, "_exact_lemmas", {})),
         tuple(sorted(
-            (key, tuple(sorted(values)))
-            for key, values in getattr(morphology, "_pairs", {}).items()
-        , key=lambda item: repr(item[0]))),
+            (
+                (key, tuple(sorted(values)))
+                for key, values in getattr(morphology, "_pairs", {}).items()
+            ),
+            key=lambda item: repr(item[0]),
+        )),
     )
     analyzer_state = (
         int(getattr(analyzer, "training_sentences", 0)),
@@ -711,9 +717,12 @@ def build_utterance_meaning_v2(
             counter_mapping_snapshot(getattr(sense_disambiguator, "genre_feature_counts", {})),
             counter_mapping_snapshot(getattr(sense_disambiguator, "genre_sense_feature_counts", {})),
             tuple(sorted(
-                (key, tuple(sorted(values)))
-                for key, values in getattr(sense_disambiguator, "vocabularies", {}).items()
-            , key=lambda item: repr(item[0]))),
+                (
+                    (key, tuple(sorted(values)))
+                    for key, values in getattr(sense_disambiguator, "vocabularies", {}).items()
+                ),
+                key=lambda item: repr(item[0]),
+            )),
             tuple(sorted(getattr(sense_disambiguator, "training_keys", ()), key=repr)),
             tuple(sorted(getattr(sense_disambiguator, "fit_stats", {}).items())),
         )
