@@ -72,6 +72,19 @@ def test_unfamiliar_concept_inherits_only_supported_category_relations():
     )
     assert {"r-zm", "r-ma", "r-al"}.issubset(inherited.source_ids)
     assert {"ev-zm", "ev-ma", "ev-al"}.issubset(inherited.evidence_ids)
+    assert {item.evidence_id for item in inherited.evidence} == set(inherited.evidence_ids)
+    assert {item.relation_id for item in inherited.source_relations} == {
+        "r-zm", "r-ma", "r-al"
+    }
+    assert result.evidence_audit.referenced_evidence_count == len(meaning.evidence)
+    assert result.evidence_audit.orphan_evidence_ids == ()
+    assert "ev-zx" in result.evidence_audit.candidate_evidence_ids
+    hypothesis = next(
+        item for item in result.candidate_claims
+        if item.source_id == "r-zx"
+    )
+    assert hypothesis.source_relation is meaning.relations[-1]
+    assert hypothesis.evidence[0].evidence_id == "ev-zx"
     assert meaning.relations[-1].claim_status == "hypothesized"  # input was not mutated
 
 
@@ -312,3 +325,89 @@ def test_positive_and_negative_evidence_produces_an_explicit_conflict():
         conflict.predicate == "subclass_of" and conflict.arguments == ("a", "c")
         for conflict in result.conflicts
     )
+
+
+def test_selected_but_unknown_event_role_is_never_promoted_to_a_fact():
+    meaning = UtteranceMeaning(
+        "selected-unknown-role",
+        "Ruth gave Ben a book.",
+        mentions=(
+            MeaningMention("m-ruth-unknown", "Ruth", 0, 4),
+        ),
+        predicates=(PredicateNode("p-give-unknown", "give"),),
+        events=(
+            EventFrame(
+                "e-give-unknown", "p-give-unknown",
+                (RoleAssignment(
+                    "m-ruth-unknown", "giver", "nsubj",
+                    evidence_ids=("ev-role-unknown",),
+                ),),
+                status="selected",
+                claim_status="unknown",
+                evidence_ids=("ev-event-unknown",),
+            ),
+        ),
+        evidence=(
+            MeaningEvidence("ev-role-unknown", "role_candidate", "candidate giver role", "parser"),
+            MeaningEvidence("ev-event-unknown", "event_candidate", "candidate event", "parser"),
+        ),
+    )
+    projected = meaning_to_rule_facts(meaning)
+    assert not any(fact[0] == "semantic_role" for fact in projected.facts)
+    assert projected.semantic_roles == ()
+    candidate = next(
+        item for item in projected.candidate_claims
+        if item.kind == "semantic_role"
+    )
+    assert candidate.reason == "event_claim_not_asserted_or_inferred"
+    assert {item.evidence_id for item in candidate.evidence} == {
+        "ev-role-unknown", "ev-event-unknown"
+    }
+
+
+def test_semantic_role_requires_both_event_and_role_evidence():
+    meaning = UtteranceMeaning(
+        "missing-role-evidence",
+        "Ruth gave Ben a book.",
+        mentions=(MeaningMention("m-ruth-missing", "Ruth", 0, 4),),
+        predicates=(PredicateNode("p-give-missing", "give"),),
+        events=(
+            EventFrame(
+                "e-give-missing", "p-give-missing",
+                (RoleAssignment("m-ruth-missing", "giver", "nsubj"),),
+                status="selected",
+                claim_status="asserted",
+                evidence_ids=("ev-event-missing",),
+            ),
+        ),
+        evidence=(
+            MeaningEvidence("ev-event-missing", "human_review", "event accepted", "reviewer"),
+        ),
+    )
+    projected = meaning_to_rule_facts(meaning)
+    assert not any(fact[0] == "semantic_role" for fact in projected.facts)
+    candidate = next(
+        item for item in projected.candidate_claims
+        if item.kind == "semantic_role"
+    )
+    assert candidate.reason == "missing_role_evidence"
+
+
+def test_asserted_relation_without_evidence_remains_a_candidate():
+    meaning = UtteranceMeaning(
+        "assertion-without-evidence",
+        "",
+        entities=(EntityNode("a-no-evidence", "a"), EntityNode("b-no-evidence", "b")),
+        relations=(
+            SemanticRelation(
+                "r-no-evidence", "a-no-evidence", "subclass_of", "b-no-evidence",
+                claim_status="asserted",
+            ),
+        ),
+    )
+    projected = meaning_to_rule_facts(meaning)
+    assert projected.facts == frozenset()
+    candidate = projected.candidate_claims[0]
+    assert candidate.reason == "missing_source_evidence"
+    assert candidate.source_relation is meaning.relations[0]
+    assert candidate.evidence == ()
