@@ -24,6 +24,7 @@ def _tokens(text: str):
         "repair", "repaired", "call", "called", "ask", "asked", "wonder",
         "include", "included", "discuss", "laugh", "laughed", "run", "ran",
         "read", "bought", "buy", "underlie", "reduce", "built", "build",
+        "suggest", "improve", "acquire",
     }
     auxiliaries = {"can", "could", "will", "would", "did", "do", "does", "is", "are", "was"}
     subordinators = {"that", "if", "because", "although", "when", "while", "whether", "since", "before", "after", "until"}
@@ -915,5 +916,30 @@ def test_complement_attachment_skips_adjunct_event_without_subject():
         item.relation == "complement_clause_candidate"
         and item.source_event_id == "e-suggest-adjunct"
         and item.target_event_id == "e-improve-adjunct"
+        for item in document.clause_links
+    )
+
+
+def test_that_complement_skips_an_intervening_modifier_for_subject_bearing_clause():
+    text = "The studies suggest that, despite the difficulties in acquiring grammar, adult learners improve."
+    meaning = _meaning(
+        "u-that-with-intervening-adverbial",
+        text,
+        unresolved_mentions=(
+            ("m-studies-nested", "studies"),
+            ("m-learners-nested", "adult learners"),
+        ),
+        event_specs=(
+            ("e-suggest-nested", "suggest", "suggest", (("m-studies-nested", "nsubj"),), "asserted"),
+            ("e-acquire-nested", "acquire", "acquiring", (), "asserted"),
+            ("e-improve-nested", "improve", "improve", (("m-learners-nested", "nsubj"),), "asserted"),
+        ),
+    )
+    document = compose_document([meaning], token_sequences=[_tokens(text)])
+
+    assert any(
+        item.relation == "complement_clause_candidate"
+        and item.source_event_id == "e-suggest-nested"
+        and item.target_event_id == "e-improve-nested"
         for item in document.clause_links
     )
