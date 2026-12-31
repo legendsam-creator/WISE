@@ -9,7 +9,9 @@ on:
       - "benchmarks/human_authored_meaning_eval_v1.py"
       - "benchmarks/fetch_human_authored_eval_sources.py"
       - "benchmarks/inspect_masc_wordsense_structure.py"
+      - "benchmarks/parse_masc_multianotator_v1.py"
       - "tests/test_human_authored_meaning_eval_v1.py"
+      - "tests/test_masc_multianotator_eval_v1.py"
       - "wise_n/utterance_meaning_v1.py"
       - "docs/WISE-N-human-authored-meaning-eval-v1.md"
       - "requirements.txt"
@@ -20,7 +22,9 @@ on:
       - ".github/workflows/wise-n-human-authored-meaning-eval-v1.yml"
       - "benchmarks/human_authored_meaning_eval_v1.py"
       - "benchmarks/fetch_human_authored_eval_sources.py"
+      - "benchmarks/parse_masc_multianotator_v1.py"
       - "tests/test_human_authored_meaning_eval_v1.py"
+      - "tests/test_masc_multianotator_eval_v1.py"
       - "wise_n/utterance_meaning_v1.py"
       - "docs/WISE-N-human-authored-meaning-eval-v1.md"
       - "requirements.txt"
@@ -58,6 +62,7 @@ jobs:
         run: |
           ulimit -v 2097152
           python -m pytest -q tests/test_human_authored_meaning_eval_v1.py
+          python -m pytest -q tests/test_masc_multianotator_eval_v1.py
       - name: Run complete WISE regression suite
         run: |
           ulimit -v 2097152
@@ -75,6 +80,12 @@ jobs:
             --archive "$RUNNER_TEMP/wise-human-gold/raw/masc_wordsense.zip" \
             --report "$RUNNER_TEMP/wise-human-gold/masc-wordsense-structure.json"
           cp "$RUNNER_TEMP/wise-human-gold/masc-wordsense-structure.json" "$GITHUB_WORKSPACE/masc-wordsense-structure.json"
+      - name: Parse MASC multi-annotator judgments and agreement files
+        run: |
+          python benchmarks/parse_masc_multianotator_v1.py \
+            --archive "$RUNNER_TEMP/wise-human-gold/raw/masc_wordsense.zip" \
+            --report "$RUNNER_TEMP/wise-human-gold/masc-multianotator-report.json"
+          cp "$RUNNER_TEMP/wise-human-gold/masc-multianotator-report.json" "$GITHUB_WORKSPACE/masc-multianotator-report.json"
       - name: Upload source and annotation structure metadata only
         uses: actions/upload-artifact@v4
         with:
@@ -82,5 +93,6 @@ jobs:
           path: |
             source-inventory.json
             masc-wordsense-structure.json
+            masc-multianotator-report.json
           if-no-files-found: error
           retention-days: 14
