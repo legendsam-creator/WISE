@@ -1,0 +1,51 @@
+import json
+
+import pytest
+
+from benchmarks.document_meaning_eval_v1 import _prf, _read_test_jsonl
+
+
+def test_metric_reports_precision_recall_and_f1_separately():
+    report = _prf({("a",), ("b",)}, {("a",), ("c",)})
+    assert report["predicted"] == 2
+    assert report["gold"] == 2
+    assert report["true_positive"] == 1
+    assert report["precision"] == 0.5
+    assert report["recall"] == 0.5
+    assert report["f1"] == 0.5
+
+
+def test_heldout_loader_requires_test_only_unique_documents_and_annotator(tmp_path):
+    path = tmp_path / "heldout.jsonl"
+    path.write_text(json.dumps({
+        "document_id": "doc-a", "split": "test",
+        "source": "human annotation", "annotator_id": "annotator-1",
+        "utterances": [{"text": "Ruth arrived."}],
+    }) + "\n", encoding="utf-8")
+    records = _read_test_jsonl(path)
+    assert len(records) == 1
+    assert records[0]["document_id"] == "doc-a"
+
+
+def test_heldout_loader_rejects_training_documents(tmp_path):
+    path = tmp_path / "not-test.jsonl"
+    path.write_text(json.dumps({
+        "document_id": "doc-a", "split": "train",
+        "source": "human annotation", "annotator_id": "annotator-1",
+        "utterances": [{"text": "Ruth arrived."}],
+    }) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="test split only"):
+        _read_test_jsonl(path)
+
+
+def test_heldout_loader_rejects_duplicate_document_ids(tmp_path):
+    row = {
+        "document_id": "doc-a", "split": "test",
+        "source": "human annotation", "annotator_id": "annotator-1",
+        "utterances": [{"text": "Ruth arrived."}],
+    }
+    path = tmp_path / "duplicate.jsonl"
+    path.write_text(json.dumps(row) + "\n" + json.dumps(row) + "\n",
+                    encoding="utf-8")
+    with pytest.raises(ValueError, match="duplicate document_id"):
+        _read_test_jsonl(path)
