@@ -543,6 +543,13 @@ def _readme_metadata(files: dict[str, bytes], round_dir: str) -> tuple[list[str]
             continue
         if not inside_map:
             continue
+        stripped = line.strip()
+        if not stripped or line.lstrip().startswith("#"):
+            continue
+        # README tables use a dashed ASCII rule beneath their column header.
+        # It is formatting, not the end of the current lemma's inventory.
+        if all(ch in "|+-_=*:/ \t" for ch in stripped):
+            continue
         row = _readme_fields(line)
         if len(row) >= 2 and re.fullmatch(r"\d+", row[0]) and re.fullmatch(r"\d+", row[1]):
             source_id, wn_id = row[0], row[1]
@@ -554,7 +561,7 @@ def _readme_metadata(files: dict[str, bytes], round_dir: str) -> tuple[list[str]
                     "collocation" if source_id == "999" else "wordnet_sense"
                 ),
             }
-        elif line.strip() and not line.lstrip().startswith("#"):
+        else:
             inside_map = False
     return annotators, dict(sense_maps)
 
