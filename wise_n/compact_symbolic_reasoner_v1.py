@@ -95,3 +95,22 @@ class CompactSymbolicReasoner:
             minimum_argument_confidence=self.minimum_argument_confidence,
         )
         return self.reason_meaning(meaning)
+
+    def analyse_prepared_document(
+        self,
+        prepared_sentences: Iterable[object],
+    ):
+        """Build a document graph with clause links, cross-sentence references,
+        and speech-act/quotation frames.
+
+        Each sentence is adapted independently first. The document composer
+        then links only evidence-backed candidates across those validated
+        graphs; uncertain antecedents and clause attachments stay unresolved
+        or hypothesized. This method does not convert them into rule facts.
+        """
+        from .compositional_discourse_v1 import analyse_prepared_document
+
+        return analyse_prepared_document(
+            tuple(prepared_sentences),
+            minimum_argument_confidence=self.minimum_argument_confidence,
+        )
