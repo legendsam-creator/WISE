@@ -333,6 +333,32 @@ class MASCPropBankRoleLearningAdapter(PredicateRoleLearningAdapter):
                 if canonical_json(prediction) == canonical_json(item.target):
                     correct += 1
         total = len(examples)
+        classifier_model = model["classifier_model"]
+        label_counts = classifier_model.get("labels", {})
+        label_documents = classifier_model.get("documents", {})
+        support_histogram = {"one_document": 0, "two_to_four_documents": 0, "five_plus_documents": 0}
+        training_rolesets: set[str] = set()
+        training_roles: set[str] = set()
+        for encoded_label in label_counts:
+            label_value = json.loads(encoded_label)
+            if isinstance(label_value, Mapping):
+                if label_value.get("roleset"):
+                    training_rolesets.add(str(label_value["roleset"]))
+                if label_value.get("role"):
+                    training_roles.add(str(label_value["role"]))
+            support = int(label_documents.get(encoded_label, 0))
+            bucket = "one_document" if support == 1 else "two_to_four_documents" if support < 5 else "five_plus_documents"
+            support_histogram[bucket] += 1
+        dev_support = {"unseen": 0, "below_minimum": 0, "meets_minimum": 0}
+        for item in examples:
+            encoded = canonical_json(item.target)
+            support = int(label_documents.get(encoded, 0))
+            if encoded not in label_counts:
+                dev_support["unseen"] += 1
+            elif support < self.classifier.min_support_documents:
+                dev_support["below_minimum"] += 1
+            else:
+                dev_support["meets_minimum"] += 1
         return {
             "legacy_frame_candidate_counts": legacy_counts,
             "legacy_frame_unique_candidate_coverage": (
@@ -343,6 +369,14 @@ class MASCPropBankRoleLearningAdapter(PredicateRoleLearningAdapter):
                 if legacy_unique_answered else 0.0
             ),
             "contextual_classifier": {
+                "min_support_documents": self.classifier.min_support_documents,
+                "min_confidence": self.classifier.min_confidence,
+                "min_margin": self.classifier.min_margin,
+                "training_joint_roleset_role_classes": len(label_counts),
+                "training_roleset_classes": len(training_rolesets),
+                "training_role_classes": len(training_roles),
+                "training_joint_class_support_documents": support_histogram,
+                "development_examples_by_joint_class_support": dev_support,
                 "examples": total, "answered": answered, "correct": correct,
                 "accuracy": correct / total if total else 0.0,
                 "coverage": answered / total if total else 0.0,
