@@ -287,7 +287,10 @@ def evaluate(sentences, analyzer):
     validation_rows = []
     for sentence in validation:
         if sentence.predicates:
-            meaning = build_utterance_meaning_v2(sentence.text, analyzer, role_frames=role_frames)
+            meaning = build_utterance_meaning_v2(
+                sentence.text, analyzer, role_frames=role_frames,
+                utterance_id=sentence.sentence_id,
+            )
             validation_rows.extend(_role_candidate_calibration_rows(sentence, meaning))
     selector = CalibratedPredicateRoleSelectorV1(
         target_precision=0.95, confidence_z=1.96,
@@ -301,7 +304,10 @@ def evaluate(sentences, analyzer):
     for sentence in test:
         if not sentence.predicates:
             continue
-        meaning = build_utterance_meaning_v2(sentence.text, analyzer, role_frames=role_frames)
+        meaning = build_utterance_meaning_v2(
+                sentence.text, analyzer, role_frames=role_frames,
+                utterance_id=sentence.sentence_id,
+            )
         rows = _role_candidate_calibration_rows(sentence, meaning)
         candidate_rows += len(rows)
         gold = _gold_role_keys(sentence)

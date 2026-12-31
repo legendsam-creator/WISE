@@ -24,6 +24,10 @@ def test_gold_skeleton_alignment_builds_predicate_specific_roles():
         ["google/ewt/weblog/00/sample.xml", "0", "3", "[WORD]", ".", "*))", "-", "-", "*"],
     ]
     sentence = _parse_gold_skel_rows(rows, ud, document_id="opaque-doc", sentence_index=0, split="dev")
+    second_sentence = _parse_gold_skel_rows(
+        rows, ud, document_id="opaque-doc", sentence_index=1, split="dev"
+    )
+    assert sentence.sentence_id != second_sentence.sentence_id
     assert sentence.tokens == tokens
     assert sentence.split == "dev"
     assert len(sentence.predicates) == 1
