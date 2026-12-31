@@ -652,6 +652,8 @@ def _evaluate_coreference(
     selected_correct = 0
     selected_wrong = 0
     candidate_cover = 0
+    candidate_sources = 0
+    candidate_top1_correct = 0
     ambiguous_sources = 0
     no_candidate_sources = 0
     candidate_miss = 0
@@ -679,6 +681,14 @@ def _evaluate_coreference(
         if not options:
             no_candidate_sources += 1
             continue
+        candidate_sources += 1
+        ranked_options = sorted(
+            options,
+            key=lambda pair: (-pair[0].confidence, pair[1].start_char if pair[1] else 10**9),
+        )
+        top_target = ranked_options[0][1]
+        if top_target is not None and top_target.mention_id in valid_antecedents:
+            candidate_top1_correct += 1
         if any(item.status == "ambiguous" for item, _ in options):
             ambiguous_sources += 1
         selected_options = [
@@ -712,6 +722,16 @@ def _evaluate_coreference(
         "selective_accuracy": round(selected_correct / selected, 4) if selected else 0.0,
         "false_commit_rate": round(selected_wrong / selected, 4) if selected else 0.0,
         "candidate_recall": round(candidate_cover / scored, 4) if scored else 0.0,
+        "candidate_sources": candidate_sources,
+        "candidate_sources_with_valid_antecedent": candidate_cover,
+        "candidate_source_coverage": round(candidate_sources / scored, 4) if scored else 0.0,
+        "candidate_top1_correct": candidate_top1_correct,
+        "candidate_top1_precision": (
+            round(candidate_top1_correct / candidate_sources, 4) if candidate_sources else 0.0
+        ),
+        "candidate_top1_recall": (
+            round(candidate_top1_correct / scored, 4) if scored else 0.0
+        ),
         "ambiguous_sources": ambiguous_sources,
         "abstentions_without_candidates": no_candidate_sources,
         "candidate_misses": candidate_miss,
@@ -732,7 +752,7 @@ def _evaluate_coreference(
             options = source_status.get(source.mention_id, [])
             high = [
                 (item, target) for item, target in options
-                if item.confidence >= threshold
+                if item.status == "selected" and item.confidence >= threshold
             ]
             if not high:
                 continue
@@ -1119,8 +1139,9 @@ def evaluate_split(
         coref = report["coreference"]
         for name in ("gold_anaphoric_mentions", "scored_anaphoric_mentions",
                      "selected_mentions", "selected_correct", "selected_wrong",
-                     "ambiguous_sources", "abstentions_without_candidates",
-                     "candidate_misses", "gold_cataphoric_mentions",
+                     "candidate_sources", "candidate_sources_with_valid_antecedent",
+                     "candidate_top1_correct", "ambiguous_sources",
+                     "abstentions_without_candidates", "candidate_misses", "gold_cataphoric_mentions",
                      "gold_split_antecedent_mentions", "predicted_selected_links_all_sources"):
             coref_counts[name] += int(coref.get(name, 0))
         for name in ("eligible_sentences", "covered_sentences", "correct"):
@@ -1150,6 +1171,21 @@ def evaluate_split(
         "false_commit_rate": round(
             coref_counts["selected_wrong"] / selected, 4
         ) if selected else 0.0,
+        "candidate_sources": coref_counts["candidate_sources"],
+        "candidate_sources_with_valid_antecedent": coref_counts["candidate_sources_with_valid_antecedent"],
+        "candidate_source_coverage": round(
+            coref_counts["candidate_sources"] / coref_scored, 4
+        ) if coref_scored else 0.0,
+        "candidate_recall": round(
+            coref_counts["candidate_sources_with_valid_antecedent"] / coref_scored, 4
+        ) if coref_scored else 0.0,
+        "candidate_top1_correct": coref_counts["candidate_top1_correct"],
+        "candidate_top1_precision": round(
+            coref_counts["candidate_top1_correct"] / coref_counts["candidate_sources"], 4
+        ) if coref_counts["candidate_sources"] else 0.0,
+        "candidate_top1_recall": round(
+            coref_counts["candidate_top1_correct"] / coref_scored, 4
+        ) if coref_scored else 0.0,
         "ambiguous_sources": coref_counts["ambiguous_sources"],
         "abstentions_without_candidates": coref_counts["abstentions_without_candidates"],
         "candidate_misses": coref_counts["candidate_misses"],
