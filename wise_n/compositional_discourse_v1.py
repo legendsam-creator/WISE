@@ -1248,11 +1248,21 @@ def _clause_links(
                 matrix_event = event_by_id.get(matrix_id)
                 if matrix_id == target_id or matrix_event is None:
                     continue
-                if not any(
-                    participant.mention_id == antecedent.mention_id
+                antecedent_roles = [
+                    (participant.grammatical_role or "").split(":", 1)[0]
                     for participant in matrix_event.participants
-                ):
+                    if participant.mention_id == antecedent.mention_id
+                ]
+                if not antecedent_roles:
                     continue
+                # Prefer a nominal head functioning as a core argument of
+                # the matrix event over a nearby oblique or incidental mention.
+                # Distance breaks ties only after syntactic role evidence.
+                role_priority = min(
+                    0 if role in {"nsubj", "csubj", "obj"} else
+                    1 if role in {"iobj", "nmod"} else 2
+                    for role in antecedent_roles
+                )
                 matrix_predicate = next(
                     (
                         item for item in meaning.predicates
@@ -1282,6 +1292,7 @@ def _clause_links(
                 ):
                     continue
                 antecedent_options.append((
+                    role_priority,
                     int(target_token.start) - int(antecedent.end),
                     abs(int(matrix_token.start) - int(antecedent.start)),
                     int(matrix_token.index),
@@ -1292,9 +1303,9 @@ def _clause_links(
         if not antecedent_options:
             continue
         (
-            _antecedent_gap, _predicate_gap, _matrix_index,
+            _role_priority, _antecedent_gap, _predicate_gap, _matrix_index,
             matrix_id, matrix_token, antecedent_id,
-        ) = min(antecedent_options, key=lambda item: item[:3])
+        ) = min(antecedent_options, key=lambda item: item[:4])
         if any(
             item.source_event_id == matrix_id
             and item.target_event_id == target_id
