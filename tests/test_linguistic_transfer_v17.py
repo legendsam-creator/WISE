@@ -595,32 +595,67 @@ def test_to_infinitive_defaults_to_xcomp_without_learned_advcl_frame():
 def test_to_infinitive_uses_repeated_ud_advcl_frame_evidence():
     training = [
         _sentence([
-            ("studies", "study", "NOUN", "Number=Plur", 2, "nsubj"),
-            ("design", "design", "VERB", "VerbForm=Fin", 0, "root"),
-            ("investigate", "investigate", "VERB", "VerbForm=Inf", 2, "advcl"),
+            ("people", "person", "NOUN", "Number=Plur", 2, "nsubj"),
+            ("exercise", "exercise", "VERB", "VerbForm=Fin", 0, "root"),
+            ("improve", "improve", "VERB", "VerbForm=Inf", 2, "advcl"),
         ]),
         _sentence([
-            ("plans", "plan", "NOUN", "Number=Plur", 2, "nsubj"),
-            ("design", "design", "VERB", "VerbForm=Fin", 0, "root"),
-            ("examine", "examine", "VERB", "VerbForm=Inf", 2, "advcl"),
+            ("workers", "worker", "NOUN", "Number=Plur", 2, "nsubj"),
+            ("exercise", "exercise", "VERB", "VerbForm=Fin", 0, "root"),
+            ("maintain", "maintain", "VERB", "VerbForm=Inf", 2, "advcl"),
         ]),
     ]
     analyzer = EnglishLinguisticTransfer().fit(training)
     tokens = _transfer_tokens([
-        ("The", "the", "DET", "unspecified", 0),
-        ("studies", "study", "NOUN", "plural", 4),
-        ("were", "be", "AUX", "past", 12),
-        ("designed", "design", "VERB", "past_participle", 17),
-        ("to", "to", "PART", "unspecified", 26),
-        ("investigate", "investigate", "VERB", "infinitive", 29),
-        ("effects", "effect", "NOUN", "plural", 41),
+        ("She", "she", "PRON", "unspecified", 0),
+        ("exercises", "exercise", "VERB", "present", 4),
+        ("to", "to", "PART", "unspecified", 14),
+        ("improve", "improve", "VERB", "infinitive", 17),
+        ("health", "health", "NOUN", "unspecified", 25),
+    ])
+    relations = analyzer._clause_relations(
+        tokens,
+        (ArgumentHypothesis(3, 4, "obj", 0.72, "test"),),
+    )
+
+    assert any(
+        item.relation == "advcl"
+        and item.head_index == 1
+        and item.child_index == 3
+        and item.marker == "to"
+        for item in relations
+    )
+
+
+def test_passive_participial_selector_keeps_to_infinitive_as_xcomp():
+    training = [
+        _sentence([
+            ("studies", "study", "NOUN", "Number=Plur", 2, "nsubj"),
+            ("take", "take", "VERB", "VerbForm=Fin", 0, "root"),
+            ("suggest", "suggest", "VERB", "VerbForm=Inf", 2, "advcl"),
+        ]),
+        _sentence([
+            ("plans", "plan", "NOUN", "Number=Plur", 2, "nsubj"),
+            ("take", "take", "VERB", "VerbForm=Fin", 0, "root"),
+            ("propose", "propose", "VERB", "VerbForm=Inf", 2, "advcl"),
+        ]),
+    ]
+    analyzer = EnglishLinguisticTransfer().fit(training)
+    tokens = _transfer_tokens([
+        ("They", "they", "PRON", "unspecified", 0),
+        ("have", "have", "AUX", "present", 5),
+        ("been", "be", "AUX", "participle", 10),
+        ("taken", "take", "VERB", "past_participle", 15),
+        ("to", "to", "PART", "unspecified", 21),
+        ("suggest", "suggest", "VERB", "infinitive", 24),
+        ("changes", "change", "NOUN", "plural", 32),
     ])
     relations = analyzer._clause_relations(
         tokens,
         (ArgumentHypothesis(5, 6, "obj", 0.72, "test"),),
     )
 
-    assert any(
+    assert not any(
         item.relation == "advcl"
         and item.head_index == 3
         and item.child_index == 5
@@ -628,6 +663,64 @@ def test_to_infinitive_uses_repeated_ud_advcl_frame_evidence():
         for item in relations
     )
 
+
+def test_participial_acl_blocks_subordinator_advcl_reading_without_subject():
+    analyzer = EnglishLinguisticTransfer()
+    tokens = _transfer_tokens([
+        ("The", "the", "DET", "unspecified", 0),
+        ("studies", "study", "NOUN", "plural", 4),
+        ("tested", "test", "VERB", "past", 12),
+        ("though", "though", "SCONJ", "unspecified", 19),
+        ("also", "also", "ADV", "unspecified", 26),
+        ("on", "on", "ADP", "unspecified", 31),
+        ("more", "more", "ADV", "unspecified", 34),
+        ("specific", "specific", "ADJ", "unspecified", 39),
+        ("paradigms", "paradigm", "NOUN", "plural", 48),
+        ("meant", "mean", "VERB", "participle", 58),
+        ("to", "to", "PART", "unspecified", 64),
+        ("target", "target", "VERB", "infinitive", 67),
+        ("grammar", "grammar", "NOUN", "unspecified", 74),
+    ])
+
+    relations = analyzer._clause_relations(tokens, ())
+
+    assert any(
+        item.relation == "acl"
+        and item.head_index == 8
+        and item.child_index == 9
+        for item in relations
+    )
+    assert not any(
+        item.relation == "advcl"
+        and item.head_index == 2
+        and item.child_index == 9
+        for item in relations
+    )
+
+
+def test_where_with_nominal_antecedent_is_acl_not_advcl():
+    analyzer = EnglishLinguisticTransfer()
+    tokens = _transfer_tokens([
+        ("The", "the", "DET", "unspecified", 0),
+        ("school", "school", "NOUN", "unspecified", 4),
+        ("where", "where", "ADV", "unspecified", 10),
+        ("he", "he", "PRON", "unspecified", 16),
+        ("remained", "remain", "VERB", "past", 19),
+    ])
+
+    relations = analyzer._clause_relations(tokens, ())
+
+    assert any(
+        item.relation == "acl"
+        and item.head_index == 1
+        and item.child_index == 4
+        and item.marker == "where"
+        for item in relations
+    )
+    assert not any(
+        item.relation == "advcl" and item.child_index == 4
+        for item in relations
+    )
 
 def test_clause_relation_channel_recovers_fronted_csubj():
     analyzer = EnglishLinguisticTransfer()
