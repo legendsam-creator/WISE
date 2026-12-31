@@ -19,6 +19,7 @@ SLOT_CLASSIFICATION_SCHEMA = "WISE.SlotClassification.v1"
 SYMBOLIC_RULE_SCHEMA = "WISE.SymbolicRule.v1"
 SYMBOLIC_DISCOVERY_SCHEMA = "WISE.SymbolicDiscovery.v1"
 WORD_SENSE_PREDICTION_SCHEMA = "WISE.WordSensePrediction.v1"
+COMPOSITIONAL_MEANING_PREDICTION_SCHEMA = "WISE.CompositionalMeaningPrediction.v1"
 _SUPPORTED_TASK_SCHEMAS = {
     CONCEPT_QUERY_SCHEMA,
     LOGIC_QUERY_SCHEMA,
@@ -27,6 +28,7 @@ _SUPPORTED_TASK_SCHEMAS = {
     SYMBOLIC_RULE_SCHEMA,
     SYMBOLIC_DISCOVERY_SCHEMA,
     WORD_SENSE_PREDICTION_SCHEMA,
+    COMPOSITIONAL_MEANING_PREDICTION_SCHEMA,
 }
 
 
@@ -219,6 +221,92 @@ def validate_task(task: dict[str, Any]) -> None:
                 raise ValueError("relation-equivalence data needs profiles and groups")
         return
 
+
+    if schema == COMPOSITIONAL_MEANING_PREDICTION_SCHEMA:
+        _nonempty(task.get("expression"), "meaning.expression")
+        _nonempty(task.get("normalized_expression"), "meaning.normalized_expression")
+        status = task.get("status")
+        if status not in {
+            "selected", "ambiguous", "abstained", "unscored",
+            "no_lexical_or_compositional_candidate",
+        }:
+            raise ValueError("unsupported compositional-meaning status")
+        policy = task.get("selection_policy")
+        if not isinstance(policy, dict):
+            raise ValueError("meaning.selection_policy must be an object")
+        minimum_support = _confidence(
+            policy.get("minimum_support_probability"), "minimum_support_probability"
+        )
+        minimum_posterior = _confidence(
+            policy.get("minimum_posterior_probability"), "minimum_posterior_probability"
+        )
+        minimum_margin = _confidence(
+            policy.get("minimum_margin"), "minimum_margin"
+        )
+        _nonempty(policy.get("threshold_source"), "meaning.threshold_source")
+        ranked = task.get("ranked_candidates")
+        if not isinstance(ranked, list):
+            raise ValueError("meaning.ranked_candidates must be a list")
+        seen: set[str] = set()
+        previous = float("inf")
+        for index, candidate in enumerate(ranked):
+            if not isinstance(candidate, dict):
+                raise ValueError("each meaning candidate must be an object")
+            candidate_id = _nonempty(candidate.get("candidate_id"), "candidate.candidate_id")
+            if candidate_id in seen:
+                raise ValueError("meaning candidate IDs must be unique")
+            seen.add(candidate_id)
+            if candidate.get("kind") not in {"lexical_sense", "morphological_composition"}:
+                raise ValueError("unsupported meaning-candidate kind")
+            _nonempty(candidate.get("lemma"), "candidate.lemma")
+            if candidate.get("part_of_speech") not in {"n", "v", "a", "s", "r"}:
+                raise ValueError("meaning candidate has unsupported part of speech")
+            _nonempty(candidate.get("source"), "candidate.source")
+            support = _confidence(candidate.get("support_probability"), "support_probability")
+            posterior = _confidence(candidate.get("posterior_probability"), "posterior_probability")
+            margin = _confidence(candidate.get("margin"), "candidate.margin")
+            if posterior > previous + 1e-12:
+                raise ValueError("meaning candidates must be ordered by descending posterior")
+            previous = posterior
+            if index == 0 and abs(margin - (
+                posterior - (ranked[1].get("posterior_probability", 0.0) if len(ranked) > 1 else 0.0)
+            )) > 1e-9:
+                raise ValueError("top-candidate margin must match the first two posterior scores")
+            if candidate.get("synset_id") is not None:
+                _nonempty(candidate.get("synset_id"), "candidate.synset_id")
+            if candidate.get("operation") is not None:
+                _nonempty(candidate.get("operation"), "candidate.operation")
+            morphemes = candidate.get("morphemes", [])
+            if not isinstance(morphemes, list) or any(not isinstance(item, str) or not item for item in morphemes):
+                raise ValueError("candidate.morphemes must be a list of non-empty strings")
+            # The explicit support/p posterior fields remain separate. Neither is
+            # silently renamed calibrated_confidence.
+        selected = task.get("selected_candidate_id")
+        if selected is not None:
+            _nonempty(selected, "meaning.selected_candidate_id")
+            if selected not in seen:
+                raise ValueError("selected meaning candidate must be present in ranked_candidates")
+        if status == "selected":
+            if selected is None or not ranked or selected != ranked[0]["candidate_id"]:
+                raise ValueError("selected meaning must choose the highest-ranked candidate")
+            top = ranked[0]
+            second = ranked[1]["posterior_probability"] if len(ranked) > 1 else 0.0
+            if (
+                top["support_probability"] + 1e-12 < minimum_support
+                or top["posterior_probability"] + 1e-12 < minimum_posterior
+                or top["posterior_probability"] - second + 1e-12 < minimum_margin
+            ):
+                raise ValueError("selected meaning does not satisfy its explicit selection policy")
+        elif selected is not None:
+            raise ValueError("an ambiguous or abstained meaning cannot select a candidate")
+        if not ranked and status not in {"abstained", "no_lexical_or_compositional_candidate"}:
+            raise ValueError("empty meaning candidate sets must be explicitly abstained")
+        next_observation = task.get("next_observation")
+        if next_observation is not None and (
+            not isinstance(next_observation, str) or not next_observation.strip()
+        ):
+            raise ValueError("next_observation must be non-empty text when present")
+        return
 
     if schema == WORD_SENSE_PREDICTION_SCHEMA:
         _nonempty(task.get("lemma"), "word_sense.lemma")
@@ -500,6 +588,126 @@ class SemanticFrame:
             evidence=evidence,
             unresolved=unresolved,
             confidence=calibrated if accepted and calibrated is not None else 0.0,
+        )
+
+    @classmethod
+    def from_compositional_meaning(
+        cls,
+        analysis: Any,
+        source: str,
+        *,
+        surface: str | None = None,
+        start: int | None = None,
+        end: int | None = None,
+    ) -> "SemanticFrame":
+        """Adapt LSE compositional-meaning output without making it executable.
+
+        Candidate posterior and support scores remain explicitly named as model
+        scores; they are not relabelled as calibrated confidence. Selection is
+        revalidated against the analysis' recorded support, posterior and margin
+        policy before any evidence is accepted.
+        """
+        decision = getattr(analysis, "decision", None)
+        candidates = tuple(getattr(analysis, "candidates", ()))
+        ranked_views = tuple(getattr(decision, "ranked_views", ()))
+        candidate_by_id = {item.view_id: item for item in candidates}
+        ranked: list[dict[str, Any]] = []
+        for index, item in enumerate(ranked_views):
+            candidate = candidate_by_id.get(item.view_id)
+            if candidate is None:
+                raise ValueError("LSE ranked a candidate absent from the meaning candidate inventory")
+            second = (
+                ranked_views[index + 1].posterior_probability
+                if index + 1 < len(ranked_views) else 0.0
+            )
+            ranked.append({
+                "candidate_id": item.view_id,
+                "kind": "morphological_composition" if candidate.operation else "lexical_sense",
+                "lemma": candidate.lemma,
+                "part_of_speech": candidate.part_of_speech,
+                "gloss": candidate.gloss,
+                "source": candidate.source,
+                "synset_id": candidate.synset_id,
+                "operation": candidate.operation,
+                "morphemes": list(candidate.morphemes),
+                "morphology_confidence": float(candidate.morphology_confidence),
+                "support_probability": float(item.support_probability),
+                "posterior_probability": float(item.posterior_probability),
+                "margin": float(item.posterior_probability - second),
+            })
+
+        minimum_support = float(getattr(analysis, "minimum_support_probability", 0.5))
+        minimum_posterior = float(getattr(analysis, "minimum_posterior", 0.75))
+        minimum_margin = float(getattr(analysis, "minimum_margin", 0.20))
+        threshold_source = str(getattr(analysis, "threshold_source", "fixed_v19_default"))
+        selected_id = getattr(decision, "selected_view_id", None)
+        status = str(getattr(analysis, "status", getattr(decision, "status", "abstained")))
+        if selected_id is not None:
+            if not ranked or selected_id != ranked[0]["candidate_id"]:
+                raise ValueError("LSE selected candidate is not the top-ranked candidate")
+            top = ranked[0]
+            second = ranked[1]["posterior_probability"] if len(ranked) > 1 else 0.0
+            if (
+                top["support_probability"] < minimum_support
+                or top["posterior_probability"] < minimum_posterior
+                or top["posterior_probability"] - second < minimum_margin
+            ):
+                raise ValueError("LSE selection does not satisfy the recorded threshold policy")
+
+        span_values = (surface, start, end)
+        if any(value is not None for value in span_values) and not all(
+            value is not None for value in span_values
+        ):
+            raise ValueError("surface, start and end must be supplied together")
+        evidence: tuple[SemanticEvidence, ...] = ()
+        unresolved: tuple[UnresolvedEvidence, ...] = ()
+        confidence = 0.0
+        if selected_id is not None:
+            selected = ranked[0]
+            confidence = selected["posterior_probability"]
+            if surface is not None:
+                if not isinstance(start, int) or not isinstance(end, int) or start < 0 or end < start:
+                    raise ValueError("meaning target span must satisfy 0 <= start <= end")
+                evidence = (SemanticEvidence(
+                    surface=surface,
+                    label=f"meaning_candidate:{selected_id}",
+                    start=start,
+                    end=end,
+                    confidence=confidence,
+                    source=f"{source}:lse_posterior",
+                ),)
+        elif surface is not None:
+            if not isinstance(start, int) or not isinstance(end, int) or start < 0 or end < start:
+                raise ValueError("meaning target span must satisfy 0 <= start <= end")
+            unresolved = (UnresolvedEvidence(
+                surface=surface,
+                start=start,
+                end=end,
+                reason=f"compositional_meaning_{status}",
+                source=source,
+            ),)
+
+        task = {
+            "schema": COMPOSITIONAL_MEANING_PREDICTION_SCHEMA,
+            "expression": str(getattr(analysis, "expression", "")),
+            "normalized_expression": str(getattr(analysis, "normalized_expression", "")),
+            "status": status,
+            "selected_candidate_id": selected_id,
+            "selection_policy": {
+                "minimum_support_probability": minimum_support,
+                "minimum_posterior_probability": minimum_posterior,
+                "minimum_margin": minimum_margin,
+                "threshold_source": threshold_source,
+            },
+            "ranked_candidates": ranked,
+            "next_observation": getattr(analysis, "next_observation", None),
+        }
+        return cls(
+            task=task,
+            source=source,
+            evidence=evidence,
+            unresolved=unresolved,
+            confidence=confidence,
         )
 
     @classmethod
