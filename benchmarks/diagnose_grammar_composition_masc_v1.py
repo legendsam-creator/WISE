@@ -42,6 +42,21 @@ def _family(relation: str) -> str | None:
     return None
 
 
+def _canonical_masc_relation(relation: str) -> str | None:
+    """Map only documented CoNLL-2008 labels to WISE's UD-like targets.
+
+    CoNLL-2008 COORD attaches the second conjunct to the first conjunct and
+    therefore corresponds to UD conj. CoNLL-2008 CONJ attaches the second
+    conjunct to the conjunction token; it is not a UD conj edge.
+    """
+    normalized = str(relation or "").casefold()
+    if normalized == "coord":
+        return "conj"
+    if normalized == "conj":
+        return None
+    return normalized
+
+
 def _metrics(predicted: set, gold: set) -> dict:
     correct = len(predicted & gold)
     precision = correct / len(predicted) if predicted else 0.0
@@ -191,6 +206,9 @@ def evaluate_validation(
     gold_by_family = {name: set() for name in FAMILY_RELATIONS}
     metadata = {}
     source_relation_counts = Counter()
+    canonical_gold_relation_counts = Counter()
+    native_predicted_by_relation = defaultdict(set)
+    native_gold_by_relation = defaultdict(set)
     complete = truncated = top_k_pruned = budget_exhausted = 0
 
     for sentence in rows:
@@ -216,25 +234,42 @@ def evaluate_validation(
         analysis = _alignment_analysis(tuple(sentence.tokens))
         attachments = build_grammar_attachment_forest(forest, analysis)
         for candidate in attachments.candidates:
-            family = _family(candidate.relation)
+            native_relation = str(candidate.relation).casefold()
+            native_predicted_by_relation[native_relation].add((
+                sentence.sentence_id,
+                candidate.governor_index,
+                candidate.dependent_index,
+            ))
+            canonical_relation = _canonical_masc_relation(native_relation)
+            if canonical_relation is None:
+                continue
+            family = _family(canonical_relation)
             if family is None:
                 continue
             predicted_by_family[family].add((
                 sentence.sentence_id,
                 candidate.governor_index,
                 candidate.dependent_index,
-                candidate.relation,
+                canonical_relation,
             ))
 
         for dependent, (governor, relation) in enumerate(zip(
             sentence.heads, sentence.dependency_relations
         )):
-            normalized_relation = str(relation).casefold()
-            family = _family(normalized_relation)
-            if family is None or governor < 0:
+            native_relation = str(relation).casefold()
+            if governor >= 0:
+                native_gold_by_relation[native_relation].add((
+                    sentence.sentence_id, governor, dependent,
+                ))
+            canonical_relation = _canonical_masc_relation(native_relation)
+            if canonical_relation is None or governor < 0:
+                continue
+            canonical_gold_relation_counts[canonical_relation] += 1
+            family = _family(canonical_relation)
+            if family is None:
                 continue
             gold_by_family[family].add((
-                sentence.sentence_id, governor, dependent, normalized_relation,
+                sentence.sentence_id, governor, dependent, canonical_relation,
             ))
 
     result = {}
@@ -285,6 +320,13 @@ def evaluate_validation(
             or len(missed) > max_errors_per_family
         )
         per_relation[relation] = summary
+    native_relation_metrics = {
+        relation: _metrics(
+            native_predicted_by_relation[relation],
+            native_gold_by_relation[relation],
+        )
+        for relation in ("coord", "conj")
+    }
     parser_summary = parser.summary()
     return {
         "schema": "WISE.MASCGrammarCompositionValidation.v1",
@@ -329,18 +371,34 @@ def evaluate_validation(
         "per_relation": per_relation,
         "per_relation_examples_cap": max_errors_per_family,
         "gold_relation_label_normalization": {
-            "method": "casefold_only",
-            "cross_scheme_mapping_applied": False,
-            "note": (
-                "CoNLL-2008 source labels are case-folded to match parser labels. "
-                "No equivalence between Penn Treebank/CoNLL-2008 and UD labels "
-                "is assumed."
+            "method": "casefold_only_before_source_scheme_mapping",
+            "note": "Case-fold source labels; semantic conversion is specified separately.",
+        },
+        "source_relation_canonicalization": {
+            "source_scheme": "CoNLL-2008 / Penn-derived dependencies",
+            "mapping": {"coord": "conj"},
+            "excluded_from_ud_conj": {
+                "conj": (
+                    "CoNLL-2008 CONJ is the second conjunct dependent on the "
+                    "conjunction token; it is not the UD first-conjunct-headed conj edge."
+                )
+            },
+            "mapping_rationale": (
+                "CoNLL-2008 labels COORD for a conjunct coordinated with its parent; "
+                "the dependency is from the parent conjunct head to the second conjunct."
             ),
+            "cross_scheme_mappings_are_not_inferred_for_other_labels": True,
         },
         "gold_relation_counts_validation": dict(sorted(source_relation_counts.items())),
+        "canonical_gold_relation_counts_validation": dict(sorted(canonical_gold_relation_counts.items())),
+        "native_relation_metrics": native_relation_metrics,
+        "native_candidate_relation_counts": {
+            relation: len(native_predicted_by_relation[relation])
+            for relation in ("coord", "conj")
+        },
         "target_relations_without_gold_support": [
             relation for relation in sorted(TARGET_RELATIONS)
-            if source_relation_counts[relation] == 0
+            if canonical_gold_relation_counts[relation] == 0
         ],
         "selection_guidance": (
             "Use only this validation report to change grammar induction, rule "
