@@ -62,6 +62,13 @@ def _metrics(predicted: set, gold: set) -> dict:
     }
 
 
+def _build_parser(
+    *, top_k: int | None, max_chart_items: int | None
+) -> GrammarChartParser:
+    """Construct the explicitly bounded parser used by MASC diagnostics."""
+    return GrammarChartParser(top_k=top_k, max_chart_items=max_chart_items)
+
+
 def _alignment_analysis(tokens: tuple[str, ...]) -> LinguisticTransferAnalysis:
     """Build source-token anchors; no validation POS or dependency labels enter the parser."""
     text = " ".join(tokens)
@@ -218,6 +225,12 @@ def evaluate_validation(
         "raw_text_or_token_surfaces_in_report": False,
         "source_token_indices_are_zero_based": True,
         "parser": parser.summary(),
+        "search_profile": {
+            "top_k_per_chart_cell": parser.top_k,
+            "max_chart_items_per_sentence": parser.max_chart_items,
+            "bounded": parser.top_k is not None or parser.max_chart_items is not None,
+            "scores_cover_returned_forest_candidates_only": True,
+        },
         "documents": {
             "training_documents": len(training_documents),
             "validation_documents": len(validation_documents),
@@ -248,6 +261,8 @@ def main() -> int:
     cli.add_argument("--archive", required=True)
     cli.add_argument("--report", required=True)
     cli.add_argument("--max-errors-per-family", type=int, default=25)
+    cli.add_argument("--top-k", type=int, default=None)
+    cli.add_argument("--max-chart-items", type=int, default=None)
     if cli.parse_args().max_errors_per_family < 0:
         raise ValueError("max-errors-per-family must be non-negative")
     args = cli.parse_args()
@@ -258,7 +273,10 @@ def main() -> int:
     if not train or not validation:
         raise RuntimeError("MASC training and validation splits are required")
     training_documents = {row.document_id for row in train}
-    parser = GrammarChartParser().fit(train)
+    parser = _build_parser(
+        top_k=args.top_k,
+        max_chart_items=args.max_chart_items,
+    ).fit(train)
     report = evaluate_validation(
         parser,
         validation,
