@@ -829,3 +829,91 @@ def test_in_order_to_is_a_purpose_clause_not_a_selected_verb_complement():
         and item.target_event_id == "e-reduce-costs"
         for item in document.clause_links
     )
+
+
+def test_zero_marker_object_relative_uses_antecedent_object_gap_evidence():
+    text = "Alice read the book Bob bought."
+    meaning = _meaning(
+        "u-zero-relative-object-gap",
+        text,
+        unresolved_mentions=(
+            ("m-alice-read", "Alice"),
+            ("m-book-read", "the book"),
+            ("m-bob-bought", "Bob"),
+        ),
+        event_specs=(
+            ("e-read-book", "read", "read", (("m-alice-read", "nsubj"), ("m-book-read", "obj")), "asserted"),
+            ("e-bought-book", "buy", "bought", (("m-bob-bought", "nsubj"), ("m-book-read", "obj")), "asserted"),
+        ),
+    )
+    document = compose_document([meaning], token_sequences=[_tokens(text)])
+    assert any(
+        item.relation == "relative_clause_candidate"
+        and item.source_event_id == "e-read-book"
+        and item.target_event_id == "e-bought-book"
+        and item.confidence < 0.5
+        for item in document.clause_links
+    )
+
+
+def test_reduced_head_relative_can_be_a_low_confidence_candidate():
+    text = "The study examined mechanisms underlying learning."
+    meaning = _meaning(
+        "u-reduced-head-relative",
+        text,
+        unresolved_mentions=(("m-study", "study"), ("m-mechanisms", "mechanisms")),
+        event_specs=(
+            ("e-examined", "examine", "examined", (("m-study", "nsubj"), ("m-mechanisms", "obj")), "asserted"),
+            ("e-underlying", "underlie", "underlying", (), "asserted"),
+        ),
+    )
+    document = compose_document([meaning], token_sequences=[_tokens(text)])
+    assert any(
+        item.relation == "relative_clause_candidate"
+        and item.source_event_id == "e-examined"
+        and item.target_event_id == "e-underlying"
+        and item.confidence <= 0.36
+        for item in document.clause_links
+    )
+
+
+def test_fronted_reduced_participial_clause_is_an_adverbial_candidate():
+    text = "Placed under care, he was encouraged."
+    meaning = _meaning(
+        "u-fronted-reduced-adverbial",
+        text,
+        unresolved_mentions=(("m-he-encouraged", "he"),),
+        event_specs=(
+            ("e-placed", "place", "Placed", (), "asserted"),
+            ("e-encouraged", "encourage", "encouraged", (("m-he-encouraged", "nsubj"),), "asserted"),
+        ),
+    )
+    document = compose_document([meaning], token_sequences=[_tokens(text)])
+    assert any(
+        item.relation == "adverbial_clause_candidate"
+        and item.source_event_id == "e-encouraged"
+        and item.target_event_id == "e-placed"
+        and item.confidence <= 0.36
+        for item in document.clause_links
+    )
+
+
+def test_complement_attachment_skips_adjunct_event_without_subject():
+    text = "Studies suggest that, despite difficulties in acquiring grammar, learners improve."
+    meaning = _meaning(
+        "u-complement-after-adjunct",
+        text,
+        unresolved_mentions=(("m-studies-suggest", "Studies"), ("m-learners-improve", "learners")),
+        event_specs=(
+            ("e-suggest-adjunct", "suggest", "suggest", (("m-studies-suggest", "nsubj"),), "asserted"),
+            ("e-acquire-adjunct", "acquire", "acquiring", (), "asserted"),
+            ("e-improve-adjunct", "improve", "improve", (("m-learners-improve", "nsubj"),), "asserted"),
+        ),
+    )
+    document = compose_document([meaning], token_sequences=[_tokens(text)])
+    assert any(
+        item.relation == "complement_clause_candidate"
+        and item.source_event_id == "e-suggest-adjunct"
+        and item.target_event_id == "e-improve-adjunct"
+        for item in document.clause_links
+    )
