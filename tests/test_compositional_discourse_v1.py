@@ -1,0 +1,290 @@
+from __future__ import annotations
+
+import re
+
+from wise_n.compositional_discourse_v1 import compose_document
+from wise_n.linguistic_transfer_v17 import TransferToken
+from wise_n.utterance_meaning_v1 import (
+    EntityNode,
+    EventFrame,
+    MeaningMention,
+    PredicateNode,
+    RoleAssignment,
+    UtteranceMeaning,
+)
+
+
+def _tokens(text: str):
+    verbs = {
+        "know", "knows", "left", "leave", "rained", "rains", "stay", "stays",
+        "asked", "ask", "said", "say", "arrived", "arrive", "continued",
+        "continue", "passed", "pass", "met", "meet", "close", "help",
+        "approved", "approve", "proceed", "proceeds", "spoke", "speak",
+    }
+    auxiliaries = {"can", "could", "will", "would", "did", "do", "does", "is", "are", "was"}
+    subordinators = {"that", "if", "because", "although", "when", "while", "whether"}
+    coordinators = {"and", "but", "or"}
+    rows = []
+    for index, match in enumerate(re.finditer(r"[A-Za-z]+|[^\w\s]", text)):
+        word = match.group(0)
+        low = word.casefold()
+        upos = (
+            "PUNCT" if not word.isalnum()
+            else "AUX" if low in auxiliaries
+            else "VERB" if low in verbs or low.endswith(("ed", "ing"))
+            else "SCONJ" if low in subordinators
+            else "CCONJ" if low in coordinators
+            else "ADP" if low == "to"
+            else "DET" if low in {"a", "an", "the"}
+            else "PRON" if low in {"he", "she", "it", "they", "we", "i", "you", "who", "which"}
+            else "PROPN" if word[:1].isupper()
+            else "NOUN"
+        )
+        lemma = {
+            "knows": "know", "rained": "rain", "rains": "rain",
+            "stays": "stay", "asked": "ask", "said": "say",
+            "arrived": "arrive", "continued": "continue",
+            "passed": "pass", "spoke": "speak", "met": "meet",
+            "approved": "approve", "proceeds": "proceed",
+        }.get(low, low)
+        rows.append(TransferToken(
+            index=index,
+            surface=word,
+            lemma=lemma,
+            upos=upos,
+            start=match.start(),
+            end=match.end(),
+            morphology="unspecified",
+            lemma_confidence=0.95,
+            pos_confidence=0.95,
+        ))
+    return tuple(rows)
+
+
+def _meaning(
+    utterance_id: str,
+    text: str,
+    *,
+    entities=(),
+    event_specs=(),
+    unresolved_mentions=(),
+):
+    mentions = []
+    entity_nodes = []
+    evidence = []
+    used = set()
+
+    def add_mention(surface, entity_id, grounding_status, mention_id, mention_type="entity"):
+        start = text.index(surface)
+        end = start + len(surface)
+        if (start, end) in used:
+            raise AssertionError(f"duplicate mention span {surface!r}")
+        used.add((start, end))
+        mentions.append(MeaningMention(
+            mention_id=mention_id,
+            surface=surface,
+            start=start,
+            end=end,
+            mention_type=mention_type,
+            entity_id=entity_id,
+            grounding_status=grounding_status,
+        ))
+
+    for mention_id, surface, entity_id, label, categories, role in entities:
+        add_mention(surface, entity_id, "grounded", mention_id)
+        entity_nodes.append(EntityNode(entity_id, label, tuple(categories)))
+    for mention_id, surface in unresolved_mentions:
+        add_mention(surface, None, "unresolved", mention_id)
+
+    predicates = []
+    events = []
+    for event_id, lemma, surface, participant_roles, claim_status in event_specs:
+        predicate_id = f"pred-{event_id}"
+        predicate_mention_id = f"pred-mention-{event_id}"
+        add_mention(surface, None, "not_required", predicate_mention_id, "predicate")
+        predicates.append(PredicateNode(
+            predicate_id=predicate_id,
+            lemma=lemma,
+            mention_id=predicate_mention_id,
+            status="unresolved",
+        ))
+        participants = tuple(
+            RoleAssignment(mention_id, "unresolved", role)
+            for mention_id, role in participant_roles
+        )
+        events.append(EventFrame(
+            event_id=event_id,
+            predicate_id=predicate_id,
+            participants=participants,
+            claim_status=claim_status,
+        ))
+    return UtteranceMeaning(
+        utterance_id=utterance_id,
+        text=text,
+        mentions=tuple(sorted(mentions, key=lambda item: item.start)),
+        entities=tuple(entity_nodes),
+        predicates=tuple(predicates),
+        events=tuple(events),
+    )
+
+
+def test_composes_nested_complement_and_causal_clauses():
+    text = "I know that she left because it rained."
+    meaning = _meaning(
+        "u-nested",
+        text,
+        event_specs=(
+            ("e-know", "know", "know", (), "asserted"),
+            ("e-left", "leave", "left", (), "asserted"),
+            ("e-rained", "rain", "rained", (), "asserted"),
+        ),
+    )
+    document = compose_document([meaning], token_sequences=[_tokens(text)])
+
+    links = {(item.source_event_id, item.target_event_id, item.relation) for item in document.clause_links}
+    assert ("e-know", "e-left", "complement_clause_candidate") in links
+    assert ("e-left", "e-rained", "causal_clause_candidate") in links
+    assert all(item.status == "hypothesized" for item in document.clause_links)
+    assert document.executable is False
+
+
+def test_fronted_conditional_connects_subordinate_to_matrix_event():
+    text = "If it rains, we stay."
+    meaning = _meaning(
+        "u-if",
+        text,
+        event_specs=(
+            ("e-rains", "rain", "rains", (), "hypothesized"),
+            ("e-stay", "stay", "stay", (), "hypothesized"),
+        ),
+    )
+    document = compose_document([meaning], token_sequences=[_tokens(text)])
+
+    link = next(item for item in document.clause_links if item.relation == "conditional_clause_candidate")
+    assert link.source_event_id == "e-stay"
+    assert link.target_event_id == "e-rains"
+
+
+def test_document_coreference_selects_only_unique_typed_non_person_reference():
+    first_text = "The project passed review."
+    first = _meaning(
+        "u-project",
+        first_text,
+        entities=(("m-project", "project", "entity-project", "project", ("entity_type:object",), "nsubj"),),
+        event_specs=(("e-passed", "pass", "passed", (("m-project", "nsubj"),), "asserted"),),
+    )
+    second_text = "It will proceed."
+    second = _meaning(
+        "u-it",
+        second_text,
+        unresolved_mentions=(("m-it", "It"),),
+        event_specs=(("e-proceed", "proceed", "proceed", (("m-it", "nsubj"),), "hypothesized"),),
+    )
+
+    document = compose_document([first, second])
+    link = next(item for item in document.coreference_candidates if item.source_mention_id == "m-it")
+
+    assert link.target_mention_id == "m-project"
+    assert link.status == "selected"
+    assert link.confidence >= 0.78
+
+
+def test_personal_pronoun_does_not_claim_gender_from_person_type_alone():
+    first_text = "The engineer arrived."
+    first = _meaning(
+        "u-person",
+        first_text,
+        entities=(("m-engineer", "engineer", "entity-engineer", "engineer", ("entity_type:person",), "nsubj"),),
+        event_specs=(("e-arrive", "arrive", "arrived", (("m-engineer", "nsubj"),), "asserted"),),
+    )
+    second = _meaning(
+        "u-she",
+        "She continued.",
+        unresolved_mentions=(("m-she", "She"),),
+        event_specs=(("e-continue", "continue", "continued", (("m-she", "nsubj"),), "asserted"),),
+    )
+    document = compose_document([first, second])
+
+    link = next(item for item in document.coreference_candidates if item.source_mention_id == "m-she")
+    assert link.target_mention_id == "m-engineer"
+    assert link.status == "candidate"
+
+
+def test_two_compatible_people_keep_pronoun_antecedent_ambiguous():
+    first_text = "John met Peter."
+    first = _meaning(
+        "u-people",
+        first_text,
+        entities=(
+            ("m-john", "John", "entity-john", "John", ("entity_type:person",), "nsubj"),
+            ("m-peter", "Peter", "entity-peter", "Peter", ("entity_type:person",), "obj"),
+        ),
+        event_specs=(("e-met", "meet", "met", (("m-john", "nsubj"), ("m-peter", "obj")), "asserted"),),
+    )
+    second = _meaning(
+        "u-he",
+        "He left.",
+        unresolved_mentions=(("m-he", "He"),),
+        event_specs=(("e-left", "leave", "left", (("m-he", "nsubj"),), "asserted"),),
+    )
+    document = compose_document([first, second])
+
+    candidates = [item for item in document.coreference_candidates if item.source_mention_id == "m-he"]
+    assert {item.target_mention_id for item in candidates} == {"m-john", "m-peter"}
+    assert all(item.status == "ambiguous" for item in candidates)
+
+
+def test_questions_commands_quoted_content_and_hypothetical_claims_are_distinguished():
+    question_text = "Can you help?"
+    question = _meaning("u-question", question_text)
+    command_text = "Close the gate."
+    command = _meaning("u-command", command_text)
+    quote_text = 'Mary asked, "Did the team leave?"'
+    quote = _meaning(
+        "u-quote",
+        quote_text,
+        entities=(("m-mary", "Mary", "entity-mary", "Mary", ("entity_type:person",), "nsubj"),),
+        event_specs=(
+            ("e-ask", "ask", "asked", (("m-mary", "nsubj"),), "asserted"),
+            ("e-leave", "leave", "leave", (), "asserted"),
+        ),
+    )
+    hypothetical_text = "If it rains, we stay."
+    hypothetical = _meaning(
+        "u-hypothetical",
+        hypothetical_text,
+        event_specs=(
+            ("e-rain", "rain", "rains", (), "hypothesized"),
+            ("e-stay2", "stay", "stay", (), "hypothesized"),
+        ),
+    )
+    document = compose_document(
+        [question, command, quote, hypothetical],
+        token_sequences=[
+            _tokens(question_text),
+            _tokens(command_text),
+            _tokens(quote_text),
+            _tokens(hypothetical_text),
+        ],
+    )
+
+    outer = {item.utterance_id: item for item in document.speech_acts if item.scope == "outer"}
+    assert outer["u-question"].act_type == "question"
+    assert outer["u-command"].act_type == "command"
+    assert outer["u-hypothetical"].claim_status == "hypothesized"
+
+    quoted = next(item for item in document.speech_acts if item.utterance_id == "u-quote" and item.scope == "quoted")
+    assert quoted.act_type == "question"
+    assert quoted.claim_status == "reported"
+    assert quoted.speaker_mention_id == "m-mary"
+    assert "e-leave" in quoted.event_ids
+
+
+def test_composition_rejects_token_stream_count_mismatch():
+    meaning = _meaning("u-one", "A sentence.")
+    try:
+        compose_document([meaning], token_sequences=[])
+    except ValueError as error:
+        assert "align one-to-one" in str(error)
+    else:
+        raise AssertionError("expected token stream mismatch to fail")
