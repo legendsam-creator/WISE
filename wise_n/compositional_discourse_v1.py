@@ -643,6 +643,23 @@ def _clause_links(
             if mapped is None:
                 continue
             relation_name, _benchmark_relation = mapped
+            child_attachment_relations = {
+                relation.split(":", 1)[0]
+                for _head_index, relation, _confidence
+                in incoming_dependencies.get(child_index, ())
+            }
+            # A clause predicate cannot simultaneously be a case-marked
+            # adposition, an argument nominal, an adjectival modifier, or an
+            # ACL modifier. Abstain rather than mapping such an event frame
+            # onto a nearby VERB-looking token (e.g. "including", "attrition",
+            # "meant", or "measured").
+            non_clause_child_roles = {
+                "case", "nsubj", "csubj", "obj", "iobj", "obl",
+                "nmod", "amod", "advmod", "det", "compound", "acl",
+                "conj",
+            }
+            if child_attachment_relations.intersection(non_clause_child_roles):
+                continue
             parent_event_ids = verbal_events_by_token_index.get(parent_index, ())
             for parent_event_id in parent_event_ids:
                 for child_event_id in child_event_ids:
@@ -927,6 +944,27 @@ def _clause_links(
         # Dependency evidence distinguishes infinitival adverbial clauses
         # from open complements. When the parser explicitly labels the child
         # as advcl, do not also emit a competing xcomp hypothesis.
+        if right is not None and relation in {
+            "conditional_clause_candidate",
+            "causal_clause_candidate",
+            "concessive_clause_candidate",
+            "temporal_clause_candidate",
+            "adverbial_clause_candidate",
+            "adverbial_infinitive_candidate",
+            "infinitival_complement_candidate",
+        }:
+            target_attachment_relations = {
+                dependency_relation.split(":", 1)[0]
+                for _parent_index, dependency_relation, _confidence
+                in incoming_dependencies.get(int(right[1].index), ())
+            }
+            non_clause_target_roles = {
+                "case", "nsubj", "csubj", "obj", "iobj", "obl",
+                "nmod", "amod", "advmod", "det", "compound", "acl",
+                "conj",
+            }
+            if target_attachment_relations.intersection(non_clause_target_roles):
+                continue
         if (
             relation == "infinitival_complement_candidate"
             and left is not None and right is not None
