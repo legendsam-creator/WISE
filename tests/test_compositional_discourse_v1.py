@@ -665,13 +665,19 @@ def test_coordination_allows_short_prepositional_fronted_adjunct():
     )
     document = compose_document([meaning], token_sequences=[_tokens(text)])
 
-    assert any(
-        item.relation == "coordinate_clause_candidate"
+    coordinated = next(
+        item for item in document.clause_links
+        if item.relation == "coordinate_clause_candidate"
         and item.marker == "and"
         and item.source_event_id == "e-arrive-pp"
         and item.target_event_id == "e-leave-pp"
-        for item in document.clause_links
     )
+    evidence_kinds = {
+        item.kind for item in document.evidence
+        if item.evidence_id in coordinated.evidence_ids
+    }
+    assert "clause_connector" in evidence_kinds
+    assert "shared_subject_inheritance" in evidence_kinds
 
 
 def test_bare_complement_requires_an_intervening_embedded_subject():
@@ -822,5 +828,29 @@ def test_infinitival_complement_rejects_participial_adjective_after_preposition_
 
     assert not any(
         item.relation == "infinitival_complement_candidate"
+        for item in document.clause_links
+    )
+
+
+def test_coordination_abstains_when_events_have_only_object_arguments():
+    text = "The report included the findings and discussed the results."
+    meaning = _meaning(
+        "u-coordination-object-only",
+        text,
+        unresolved_mentions=(
+            ("m-report-object-only", "report"),
+            ("m-findings-object-only", "the findings"),
+            ("m-results-object-only", "the results"),
+        ),
+        event_specs=(
+            ("e-include-object-only", "include", "included", (("m-findings-object-only", "obj"),), "asserted"),
+            ("e-discuss-object-only", "discuss", "discussed", (("m-results-object-only", "obj"),), "asserted"),
+        ),
+    )
+
+    document = compose_document([meaning], token_sequences=[_tokens(text)])
+
+    assert not any(
+        item.relation == "coordinate_clause_candidate"
         for item in document.clause_links
     )
