@@ -21,6 +21,10 @@ on:
       - "wise_n/grammar_chart_parser_v1.py"
       - "benchmarks/evaluate_grammar_chart_parser_v1.py"
       - "tests/test_grammar_chart_parser_v1.py"
+      - "wise_n/chart_attachment_candidates_v1.py"
+      - "tests/test_chart_attachment_candidates_v1.py"
+      - "wise_n/coreference_candidates_v1.py"
+      - "tests/test_coreference_candidates_v1.py"
 
 permissions:
   contents: read
@@ -53,7 +57,7 @@ jobs:
       - name: Run chart parser unit tests
         run: |
           ulimit -v 2097152
-          python -m pytest -q tests/test_grammar_chart_parser_v1.py tests/test_coreference_candidates_v1.py
+          python -m pytest -q tests/test_grammar_chart_parser_v1.py tests/test_chart_attachment_candidates_v1.py tests/test_coreference_candidates_v1.py
       - name: Acquire MASC-CONLL source only
         run: |
           mkdir -p "$RUNNER_TEMP/wise-chart"
