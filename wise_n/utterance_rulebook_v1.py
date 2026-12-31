@@ -333,8 +333,17 @@ def meaning_to_rule_facts(meaning: UtteranceMeaning) -> RuleInput:
 class UtteranceRuleReasoner:
     """Derive reviewable consequences from a meaning graph; never execute."""
 
-    def __init__(self, max_facts: int = 20_000) -> None:
-        self.rulebook = Rulebook.load("english_semantics", max_facts=max_facts)
+    def __init__(
+        self,
+        max_facts: int = 8_000,
+        max_rule_matches: int = 20_000,
+    ) -> None:
+        """Create a small reasoner with explicit per-inference resource ceilings."""
+        self.rulebook = Rulebook.load(
+            "english_semantics",
+            max_facts=max_facts,
+            max_rule_matches=max_rule_matches,
+        )
 
     @staticmethod
     def _trace(
