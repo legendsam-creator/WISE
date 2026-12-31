@@ -82,6 +82,193 @@ def _load_semcor_archive(path: Path) -> tuple[dict, ...]:
     return tuple(rows)
 
 
+def _load_semcor_model_splits(path: Path) -> tuple[dict[str, list], dict]:
+    """Load sparse SemCor lexical layers and keep source documents disjoint."""
+    try:
+        import yaml
+    except ImportError as exc:
+        raise RuntimeError("PyYAML is required for SemCor model fitting") from exc
+    from benchmarks.semcor_wsd_v16 import _selective_semcor_loader
+    from wise_n.word_sense_v16 import (
+        examples_from_semcor_document,
+        split_examples_by_document,
+    )
+
+    loader = _selective_semcor_loader(yaml)
+    examples = []
+    stats = Counter()
+    document_count = 0
+    with zipfile.ZipFile(path) as archive:
+        for item in archive.infolist():
+            if item.is_dir() or not item.filename.casefold().endswith((".yaml", ".yml")):
+                continue
+            name = PurePosixPath(item.filename).as_posix()
+            if "/data/" not in f"/{name}/" and not name.startswith("data/"):
+                continue
+            document = yaml.load(archive.read(item).decode("utf-8"), Loader=loader)
+            rows, file_stats = examples_from_semcor_document(
+                document,
+                document_id=PurePosixPath(name).stem,
+                genre=PurePosixPath(name).parent.name,
+            )
+            examples.extend(rows)
+            stats.update(file_stats)
+            document_count += 1
+    if not examples:
+        raise RuntimeError("SemCor archive contained no contextual sense examples")
+    splits = split_examples_by_document(examples)
+    document_sets = {
+        split: {(row.genre, row.document_id) for row in rows}
+        for split, rows in splits.items()
+    }
+    if any(
+        document_sets[left] & document_sets[right]
+        for index, left in enumerate(("train", "dev", "test"))
+        for right in ("train", "dev", "test")[index + 1:]
+    ):
+        raise ValueError("SemCor source documents overlap between splits")
+    return splits, {
+        "documents": document_count,
+        "sentences": stats["sentences"],
+        "annotations": stats["annotations"],
+        "usable_examples": len(examples),
+        "split": {
+            split: {
+                "documents": len(document_sets[split]),
+                "examples": len(splits[split]),
+            }
+            for split in ("train", "dev", "test")
+        },
+        "no_document_overlap": True,
+    }
+
+
+def _fit_semcor_context_model(splits: dict[str, list], graph: WordNetLexicalGraph):
+    """Train only on SemCor train documents; choose a small scorer on dev."""
+    from wise_n.word_sense_v16 import SparseSenseDisambiguator
+
+    model = SparseSenseDisambiguator()
+    fit_stats = model.fit(splits["train"], graph)
+    validation = splits["dev"]
+    if not validation:
+        raise ValueError("SemCor development split is empty")
+    configurations = (
+        {
+            "feature_alpha": 0.25, "prior_weight": 0.75, "context_scale": 0.30,
+            "word_weight": 0.65, "position_weight": 1.25, "pos_weight": 0.75,
+            "wide_context_weight": 0.0, "syntactic_weight": 0.75,
+            "semantic_weight": 1.0, "role_relation_weight": 0.0,
+        },
+        {
+            "feature_alpha": 1.0, "prior_weight": 0.75, "context_scale": 0.30,
+            "word_weight": 0.65, "position_weight": 1.25, "pos_weight": 0.75,
+            "wide_context_weight": 0.0, "syntactic_weight": 0.75,
+            "semantic_weight": 1.0, "role_relation_weight": 0.0,
+        },
+        {
+            "feature_alpha": 0.25, "prior_weight": 1.25, "context_scale": 0.03,
+            "word_weight": 0.65, "position_weight": 1.25, "pos_weight": 0.75,
+            "wide_context_weight": 0.0, "syntactic_weight": 0.0,
+            "semantic_weight": 0.0, "role_relation_weight": 0.0,
+        },
+        {
+            "feature_alpha": 0.25, "prior_weight": 0.75, "context_scale": 0.30,
+            "word_weight": 0.65, "position_weight": 1.25, "pos_weight": 0.75,
+            "wide_context_weight": 0.0, "syntactic_weight": 0.75,
+            "semantic_weight": 1.0, "role_relation_weight": 0.5,
+        },
+    )
+    mfs_correct = sum(
+        model.predict(row, graph, method="mfs").top_synset_id == row.gold_synset_id
+        for row in validation
+    )
+    mfs_accuracy = mfs_correct / len(validation)
+    trials = []
+    best_rank = None
+    selected = None
+    for parameters in configurations:
+        correct = predicted = 0
+        for row in validation:
+            prediction = model.predict(
+                row, graph, method="contextual_log_odds", **parameters
+            )
+            if prediction.top_synset_id is not None:
+                predicted += 1
+                correct += int(prediction.top_synset_id == row.gold_synset_id)
+        accuracy = correct / len(validation)
+        coverage = predicted / len(validation)
+        beats_mfs = accuracy > mfs_accuracy + 1e-12
+        trials.append({
+            "parameters": dict(parameters),
+            "development_top1_accuracy": accuracy,
+            "development_coverage": coverage,
+            "beats_mfs": beats_mfs,
+        })
+        rank = (float(beats_mfs), accuracy, coverage)
+        if best_rank is None or rank > best_rank:
+            best_rank, selected = rank, dict(parameters)
+    if selected is None:
+        raise RuntimeError("SemCor contextual parameter selection returned no model")
+    return model, selected, {
+        "fit": fit_stats,
+        "development_documents": len({
+            (row.genre, row.document_id) for row in validation
+        }),
+        "development_examples": len(validation),
+        "mfs_development_top1_accuracy": mfs_accuracy,
+        "selected_parameters": selected,
+        "trials": trials,
+        "test_documents_used_for_selection": 0,
+    }
+
+
+def _evaluate_semcor_context_model(
+    splits: dict[str, list],
+    graph: WordNetLexicalGraph,
+    model,
+    parameters: dict,
+) -> dict:
+    test = splits["test"]
+    train_lemmas = {normalize_lemma(row.lemma) for row in splits["train"]}
+    counters = Counter()
+    reciprocal_ranks = []
+    unseen = Counter()
+    for row in test:
+        prediction = model.predict(
+            row, graph, method="contextual_log_odds", **parameters
+        )
+        candidates = [synset for synset, _score in prediction.ranked_synsets]
+        counters["examples"] += 1
+        counters["abstained"] += int(prediction.top_synset_id is None)
+        if row.gold_synset_id in candidates:
+            counters["covered"] += 1
+            reciprocal_ranks.append(1.0 / (candidates.index(row.gold_synset_id) + 1))
+        else:
+            reciprocal_ranks.append(0.0)
+        counters["top1"] += int(bool(candidates) and candidates[0] == row.gold_synset_id)
+        if row.lemma not in train_lemmas:
+            unseen["examples"] += 1
+            unseen["covered"] += int(row.gold_synset_id in candidates)
+            unseen["top1"] += int(bool(candidates) and candidates[0] == row.gold_synset_id)
+    total, novel_total = counters["examples"], unseen["examples"]
+    return {
+        "test_examples": total,
+        "candidate_coverage": counters["covered"] / total if total else 0.0,
+        "top1_accuracy": counters["top1"] / total if total else 0.0,
+        "mrr": sum(reciprocal_ranks) / len(reciprocal_ranks) if reciprocal_ranks else 0.0,
+        "abstained": counters["abstained"],
+        "unseen_lemma_test": {
+            "examples": novel_total,
+            "candidate_coverage": unseen["covered"] / novel_total if novel_total else 0.0,
+            "top1_accuracy": unseen["top1"] / novel_total if novel_total else 0.0,
+            "policy": "model abstains when SemCor training has no sense counts for that lemma",
+        },
+        "training": "SemCor train documents only",
+        "parameter_selection": "SemCor development documents only",
+        "selected_parameters": parameters,
+    }
+
+
 def _document_split_report(sentences: Iterable[GoldSentence]) -> dict:
     documents = {name: set() for name in ("train", "validation", "test")}
     counts = Counter()
