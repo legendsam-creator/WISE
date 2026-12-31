@@ -37,7 +37,7 @@ def _tokens(text: str):
             else "VERB" if low in verbs or low.endswith(("ed", "ing"))
             else "SCONJ" if low in subordinators
             else "CCONJ" if low in coordinators
-            else "ADP" if low in {"to", "as", "in"}
+            else "ADP" if low in {"to", "as", "in", "with", "by", "for", "from", "without", "despite"}
             else "DET" if low in {"a", "an", "the"}
             else "PRON" if low in {"he", "she", "it", "they", "we", "i", "you", "who", "which", "them"}
             else "ADJ" if low in {"desirable", "likely", "ready", "decreased"}
@@ -710,5 +710,46 @@ def test_bare_complement_abstains_when_target_has_no_embedded_subject():
 
     assert not any(
         item.relation == "bare_complement_clause_candidate"
+        for item in document.clause_links
+    )
+
+
+def test_overt_relative_attaches_to_event_governing_its_antecedent():
+    text = "Researchers examined students who arrived."
+    meaning = _meaning(
+        "u-overt-relative-antecedent",
+        text,
+        unresolved_mentions=(("m-researchers", "Researchers"), ("m-students", "students"), ("m-who", "who")),
+        event_specs=(
+            ("e-examine", "examine", "examined", (("m-researchers", "nsubj"), ("m-students", "obj")), "asserted"),
+            ("e-arrive", "arrive", "arrived", (("m-who", "nsubj"),), "asserted"),
+        ),
+    )
+    document = compose_document([meaning], token_sequences=[_tokens(text)])
+    assert any(
+        item.relation == "relative_clause_candidate"
+        and item.source_event_id == "e-examine"
+        and item.target_event_id == "e-arrive"
+        for item in document.clause_links
+    )
+
+
+def test_with_gerund_clause_can_be_an_adverbial_candidate():
+    text = "The measures were compared, with one study testing the same subjects."
+    meaning = _meaning(
+        "u-with-gerund-adverbial",
+        text,
+        unresolved_mentions=(("m-measures", "measures"), ("m-study", "one study"), ("m-subjects", "subjects")),
+        event_specs=(
+            ("e-compare", "compare", "compared", (("m-measures", "nsubj"),), "asserted"),
+            ("e-test", "test", "testing", (("m-study", "nsubj"), ("m-subjects", "obj")), "asserted"),
+        ),
+    )
+    document = compose_document([meaning], token_sequences=[_tokens(text)])
+    assert any(
+        item.relation == "adverbial_clause_candidate"
+        and item.marker == "with"
+        and item.source_event_id == "e-compare"
+        and item.target_event_id == "e-test"
         for item in document.clause_links
     )
