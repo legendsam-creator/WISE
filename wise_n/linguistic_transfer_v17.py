@@ -960,6 +960,7 @@ class EnglishLinguisticTransfer:
                     "verbform=part" in child_morphology
                     and "voice=pass" in child_morphology
                 )
+                or following_finite_auxiliary
             )
             passive_auxiliary_positions = [
                 index for index in range(max(0, child_index - 4), child_index)
