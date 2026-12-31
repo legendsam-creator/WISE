@@ -1812,20 +1812,10 @@ def _clause_links(
         left_is_finite = (
             "verbform=fin" in left_finite
             or left_finite in {"finite", "present", "past"}
-            or any(
-                str(getattr(item, "upos", "")).upper() == "AUX"
-                and 0 < int(left_token.index) - int(item.index) <= 3
-                for item in rows
-            )
         )
         right_is_finite = (
             "verbform=fin" in right_finite
             or right_finite in {"finite", "present", "past"}
-            or any(
-                str(getattr(item, "upos", "")).upper() == "AUX"
-                and int(left_token.end) < int(item.start) < int(right_token.start)
-                for item in rows
-            )
         )
         if not (left_is_finite and right_is_finite):
             continue
