@@ -809,7 +809,10 @@ def _evaluate_clause_links(document: GumDocument, meaning_by_sentence: dict) -> 
         if meaning is None:
             fn += len(eligible)
             continue
-        event_spans = _map_event_tokens(meaning, meaning_by_sentence[sentence.sentence_id][1])
+        event_spans = _map_event_tokens(
+            meaning_by_sentence[sentence.sentence_id][0],
+            meaning_by_sentence[sentence.sentence_id][1],
+        )
         pred_event_tokens = {
             event_id: gold_spans.get(span)
             for event_id, span in event_spans.items()
