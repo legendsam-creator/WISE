@@ -1029,14 +1029,11 @@ def _run_document(
     )
     clauses = _evaluate_clause_links(document, paired)
     speech = _evaluate_speech_acts(document, outer_by_sentence)
-    quote_frames_by_sentence = {
-        utterance_to_sentence[frame.utterance_id]: tuple(
-            item for item in discourse.speech_acts
-            if item.utterance_id == frame.utterance_id and item.scope == "quoted"
-        )
-        for frame in discourse.speech_acts
-        if frame.utterance_id in utterance_to_sentence
-    }
+    quote_frames_by_sentence: dict[str, list] = defaultdict(list)
+    for frame in discourse.speech_acts:
+        sentence_id = utterance_to_sentence.get(frame.utterance_id)
+        if sentence_id is not None and frame.scope == "quoted":
+            quote_frames_by_sentence[sentence_id].append(frame)
     quotes = _evaluate_quotes(document, paired, quote_frames_by_sentence)
     aligned_gold = sum(
         1 for mention in document.mentions
