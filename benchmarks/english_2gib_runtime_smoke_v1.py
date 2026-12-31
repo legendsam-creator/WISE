@@ -14,7 +14,9 @@ import time
 from wise_n.english_meaning_graph_v2 import PredicateRoleFrameLearner, build_utterance_meaning_v2
 from wise_n.linguistic_analysis_v15 import ConlluSentence, ConlluToken
 from wise_n.linguistic_transfer_v17 import EnglishLinguisticTransfer
-from wise_n.document_meaning_v1 import compose_document
+from wise_n.document_meaning_v1 import (
+    compose_document, load_default_document_candidate_ranker,
+)
 from wise_n.utterance_rulebook_v1 import UtteranceRuleReasoner
 
 
@@ -107,7 +109,7 @@ def run(
             Path(candidate_ranker_model).read_text(encoding="utf-8")
         )
     else:
-        candidate_ranker = None
+        candidate_ranker = load_default_document_candidate_ranker()
     reasoner = UtteranceRuleReasoner()
     # Use common nouns represented in the UD-trained compact POS inventory.
     # The smoke test is about the portable inference path, not proper-name
@@ -179,7 +181,7 @@ def run(
         "compact_role_model_roundtrip": True,
         "trained_linguistic_model_loaded": linguistic_model is not None,
         "trained_role_frame_model_loaded": role_frame_model is not None,
-        "compact_candidate_ranker_loaded": candidate_ranker_model is not None,
+        "compact_candidate_ranker_loaded": candidate_ranker is not None,
         "document_composition_operations": document_operations,
         "document_candidate_links": document_candidate_count,
         "document_evidence_records": document_evidence_count,
