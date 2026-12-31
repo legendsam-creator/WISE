@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Callable, Iterable
 
 from wise_n.document_meaning_v1 import (
-    CANDIDATE_RANKER_FEATURES, compose_document,
+    CANDIDATE_RANKER_FEATURES, _mention_role_prominence, compose_document,
 )
 from wise_n.english_meaning_graph_v2 import build_utterance_meaning_v2
 from wise_n.linguistic_transfer_v17 import EnglishLinguisticTransfer
@@ -139,8 +139,19 @@ def _model_candidate_links(text: str, analyzer: EnglishLinguisticTransfer,
             feature_rows.append((
                 source.start, source.end, target.start, target.end, features,
             ))
+    mention_details = []
+    for mention in meaning.mentions:
+        role, role_score = _mention_role_prominence(meaning, mention.mention_id)
+        mention_details.append({
+            "span": (mention.start, mention.end),
+            "mention_type": mention.mention_type,
+            "role": role,
+            "role_score": role_score,
+            "grounding_status": mention.grounding_status,
+        })
     return {
         "mention_spans": tuple((item.start, item.end) for item in meaning.mentions),
+        "mention_details": tuple(mention_details),
         "links": tuple(output),
         "link_features": tuple(feature_rows),
     }
