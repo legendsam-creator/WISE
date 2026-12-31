@@ -790,7 +790,19 @@ def _clause_links(
         token = event_tokens.get(event_id)
         if token is None:
             return None
-        if str(getattr(token, "upos", "")).upper() != "AUX":
+        token_surface = _surface(token, meaning.text).casefold()
+        token_lemma = str(getattr(token, "lemma", "")).casefold()
+        auxiliary_lexemes = {
+            "am", "is", "are", "was", "were", "be", "been", "being",
+            "have", "has", "had", "do", "does", "did",
+            "can", "could", "may", "might", "must", "shall", "should",
+            "will", "would",
+        }
+        if (
+            str(getattr(token, "upos", "")).upper() != "AUX"
+            and token_surface not in auxiliary_lexemes
+            and token_lemma not in auxiliary_lexemes
+        ):
             return event_id, token
         # Auxiliary event frames are not independent clause predicates when
         # the dependency evidence links them to a lexical VERB head.
@@ -1306,6 +1318,9 @@ def _clause_links(
             explicit_finite_or_infinitive = (
                 "verbform=fin" in target_morphology
                 or "verbform=inf" in target_morphology
+                or target_morphology in {
+                    "finite", "present", "past", "third_person_singular",
+                }
             )
             gerund_or_participle = (
                 str(getattr(right[1], "upos", "")).upper() == "VERB"
@@ -1315,7 +1330,8 @@ def _clause_links(
                     or "gerund" in target_morphology
                     or (
                         not explicit_finite_or_infinitive
-                        and target_surface.endswith(("ing", "ed", "en"))
+                        and target_morphology in {"", "unspecified"}
+                        and target_surface.endswith("ing")
                     )
                 )
             )
