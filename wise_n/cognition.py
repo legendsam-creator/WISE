@@ -315,7 +315,12 @@ class ReasoningAuditor:
                     "missing_conclusion", "error",
                     f"Step {step.step_id!r} references unknown conclusion {step.conclusion_id!r}.", step.step_id,
                 ))
-            elif conclusion.origin != "derived":
+            elif conclusion.confidence > step.confidence + 1e-12:
+                findings.append(AuditFinding(
+                    "claim_overstates_inference_confidence", "warning",
+                    "The derived claim is more confident than the inference step that produced it.", step.step_id,
+                ))
+            if conclusion is not None and conclusion.origin != "derived":
                 findings.append(AuditFinding(
                     "conclusion_not_marked_derived", "error",
                     f"Conclusion {step.conclusion_id!r} must have origin='derived'.", step.step_id,
