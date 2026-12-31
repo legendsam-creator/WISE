@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 from wise_n.learning_memory_v1 import LearningEvidence, LearningExperience
 from wise_n.shared_learning_v1 import SharedLearningCoordinator
@@ -363,6 +364,49 @@ def test_bridging_diagnostics_serialize_structured_link_labels_as_rows():
         for item in link_counts
     } == {(True, 2), (False, 2)}
     assert diagnostics["examples"] == len(training)
+
+
+def test_semcor_adapter_uses_dev_selected_contextual_log_odds_defaults():
+    graph = type("GraphStub", (), {
+        "integrity_report": lambda self: {"version": "fixture"}
+    })()
+    adapter = SemCorWordSenseAdapter(graph)
+    captured = {}
+
+    class ModelStub:
+        def predict(self, example, supplied_graph, **options):
+            captured.update(options)
+            assert supplied_graph is graph
+            return SimpleNamespace(
+                top_synset_id="oewn-test-n",
+                confidence=0.8,
+            )
+
+    prediction = adapter.predict(ModelStub(), {
+        "document_id": "doc-a",
+        "genre": "learned",
+        "sentence_id": "doc-a:1",
+        "token_index": 2,
+        "lemma": "bank",
+        "part_of_speech": "n",
+        "context_terms": ("river", "water"),
+        "context_features": ("w:river", "w:water"),
+    })
+
+    assert prediction == {"synset_id": "oewn-test-n"}
+    assert adapter.method == "contextual_log_odds"
+    assert captured == adapter._DEFAULT_LOG_ODDS_OPTIONS
+    assert adapter.fingerprint(ModelStub())["prediction_options"] == captured
+
+
+def test_semcor_adapter_rejects_unrecognized_prediction_options():
+    graph = type("GraphStub", (), {})()
+    try:
+        SemCorWordSenseAdapter(graph, prediction_options={"made_up_weight": 1.0})
+    except ValueError as exc:
+        assert "unsupported WSD prediction options" in str(exc)
+    else:
+        raise AssertionError("unknown WSD prediction option was accepted")
 
 
 def test_corpus_adapters_register_with_shared_coordinator_and_preserve_objectives():

@@ -1117,17 +1117,54 @@ class DiscourseRelationAdapter(SparseCategoricalCorpusAdapter):
 
 
 class SemCorWordSenseAdapter:
-    """Use WISE's existing WordNet-constrained SparseSenseDisambiguator."""
+    """Use WISE's WordNet-constrained contextual log-odds WSD learner.
+
+    The default feature weights were selected using the separate SemCor
+    development protocol. Predictions remain evaluation hypotheses; this
+    adapter does not promote raw ranking confidence to calibrated certainty.
+    """
     name = "semcor-contextual-wsd-v1"
     objective = "word_sense"
 
-    def __init__(self, wordnet_graph: Any, *, method: str = "contextual_nb",
-                 min_confidence: float = 0.0):
+    _DEFAULT_LOG_ODDS_OPTIONS = {
+        "feature_alpha": 0.25,
+        "prior_weight": 0.75,
+        "context_scale": 0.3,
+        "word_weight": 0.65,
+        "position_weight": 1.25,
+        "pos_weight": 0.75,
+        "wide_context_weight": 0.0,
+        "syntactic_weight": 0.75,
+        "semantic_weight": 2.0,
+        "role_relation_weight": 2.0,
+    }
+    _ALLOWED_PREDICTION_OPTIONS = frozenset(_DEFAULT_LOG_ODDS_OPTIONS)
+
+    def __init__(
+        self, wordnet_graph: Any, *, method: str = "contextual_log_odds",
+        min_confidence: float = 0.0,
+        prediction_options: Mapping[str, Any] | None = None,
+    ):
         if method not in {"contextual_nb", "contextual_log_odds", "mfs"}:
             raise ValueError("unsupported WSD method")
         if not 0.0 <= min_confidence <= 1.0:
             raise ValueError("min_confidence must be between 0 and 1")
-        self.graph, self.method, self.min_confidence = wordnet_graph, method, min_confidence
+        options = (
+            dict(self._DEFAULT_LOG_ODDS_OPTIONS)
+            if method == "contextual_log_odds" else {}
+        )
+        if prediction_options is not None:
+            unknown = set(prediction_options) - self._ALLOWED_PREDICTION_OPTIONS
+            if unknown:
+                raise ValueError(
+                    "unsupported WSD prediction options: "
+                    + ", ".join(sorted(str(item) for item in unknown))
+                )
+            options.update(prediction_options)
+        self.graph = wordnet_graph
+        self.method = method
+        self.min_confidence = min_confidence
+        self.prediction_options = options
 
     @staticmethod
     def _example(inputs: Mapping[str, Any], gold: str = ""):
@@ -1149,7 +1186,10 @@ class SemCorWordSenseAdapter:
         return model
 
     def predict(self, model: Any, inputs: Mapping[str, Any]) -> Any | None:
-        prediction = model.predict(self._example(inputs), self.graph, method=self.method)
+        prediction = model.predict(
+            self._example(inputs), self.graph,
+            method=self.method, **self.prediction_options,
+        )
         if prediction.top_synset_id is None:
             return None
         if prediction.confidence is not None and prediction.confidence < self.min_confidence:
@@ -1161,7 +1201,9 @@ class SemCorWordSenseAdapter:
             return {"|".join(map(str, key)): dict(sorted(counter.items()))
                     for key, counter in sorted(values.items(), key=lambda item: str(item[0]))}
         return {
-            "method": self.method, "min_confidence": self.min_confidence,
+            "method": self.method,
+            "min_confidence": self.min_confidence,
+            "prediction_options": dict(sorted(self.prediction_options.items())),
             "wordnet": self.graph.integrity_report(),
             "sense_counts": counter_map(model.sense_counts),
             "feature_counts": counter_map(model.feature_counts),
