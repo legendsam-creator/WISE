@@ -732,76 +732,91 @@ def evaluate_meaning_examples(
     minimum_posterior: float = 0.75,
     minimum_margin: float = 0.20,
     training_lemma_pos: frozenset[tuple[str, str]] = frozenset(),
+    threshold_grid: Sequence[tuple[float, float]] = (),
 ) -> dict:
-    engine = CompositionalMeaningEngine(
-        graph,
-        evidence_model=model,
-        minimum_posterior=minimum_posterior,
-        minimum_margin=minimum_margin,
-    )
-    considered = candidate_covered = ambiguous = top1_correct = selected = selected_correct = 0
-    unseen_considered = unseen_candidate_covered = unseen_ambiguous = 0
-    unseen_top1_correct = unseen_selected = unseen_selected_correct = 0
+    """Evaluate once and optionally report a development-only threshold sweep."""
+    engine = CompositionalMeaningEngine(graph, evidence_model=model)
     ranking_engine = LenticularSemanticEngine(model, minimum_posterior=0.01, minimum_margin=0.0)
+    considered = candidate_covered = ambiguous = top1_correct = 0
+    unseen_considered = unseen_candidate_covered = unseen_ambiguous = unseen_top1_correct = 0
+    rows: list[tuple[float, float, float, bool, bool]] = []
     for example in examples:
         considered += 1
         is_unseen = example.lemma_key not in training_lemma_pos
-        if is_unseen:
-            unseen_considered += 1
+        unseen_considered += int(is_unseen)
         candidate_ids = candidate_synset_ids(graph, example.lemma, example.part_of_speech)
         if example.gold_synset_id not in candidate_ids:
             continue
         candidate_covered += 1
-        if is_unseen:
-            unseen_candidate_covered += 1
+        unseen_candidate_covered += int(is_unseen)
         if len(candidate_ids) < 2:
             continue
         case = build_meaning_case(example, graph, engine=engine)
         if case is None:
             continue
         ambiguous += 1
-        if is_unseen:
-            unseen_ambiguous += 1
+        unseen_ambiguous += int(is_unseen)
         ranked = ranking_engine.evaluate(case)
-        gold_view = f"sense:{example.gold_synset_id}"
-        is_top1_correct = bool(ranked.ranked_views and ranked.ranked_views[0].view_id == gold_view)
-        top1_correct += int(is_top1_correct)
-        if is_unseen:
-            unseen_top1_correct += int(is_top1_correct)
-        if ranked.ranked_views:
-            best = ranked.ranked_views[0]
-            second = ranked.ranked_views[1].posterior_probability if len(ranked.ranked_views) > 1 else 0.0
-            accepted = (
-                best.support_probability >= 0.5
-                and best.posterior_probability >= minimum_posterior
-                and best.posterior_probability - second >= minimum_margin
-            )
-            if accepted:
-                selected += 1
-                correct = best.view_id == gold_view
-                selected_correct += int(correct)
-                if is_unseen:
-                    unseen_selected += 1
-                    unseen_selected_correct += int(correct)
-    false_selected = selected - selected_correct
+        if not ranked.ranked_views:
+            continue
+        best = ranked.ranked_views[0]
+        second = ranked.ranked_views[1].posterior_probability if len(ranked.ranked_views) > 1 else 0.0
+        correct = best.view_id == f"sense:{example.gold_synset_id}"
+        top1_correct += int(correct)
+        unseen_top1_correct += int(correct and is_unseen)
+        rows.append((
+            best.support_probability,
+            best.posterior_probability,
+            best.posterior_probability - second,
+            correct,
+            is_unseen,
+        ))
+
+    def metrics_for(posterior_threshold: float, margin_threshold: float) -> dict:
+        selected_rows = [
+            row for row in rows
+            if row[0] >= 0.5 and row[1] >= posterior_threshold and row[2] >= margin_threshold
+        ]
+        correct_count = sum(row[3] for row in selected_rows)
+        unseen_rows = [row for row in rows if row[4]]
+        unseen_selected_rows = [
+            row for row in unseen_rows
+            if row[0] >= 0.5 and row[1] >= posterior_threshold and row[2] >= margin_threshold
+        ]
+        unseen_correct_count = sum(row[3] for row in unseen_selected_rows)
+        count = len(selected_rows)
+        unseen_count = len(unseen_selected_rows)
+        return {
+            "minimum_posterior": posterior_threshold,
+            "minimum_margin": margin_threshold,
+            "selected_predictions": count,
+            "selected_coverage": count / ambiguous if ambiguous else 0.0,
+            "selective_precision": correct_count / count if count else None,
+            "selective_recall": correct_count / ambiguous if ambiguous else 0.0,
+            "false_selection_rate": (count - correct_count) / ambiguous if ambiguous else 0.0,
+            "unseen_lemma": {
+                "ambiguous_examples": unseen_ambiguous,
+                "selected_predictions": unseen_count,
+                "selected_coverage": unseen_count / unseen_ambiguous if unseen_ambiguous else 0.0,
+                "selective_precision": unseen_correct_count / unseen_count if unseen_count else None,
+                "selective_recall": unseen_correct_count / unseen_ambiguous if unseen_ambiguous else 0.0,
+            },
+        }
+
+    primary = metrics_for(minimum_posterior, minimum_margin)
+    sweep = [metrics_for(posterior, margin) for posterior, margin in threshold_grid]
     return {
         "annotated_examples": considered,
         "gold_candidate_coverage": candidate_covered / considered if considered else 0.0,
         "ambiguous_candidate_examples": ambiguous,
         "ranked_top1_accuracy": top1_correct / ambiguous if ambiguous else None,
-        "selected_predictions": selected,
-        "selected_coverage": selected / ambiguous if ambiguous else 0.0,
-        "selective_precision": selected_correct / selected if selected else None,
-        "selective_recall": selected_correct / ambiguous if ambiguous else 0.0,
-        "false_selection_rate": false_selected / ambiguous if ambiguous else 0.0,
+        **primary,
+        "threshold_sweep": sweep,
         "unseen_lemma": {
             "annotated_examples": unseen_considered,
             "gold_candidate_coverage": unseen_candidate_covered / unseen_considered if unseen_considered else 0.0,
             "ambiguous_examples": unseen_ambiguous,
             "ranked_top1_accuracy": unseen_top1_correct / unseen_ambiguous if unseen_ambiguous else None,
-            "selected_predictions": unseen_selected,
-            "selected_coverage": unseen_selected / unseen_ambiguous if unseen_ambiguous else 0.0,
-            "selective_precision": unseen_selected_correct / unseen_selected if unseen_selected else None,
-            "selective_recall": unseen_selected_correct / unseen_ambiguous if unseen_ambiguous else 0.0,
+            **primary["unseen_lemma"],
         },
     }
