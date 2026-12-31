@@ -260,22 +260,28 @@ def inspect_archive(path: str) -> dict:
             candidate_path = PurePosixPath(candidate["path"])
             round_name = candidate_path.parent.name.casefold()
             lemma_name = candidate_path.stem
-            lemma_name = re.sub(r"\\.\\d+ann$", "", lemma_name, flags=re.I)
-            lemma_name = re.sub(r"\\.(?:masi|alpha-scores)$", "", lemma_name, flags=re.I)
+            suffix_parts = lemma_name.rsplit(".", 1)
+            if len(suffix_parts) == 2:
+                suffix = suffix_parts[1].casefold()
+                if suffix.endswith("ann") and suffix[:-3].isdigit():
+                    lemma_name = suffix_parts[0]
+                elif suffix in {"masi", "alpha-scores"}:
+                    lemma_name = suffix_parts[0]
             agreement_tables_by_key[(round_name, lemma_name.casefold())].append(candidate)
 
         sentence_index_pairings = []
         for item in agreement_summaries:
             if item["category"] != "sentence_index_or_context_list":
                 continue
-            match = re.fullmatch(
-                r"(round\\d+(?:\\.\\d+)?)-(.+)-sentences\\.txt",
-                PurePosixPath(item["path"]).name,
-                re.I,
-            )
-            if not match:
+            index_name = PurePosixPath(item["path"]).name
+            suffix = "-sentences.txt"
+            if not index_name.casefold().endswith(suffix):
                 continue
-            round_id, lemma = match.group(1).casefold(), match.group(2).casefold()
+            round_and_lemma = index_name[:-len(suffix)]
+            round_id, separator, lemma = round_and_lemma.partition("-")
+            if not separator or not round_id.casefold().startswith("round"):
+                continue
+            round_id, lemma = round_id.casefold(), lemma.casefold()
             tables = agreement_tables_by_key.get((round_id, lemma), [])
             if not tables:
                 sentence_index_pairings.append({
