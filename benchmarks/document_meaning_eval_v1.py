@@ -81,7 +81,10 @@ def evaluate(records: Iterable[dict], analyzer: EnglishLinguisticTransfer) -> di
             for index, text in enumerate(texts)
         ]
         utterance_count += len(meanings)
-        document = compose_document(meanings, document_id="heldout")
+        document = compose_document(
+            meanings, document_id="heldout",
+            paragraph_breaks=tuple(record.get("paragraph_breaks", ())),
+        )
         mention_maps = []
         for meaning in meanings:
             mention_maps.append({
@@ -177,6 +180,7 @@ def evaluate(records: Iterable[dict], analyzer: EnglishLinguisticTransfer) -> di
         "schema": SCHEMA,
         "documents": document_count,
         "utterances": utterance_count,
+        "paragraphs": sum(len(record.get("paragraph_breaks", ())) + 1 for record in records),
         "generalisation": {
             "clause_attachment": _prf(clause_pred, clause_gold),
             "seen_predicate_clause_attachment": _prf(seen_clause_pred, seen_clause_gold),
