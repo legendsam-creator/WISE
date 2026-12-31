@@ -125,6 +125,18 @@ def _token_offsets(sentence: GoldSentence) -> tuple[tuple[int, int], ...]:
     return tuple(result)
 
 
+def _normalize_gold_relation(value: str) -> str:
+    raw = str(value or "").strip().casefold()
+    base = raw.split(":", 1)[0]
+    return {
+        "sbj": "nsubj", "subj": "nsubj", "subject": "nsubj",
+        "dobj": "obj", "direct_object": "obj",
+        "indirect_object": "iobj",
+        "adv": "obl", "advmod": "obl", "nmod": "obl", "pobj": "obl",
+        "loc": "obl", "tmp": "obl", "dir": "obl",
+    }.get(base, base)
+
+
 def _gold_argument_head(sentence: GoldSentence, argument: object) -> int | None:
     start, end = int(argument.start_token), int(argument.end_token)
     roots = [
@@ -254,7 +266,7 @@ def evaluate_masc(
                     argument.grammatical_relation
                     or sentence.dependency_relations[head_index]
                 )
-                grammatical_relation = str(raw_relation).split(":", 1)[0]
+                grammatical_relation = _normalize_gold_relation(raw_relation)
                 local_gold_attachments.add((
                     predicate.token_index, head_index, grammatical_relation
                 ))
@@ -268,9 +280,16 @@ def evaluate_masc(
         predicted_attachments.update(attach)
         gold_roles.update(local_gold_roles)
         predicted_roles.update(roles)
-        if any(normalize_lemma(p.lemma) in unseen_predicate_lemmas for p in sentence.predicates):
-            unseen_gold_roles.update(local_gold_roles)
-            unseen_role_candidates.update(roles)
+        unseen_indices = {
+            predicate.token_index for predicate in sentence.predicates
+            if normalize_lemma(predicate.lemma) in unseen_predicate_lemmas
+        }
+        unseen_gold_roles.update(
+            item for item in local_gold_roles if item[0] in unseen_indices
+        )
+        unseen_role_candidates.update(
+            item for item in roles if item[0] in unseen_indices
+        )
         per_sentence += 1
 
     return {
