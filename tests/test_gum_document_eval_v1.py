@@ -82,3 +82,25 @@ def test_gum_loader_does_not_include_noncommercial_genres(tmp_path):
     )
     with pytest.raises(ValueError, match="no license-compatible"):
         build_test_records(tmp_path)
+
+
+
+def test_gum_loader_keeps_coreference_and_bridging_edges_separate(tmp_path):
+    (tmp_path / "splits.md").write_text(
+        "## test\n  * GUM_bio_sample\n", encoding="utf-8"
+    )
+    _write_gum_doc(tmp_path, "GUM_bio_sample")
+    tsv_path = tmp_path / "_build" / "src" / "tsv" / "GUM_bio_sample.tsv"
+    content = tsv_path.read_text(encoding="utf-8")
+    content = content.replace(
+        "coref\\t1-1[1_2]",
+        "coref|bridge:entity-associative\\t1-1[1_2]|1-1[1_2]",
+    )
+    tsv_path.write_text(content, encoding="utf-8")
+
+    record = document_record(tmp_path, "GUM_bio_sample")
+    assert record["gold_bridging_edges"] == 1
+    assert record["utterances"][1]["gold_coreference"] == [{
+        "source": [0, 3],
+        "antecedents": [{"utterance_index": 0, "span": [0, 5]}],
+    }]
