@@ -2257,6 +2257,101 @@ def _clause_links(
             evidence_ids=(evidence_id,),
         ))
 
+    # Controlled participial adjuncts without an overt marker:
+    # "he sailed west, arriving in San Francisco" / "he lost his fortune
+    # investing in rice". Require a finite matrix predicate with an overt
+    # subject, a nonfinite participial target with its own non-subject
+    # participant, and no separate target subject. This keeps noun modifiers
+    # and independent clauses out of the adverbial candidate path.
+    for (matrix_id, matrix_token), (target_id, target_token) in zip(
+        ordered_event_tokens, ordered_event_tokens[1:]
+    ):
+        target_event = event_by_id.get(target_id)
+        matrix_event = event_by_id.get(matrix_id)
+        if target_event is None or matrix_event is None:
+            continue
+        target_morphology = str(
+            getattr(target_token, "morphology", "")
+        ).casefold()
+        target_surface = _surface(target_token, meaning.text).casefold()
+        nonfinite_participle = (
+            str(getattr(target_token, "upos", "")).upper() == "VERB"
+            and (
+                "verbform=ger" in target_morphology
+                or "verbform=part" in target_morphology
+                or "gerund" in target_morphology
+                or (
+                    not any(value in target_morphology for value in
+                            ("verbform=fin", "verbform=inf"))
+                    and target_surface.endswith(("ing", "ed", "en"))
+                )
+            )
+        )
+        if not nonfinite_participle:
+            continue
+        if not event_has_finite_support(matrix_token):
+            continue
+        matrix_subjects = event_subject_mentions(matrix_id)
+        target_subjects = event_subject_mentions(target_id)
+        if not matrix_subjects:
+            continue
+        if target_subjects and not set(matrix_subjects).intersection(target_subjects):
+            continue
+        target_oblique_or_object = any(
+            (participant.grammatical_role or "").split(":", 1)[0]
+            in {"obj", "iobj", "obl"}
+            for participant in target_event.participants
+        )
+        if not target_oblique_or_object:
+            continue
+        between = [
+            item for item in rows
+            if int(matrix_token.end) <= int(item.start)
+            and int(item.end) <= int(target_token.start)
+        ]
+        if any(
+            _surface(item, meaning.text) in _HARD_BOUNDARIES
+            or str(getattr(item, "upos", "")).upper() in {"CCONJ", "SCONJ"}
+            for item in between
+        ):
+            continue
+        if any(
+            str(getattr(item, "upos", "")).upper() in {"VERB", "AUX"}
+            for item in between
+        ):
+            continue
+        commas = [
+            item for item in between
+            if _surface(item, meaning.text) == ","
+        ]
+        if len(commas) > 1:
+            continue
+        evidence = add_evidence(MeaningEvidence(
+            evidence_id=_stable_id(
+                "evidence-controlled-participial-adverbial",
+                meaning.utterance_id, matrix_id, target_id,
+            ),
+            kind="matrix_subject_controlled_participial_adjunct",
+            value=target_surface,
+            source="wise_document_clause_composer",
+            confidence=0.58,
+            start=int(matrix_token.start),
+            end=int(target_token.end),
+            source_ref=f"utterance:{meaning.utterance_id}",
+        ))
+        links.append(ClauseLink(
+            link_id=_stable_id(
+                "clause-link-controlled-participial-adverbial",
+                meaning.utterance_id, matrix_id, target_id,
+            ),
+            source_event_id=matrix_id,
+            target_event_id=target_id,
+            relation="controlled_adverbial_participle_candidate",
+            marker="",
+            confidence=0.58,
+            evidence_ids=(evidence,),
+        ))
+
     return links
 
 
