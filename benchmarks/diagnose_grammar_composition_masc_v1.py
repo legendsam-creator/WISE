@@ -18,7 +18,7 @@ from typing import Iterable
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from benchmarks.evaluate_grammar_chart_parser_v1 import load_archive
-from wise_n.grammar_chart_parser_v1 import GrammarChartParser
+from wise_n.grammar_chart_parser_v1 import GrammarChartParser, PackedForest
 from wise_n.grammar_composition_v1 import build_grammar_attachment_forest
 from wise_n.linguistic_transfer_v17 import (
     LINGUISTIC_TRANSFER_SCHEMA,
@@ -33,6 +33,22 @@ FAMILY_RELATIONS = {
     "coordination": frozenset({"conj", "parataxis"}),
 }
 TARGET_RELATIONS = frozenset().union(*FAMILY_RELATIONS.values())
+
+
+def _best_returned_root_forest(forest: PackedForest) -> PackedForest | None:
+    """Keep only the highest-scoring root returned by the chart parser."""
+    if not forest.roots:
+        return None
+    return PackedForest(
+        schema=forest.schema,
+        tokens=forest.tokens,
+        alternatives=forest.alternatives,
+        roots=(forest.roots[0],),
+        complete=forest.complete,
+        truncated=forest.truncated,
+        top_k_pruned=forest.top_k_pruned,
+        budget_exhausted=forest.budget_exhausted,
+    )
 
 
 def _family(relation: str) -> str | None:
@@ -240,6 +256,8 @@ def evaluate_validation(
     native_gold_by_relation = defaultdict(set)
     predicted_by_parse_status = defaultdict(set)
     gold_by_parse_status = defaultdict(set)
+    best_root_predicted_by_family = {name: set() for name in FAMILY_RELATIONS}
+    best_root_predicted_by_parse_status = defaultdict(set)
     complete = truncated = top_k_pruned = budget_exhausted = 0
 
     for sentence in rows:
@@ -264,6 +282,11 @@ def evaluate_validation(
 
         analysis = _alignment_analysis(tuple(sentence.tokens))
         attachments = build_grammar_attachment_forest(forest, analysis)
+        best_root_forest = _best_returned_root_forest(forest)
+        best_root_attachments = (
+            build_grammar_attachment_forest(best_root_forest, analysis)
+            if best_root_forest is not None else None
+        )
         for candidate in attachments.candidates:
             native_relation = str(candidate.relation).casefold()
             native_predicted_by_relation[native_relation].add((
@@ -287,6 +310,25 @@ def evaluate_validation(
             predicted_by_parse_status[
                 _parse_quality_status(metadata[sentence.sentence_id])
             ].add(candidate_edge)
+
+        if best_root_attachments is not None:
+            for candidate in best_root_attachments.candidates:
+                canonical_relation = _canonical_masc_relation(candidate.relation)
+                if canonical_relation is None:
+                    continue
+                family = _family(canonical_relation)
+                if family is None:
+                    continue
+                best_edge = (
+                    sentence.sentence_id,
+                    candidate.governor_index,
+                    candidate.dependent_index,
+                    canonical_relation,
+                )
+                best_root_predicted_by_family[family].add(best_edge)
+                best_root_predicted_by_parse_status[
+                    _parse_quality_status(metadata[sentence.sentence_id])
+                ].add(best_edge)
 
         for dependent, (governor, relation) in enumerate(zip(
             sentence.heads, sentence.dependency_relations
@@ -340,6 +382,27 @@ def evaluate_validation(
         relation_predicted = {edge for edge in all_predicted if edge[3] == relation}
         relation_gold = {edge for edge in all_gold if edge[3] == relation}
         summary = _metrics(relation_predicted, relation_gold)
+        best_root_predicted = {
+            edge for edge in set().union(*best_root_predicted_by_family.values())
+            if edge[3] == relation
+        }
+        best_root_metrics = _metrics(best_root_predicted, relation_gold)
+        best_root_metrics["false_positive_examples"] = _select_error_examples(
+            best_root_predicted - relation_gold, metadata, max_errors_per_family
+        )
+        best_root_metrics["missed_attachment_examples"] = _select_error_examples(
+            relation_gold - best_root_predicted, metadata, max_errors_per_family
+        )
+        best_root_metrics["metrics_by_parse_status"] = {
+            status: _metrics(
+                {edge for edge in best_root_predicted_by_parse_status[status] if edge[3] == relation},
+                {edge for edge in gold_by_parse_status[status] if edge[3] == relation},
+            )
+            for status in sorted(
+                set(best_root_predicted_by_parse_status) | set(gold_by_parse_status)
+            )
+        }
+        summary["best_returned_root"] = best_root_metrics
         summary["metrics_by_parse_status"] = {
             status: _metrics(
                 {edge for edge in predicted_by_parse_status[status] if edge[3] == relation},
@@ -388,6 +451,11 @@ def evaluate_validation(
         "raw_text_or_token_surfaces_in_report": False,
         "source_token_indices_are_zero_based": True,
         "parser": parser_summary,
+        "best_parse_selection": {
+            "method": "first root after parser sorts START roots by descending score and alternative ID",
+            "score_is_calibrated_probability": False,
+            "scope": "highest-scoring returned root; may be affected by search pruning",
+        },
         "search_profile": {
             "top_k_per_chart_cell": parser_summary.get("top_k"),
             "max_chart_items_per_sentence": parser_summary.get("max_chart_items"),
