@@ -396,7 +396,7 @@ def test_assertive_copula_extracts_grounded_taxonomic_relation_and_rule_reasoner
 
     result = UtteranceRuleReasoner().reason(meaning)
     assert (
-        "subclass_of", (relation.source_id, relation.target_id)
+        "is_a", (relation.source_id, relation.target_id)
     ) in {(item.predicate, item.arguments) for item in result.derived_facts}
     assert result.executable is False
 
