@@ -637,6 +637,124 @@ def unique_transfer_winner(scores: dict[str, float]) -> str | None:
     return winners[0] if len(winners) == 1 else None
 
 
+
+def _weighted_candidate_semantic_terms(
+    graph: WordNetLexicalGraph,
+    sense_id: str | None,
+    fallback_gloss: str,
+) -> dict[str, float]:
+    """Build weighted semantic terms, discounting relations to neighbouring synsets."""
+    cache = getattr(graph, "_wise_weighted_candidate_term_cache", None)
+    if cache is None:
+        cache = {}
+        setattr(graph, "_wise_weighted_candidate_term_cache", cache)
+    key = (sense_id or "", fallback_gloss)
+    cached = cache.get(key)
+    if cached is not None:
+        return dict(cached)
+
+    terms: dict[str, float] = {}
+    sense = graph.senses.get(sense_id) if sense_id else None
+    synset = graph.synsets.get(sense.synset_id) if sense is not None else None
+    if synset is None:
+        for token in _tokens(fallback_gloss):
+            terms[token] = 1.0
+    else:
+        for token in _tokens(" ".join(synset.definitions)):
+            terms[token] = max(terms.get(token, 0.0), 1.0)
+        for token in _tokens(" ".join(synset.examples)):
+            terms[token] = max(terms.get(token, 0.0), 0.90)
+        for synonym in graph.synonyms_for_sense(sense.sense_id):
+            for token in _tokens(synonym.replace("_", " ")):
+                terms[token] = max(terms.get(token, 0.0), 0.80)
+
+        # Neighbouring concepts add recall, but must not dominate the
+        # candidate's own definition or lexical synonyms.
+        relation_weights = (
+            ("hypernym", 0.20),
+            ("instance_hypernym", 0.24),
+            ("hyponym", 0.16),
+            ("instance_hyponym", 0.16),
+        )
+        for relation, weight in relation_weights:
+            for related, _depth in graph.related_synsets(
+                sense.sense_id, relation=relation, max_hops=1
+            ):
+                for token in _tokens(" ".join(related.definitions + related.examples)):
+                    terms[token] = max(terms.get(token, 0.0), weight)
+                for entry_id in related.member_entry_ids:
+                    entry = graph.entries.get(entry_id)
+                    if entry is not None:
+                        for token in _tokens(entry.lemma.replace("_", " ")):
+                            terms[token] = max(terms.get(token, 0.0), weight)
+
+    result = tuple(sorted(terms.items()))
+    if len(cache) < 65_536:
+        cache[key] = result
+    return terms
+
+
+def weighted_transferable_context_scores(
+    graph: WordNetLexicalGraph,
+    candidates: Sequence[MeaningCandidate],
+    context_terms: frozenset[str],
+    context_features: Sequence[str] = (),
+) -> dict[str, float]:
+    """Score direct candidate semantics above discounted related-synset evidence.
+
+    This remains a ranking-only signal. Direct definitions, examples and
+    synonyms are strongest; one-hop hypernym and hyponym evidence is discounted.
+    """
+    if not candidates or (not context_terms and not context_features):
+        return {item.view_id: 0.0 for item in candidates}
+    target_terms = set().union(*(
+        _tokens(item.lemma.replace("_", " ")) for item in candidates
+    ))
+    anchors, pos_by_term = _context_anchor_weights(context_terms, context_features)
+    context_profile = _expanded_context_terms(
+        graph, anchors, pos_by_term, target_terms
+    )
+    if not context_profile:
+        return {item.view_id: 0.0 for item in candidates}
+
+    document_count, document_frequency = _global_sense_gloss_idf(graph)
+
+    def idf(term: str) -> float:
+        return 1.0 + log(
+            (document_count + 1.0) / (document_frequency.get(term, 0) + 1.0)
+        )
+
+    context_mass = sum(
+        idf(term) * min(1.0, weight)
+        for term, weight in context_profile.items()
+    )
+    scores: dict[str, float] = {}
+    for candidate in candidates:
+        candidate_profile = _weighted_candidate_semantic_terms(
+            graph, candidate.sense_id, candidate.gloss
+        )
+        for token in target_terms:
+            candidate_profile.pop(token, None)
+        candidate_mass = sum(
+            idf(term) * weight for term, weight in candidate_profile.items()
+        )
+        overlap_mass = sum(
+            idf(term) * min(weight, context_profile[term])
+            for term, weight in candidate_profile.items()
+            if term in context_profile
+        )
+        if overlap_mass <= 0.0 or context_mass <= 0.0 or candidate_mass <= 0.0:
+            scores[candidate.view_id] = 0.0
+            continue
+        precision = overlap_mass / candidate_mass
+        recall = overlap_mass / context_mass
+        scores[candidate.view_id] = (
+            2.0 * precision * recall / (precision + recall)
+            if precision + recall > 0.0 else 0.0
+        )
+    return scores
+
+
 def _transfer_feature_values(
     scores: dict[str, float], view_id: str
 ) -> tuple[str, str, str]:
@@ -1211,6 +1329,7 @@ def evaluate_meaning_examples(
     rows: list[tuple[float, float, float, bool, bool]] = []
     gloss_rank_stats = _new_transfer_rank_stats()
     context_rank_stats = _new_transfer_rank_stats()
+    weighted_context_rank_stats = _new_transfer_rank_stats()
     for example in examples:
         considered += 1
         is_unseen = example.lemma_key not in training_lemma_pos
@@ -1240,6 +1359,12 @@ def evaluate_meaning_examples(
             graph, transfer_candidates, context_terms, example.context_features
         )
         _record_transfer_rank(context_rank_stats, context_scores, gold_view, is_unseen)
+        weighted_context_scores = weighted_transferable_context_scores(
+            graph, transfer_candidates, context_terms, example.context_features
+        )
+        _record_transfer_rank(
+            weighted_context_rank_stats, weighted_context_scores, gold_view, is_unseen
+        )
         ranked = ranking_engine.evaluate(case)
         if not ranked.ranked_views:
             continue
@@ -1303,6 +1428,10 @@ def evaluate_meaning_examples(
         "transferable_context_ranker": _transfer_rank_report(
             context_rank_stats,
             "global-WordNet-IDF weighted context/gloss compatibility with monosemous anchor expansion; ranking score, not a probability",
+        ),
+        "weighted_transferable_context_ranker": _transfer_rank_report(
+            weighted_context_rank_stats,
+            "direct definitions/examples/synonyms with discounted one-hop hypernym/hyponym evidence and global WordNet IDF; ranking score, not a probability",
         ),
         "unseen_lemma": {
             "annotated_examples": unseen_considered,
