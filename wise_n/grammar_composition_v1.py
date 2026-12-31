@@ -14,7 +14,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import Iterable
 
-from .grammar_chart_parser_v1 import Alternative, PackedForest
+from .grammar_chart_parser_v1 import POS, Alternative, PackedForest
 from .linguistic_transfer_v17 import LinguisticTransferAnalysis
 from .utterance_meaning_v1 import (
     MeaningEvidence,
