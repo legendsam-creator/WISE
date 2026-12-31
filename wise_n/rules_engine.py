@@ -423,6 +423,7 @@ class Rulebook:
     def infer(self, facts: Iterable[Fact] = ()) -> Store:
         """Apply every rule until nothing new follows, under a fact-count cap."""
         provided: set[Fact] = set()
+        additional = 0
         try:
             for fact in facts:
                 if not isinstance(fact, tuple) or not fact:
@@ -433,7 +434,8 @@ class Rulebook:
                     raise RuleError(f"fact arguments must be non-empty strings: {fact!r}")
                 self._known(fact[0], len(fact) - 1)
                 if fact not in provided and fact not in self.facts:
-                    if len(self.facts) + len(provided) + 1 > self.max_facts:
+                    additional += 1
+                    if len(self.facts) + additional > self.max_facts:
                         raise BudgetExceeded(f"more than {self.max_facts} base facts")
                 provided.add(fact)
         except TypeError as exc:
@@ -753,24 +755,34 @@ class Rulebook:
                 return Plan("budget", states_expanded=expanded, states_generated=len(parent))
             expanded += 1
 
-            for name, nxt in self._successors(state, store):
-                if nxt in parent:
-                    continue
-                # The cap includes the start state and every queued/frontier state.
-                if len(parent) >= max_states:
-                    return Plan(
-                        "budget", states_expanded=expanded,
-                        states_generated=len(parent),
-                    )
-                parent[nxt] = (state, name)
-                depth[nxt] = depth[state] + 1
-                if shortest:
-                    priority = depth[nxt]
-                else:
-                    try:
-                    priority = self._estimate(self.infer(nxt), literals)
-                except BudgetExceeded:
-                    return Plan("budget", states_expanded=expanded, states_generated=len(parent))
-                heapq.heappush(queue, (priority, next(order), nxt))
+            try:
+                for name, nxt in self._successors(state, store):
+                    if nxt in parent:
+                        continue
+                    # The cap includes the start state and every queued/frontier state.
+                    if len(parent) >= max_states:
+                        return Plan(
+                            "budget", states_expanded=expanded,
+                            states_generated=len(parent),
+                        )
+                    parent[nxt] = (state, name)
+                    depth[nxt] = depth[state] + 1
+                    if shortest:
+                        priority = depth[nxt]
+                    else:
+                        try:
+                            estimate_store = self.infer(nxt)
+                        except BudgetExceeded:
+                            return Plan(
+                                "budget", states_expanded=expanded,
+                                states_generated=len(parent),
+                            )
+                        priority = self._estimate(estimate_store, literals)
+                    heapq.heappush(queue, (priority, next(order), nxt))
+            except BudgetExceeded:
+                return Plan(
+                    "budget", states_expanded=expanded,
+                    states_generated=len(parent),
+                )
 
         return Plan("impossible", states_expanded=expanded, states_generated=len(parent))
