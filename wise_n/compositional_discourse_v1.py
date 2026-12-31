@@ -26,6 +26,7 @@ _CONDITIONAL = frozenset({"if", "unless", "provided", "assuming", "suppose", "su
 _CAUSAL = frozenset({"because", "since", "as"})
 _CONCESSIVE = frozenset({"although", "though", "whereas"})
 _TEMPORAL = frozenset({"when", "while", "before", "after", "until", "once", "whenever"})
+_REDUCED_ADVERBIAL_LEMMAS = frozenset({"based", "given", "considering", "compared", "assuming", "provided", "depending", "resulting", "using", "involving", "excluding", "placed"})
 _COMPLEMENT = frozenset({"that", "whether", "if"})
 _QUESTION_COMPLEMENT_TAKERS = frozenset({
     "ask", "wonder", "know", "consider", "determine", "examine", "investigate",
