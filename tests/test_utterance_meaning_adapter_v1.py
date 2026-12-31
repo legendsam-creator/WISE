@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Tuple
 
 import pytest
@@ -671,3 +671,41 @@ def test_compact_document_composer_rejects_cross_document_sentences():
 
     with pytest.raises(ValueError, match="same document"):
         analyse_prepared_document((first, second))
+
+
+
+def test_argumentless_infinitival_predicates_are_retained_as_event_candidates():
+    prepared, raw_tokens, _mentions = _prepared(
+        "Researchers plan to investigate.", (), ()
+    )
+    adjusted = tuple(
+        replace(
+            token,
+            upos="VERB",
+            morphology="VerbForm=Inf" if token.surface == "investigate" else "VerbForm=Fin",
+        )
+        if token.surface in {"plan", "investigate"} else token
+        for token in raw_tokens
+    )
+    prepared = replace(
+        prepared,
+        analysis=replace(prepared.analysis, tokens=adjusted),
+    )
+
+    meaning = adapt_prepared_sentence(prepared)
+    event_lemmas = {
+        predicate.lemma
+        for event in meaning.events
+        for predicate in meaning.predicates
+        if predicate.predicate_id == event.predicate_id
+    }
+
+    assert {"plan", "investigate"}.issubset(event_lemmas)
+    investigate = next(
+        event for event in meaning.events
+        if next(
+            predicate.lemma for predicate in meaning.predicates
+            if predicate.predicate_id == event.predicate_id
+        ) == "investigate"
+    )
+    assert investigate.participants == ()
