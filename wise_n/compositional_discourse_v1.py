@@ -1249,7 +1249,21 @@ def _clause_links(
             ):
                 continue
             if target_subjects and target_subjects != {antecedent.mention_id}:
-                continue
+                # A noisy argument projection can assign the matrix subject
+                # to a reduced participle. Treat that as conflicting evidence
+                # only when a different nominal is overtly introduced between
+                # the candidate antecedent and the participial predicate.
+                # A subject mention wholly before the antecedent is not a
+                # plausible local subject for this reduced relative.
+                overt_competing_subject = any(
+                    mention_by_id.get(subject_id) is not None
+                    and int(antecedent.end)
+                    <= int(mention_by_id[subject_id].start)
+                    < int(target_token.start)
+                    for subject_id in target_subjects
+                )
+                if overt_competing_subject:
+                    continue
             for matrix_id, matrix_token in event_tokens.items():
                 matrix_event = event_by_id.get(matrix_id)
                 if matrix_id == target_id or matrix_event is None:
