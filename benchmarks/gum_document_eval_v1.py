@@ -26,6 +26,7 @@ LICENSES_BY_GENRE = {
 }
 ALLOWED_GENRES = set(LICENSES_BY_GENRE)
 ENTITY_ID_RE = re.compile(r"\[(\d+)\]")
+IDENTITY_RE = re.compile(r"([^|\[\]]+)\[(\d+)\]")
 TARGET_RE = re.compile(r"(\d+-\d+)\[(\d+)_(\d+)\]")
 PRONOUNS = {
     "he", "him", "his", "she", "her", "hers", "it", "its",
@@ -125,20 +126,37 @@ def _speech_act(label: str) -> str:
     }.get(label, "unknown")
 
 
-def _mention_records(blocks: list[dict]) -> tuple[dict[str, dict], dict[str, set[str]]]:
+def _mention_records(blocks: list[dict]) -> tuple[dict[str, dict], dict[str, set[str]], dict[str, set[str]]]:
     mention_tokens: dict[str, list[tuple[int, int, int]]] = defaultdict(list)
     token_mentions: dict[str, set[str]] = defaultdict(set)
-    sentence_bases = []
+    identity_groups: dict[str, set[str]] = defaultdict(set)
     for utterance_index, block in enumerate(blocks):
-        base = min(row["start"] for row in block["rows"])
-        sentence_bases.append(base)
+        cursor = 0
         for row in block["rows"]:
+            token = row["token"]
+            local_start = block["text"].find(token, cursor)
+            if local_start < 0:
+                raise ValueError(
+                    f"GUM token cannot be aligned to sentence text: {token!r}"
+                )
+            local_end = local_start + len(token)
+            row["local_start"] = local_start
+            row["local_end"] = local_end
+            cursor = local_end
+
             mention_ids = ENTITY_ID_RE.findall(row["entity"])
             for mention_id in mention_ids:
                 mention_tokens[mention_id].append((
-                    utterance_index, row["start"] - base, row["end"] - base
+                    utterance_index, local_start, local_end
                 ))
                 token_mentions[row["token_id"]].add(mention_id)
+            for wiki_id, mention_id in IDENTITY_RE.findall(row["identity"]):
+                if wiki_id != "_":
+                    if mention_id not in mention_ids:
+                        raise ValueError(
+                            "GUM Wikification mention ID is not present in entity annotation"
+                        )
+                    identity_groups[wiki_id].add(mention_id)
 
     mentions = {}
     for mention_id, spans in mention_tokens.items():
@@ -150,13 +168,13 @@ def _mention_records(blocks: list[dict]) -> tuple[dict[str, dict], dict[str, set
             "utterance_index": utterance_index,
             "span": (min(item[1] for item in spans), max(item[2] for item in spans)),
         }
-    return mentions, token_mentions
+    return mentions, token_mentions, identity_groups
 
 
 def _gold_links(blocks: list[dict], mentions: dict[str, dict],
-                token_mentions: dict[str, set[str]]) -> tuple[dict, dict]:
-    coreference: dict[str, set[str]] = defaultdict(set)
-    bridging: dict[str, set[str]] = defaultdict(set)
+                token_mentions: dict[str, set[str]]) -> tuple[set[tuple[str, str]], int, int]:
+    coreference_edges: set[tuple[str, str]] = set()
+    bridging_edges = split_edges = 0
     for block in blocks:
         for row in block["rows"]:
             relation_types = row["coref_types"].split("|")
@@ -181,10 +199,43 @@ def _gold_links(blocks: list[dict], mentions: dict[str, dict],
                 if source_id not in mentions or target_id not in mentions:
                     raise ValueError("GUM relation references an unknown mention ID")
                 if relation_type == "coref":
-                    coreference[source_id].add(target_id)
-                elif relation_type.startswith("bridge:") or relation_type == "split":
-                    bridging[source_id].add(target_id)
-    return coreference, bridging
+                    coreference_edges.add((source_id, target_id))
+                elif relation_type.startswith("bridge:"):
+                    bridging_edges += 1
+                elif relation_type == "split":
+                    split_edges += 1
+    return coreference_edges, bridging_edges, split_edges
+
+
+def _coreference_clusters(mentions: dict[str, dict],
+                          identity_groups: dict[str, set[str]],
+                          coreference_edges: set[tuple[str, str]]) -> dict[str, set[str]]:
+    parent = {mention_id: mention_id for mention_id in mentions}
+
+    def find(value: str) -> str:
+        while parent[value] != value:
+            parent[value] = parent[parent[value]]
+            value = parent[value]
+        return value
+
+    def union(left: str, right: str) -> None:
+        if left not in parent or right not in parent:
+            raise ValueError("GUM coreference cluster contains an unknown mention")
+        root_left, root_right = find(left), find(right)
+        if root_left != root_right:
+            parent[root_right] = root_left
+
+    for members in identity_groups.values():
+        ordered = sorted(members)
+        for member in ordered[1:]:
+            union(ordered[0], member)
+    for left, right in coreference_edges:
+        union(left, right)
+
+    clusters: dict[str, set[str]] = defaultdict(set)
+    for mention_id in mentions:
+        clusters[find(mention_id)].add(mention_id)
+    return clusters
 
 
 def document_record(gum_root: Path, document_id: str) -> dict:
@@ -203,8 +254,17 @@ def document_record(gum_root: Path, document_id: str) -> dict:
             f"{len(blocks)} WebAnno blocks vs {len(structure)} TEI sentences"
         )
 
-    mentions, token_mentions = _mention_records(blocks)
-    coreference, bridging = _gold_links(blocks, mentions, token_mentions)
+    mentions, token_mentions, identity_groups = _mention_records(blocks)
+    coreference_edges, bridging_edges, split_edges = _gold_links(
+        blocks, mentions, token_mentions
+    )
+    clusters = _coreference_clusters(mentions, identity_groups, coreference_edges)
+    cluster_for_mention = {
+        mention_id: cluster
+        for cluster, members in clusters.items()
+        for mention_id in members
+    }
+
     utterances = []
     paragraph_ids = []
     for block, (sentence_type, paragraph_id) in zip(blocks, structure):
@@ -215,18 +275,44 @@ def document_record(gum_root: Path, document_id: str) -> dict:
         utterances.append(utterance)
         paragraph_ids.append(paragraph_id)
 
-    for source_id, target_ids in coreference.items():
-        source = mentions[source_id]
-        utterances[source["utterance_index"]]["gold_coreference"].append({
-            "source": list(source["span"]),
-            "antecedents": [
-                {
-                    "utterance_index": mentions[target_id]["utterance_index"],
-                    "span": list(mentions[target_id]["span"]),
-                }
-                for target_id in sorted(target_ids)
-            ],
-        })
+    cataphoric_pronouns = unresolved_pronouns = 0
+    for source_id, source in mentions.items():
+        source_index = source["utterance_index"]
+        source_start, source_end = source["span"]
+        source_surface = utterances[source_index]["text"][source_start:source_end]
+        if source_surface.strip().casefold() not in PRONOUNS:
+            continue
+        source_position = (source_index, source_start)
+        cluster = clusters[cluster_for_mention[source_id]]
+        antecedents = []
+        later_mentions = []
+        for target_id in cluster:
+            if target_id == source_id:
+                continue
+            target = mentions[target_id]
+            target_position = (target["utterance_index"], target["span"][0])
+            if target_position < source_position:
+                antecedents.append(target)
+            elif target_position > source_position:
+                later_mentions.append(target)
+        antecedents.sort(key=lambda item: (
+            item["utterance_index"], item["span"][0], item["span"][1]
+        ))
+        if antecedents:
+            utterances[source_index]["gold_coreference"].append({
+                "source": [source_start, source_end],
+                "antecedents": [
+                    {
+                        "utterance_index": item["utterance_index"],
+                        "span": list(item["span"]),
+                    }
+                    for item in antecedents
+                ],
+            })
+        elif later_mentions:
+            cataphoric_pronouns += 1
+        else:
+            unresolved_pronouns += 1
 
     for utterance in utterances:
         utterance["gold_coreference"].sort(key=lambda item: tuple(item["source"]))
@@ -241,10 +327,12 @@ def document_record(gum_root: Path, document_id: str) -> dict:
         "source": "GUM v12.2.0 WebAnno TSV3 and TEI annotations",
         "annotator_id": "GUM-collective-human-annotators",
         "paragraph_breaks": paragraph_breaks,
-        "gold_bridging_edges": sum(len(targets) for targets in bridging.values()),
+        "gold_bridging_edges": bridging_edges,
+        "gold_split_edges": split_edges,
+        "gold_cataphoric_pronouns": cataphoric_pronouns,
+        "gold_unresolved_pronouns": unresolved_pronouns,
         "utterances": utterances,
     }
-
 
 def build_test_records(gum_root: Path) -> tuple[dict, ...]:
     test_documents = read_test_split(gum_root / "splits.md")
