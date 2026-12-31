@@ -307,3 +307,39 @@ def test_research_defaults_do_not_apply_deployment_search_caps():
     assert parser.max_tokens is None
     assert summary["max_tokens"] is None
     assert summary["research_search_unbounded"] is True
+
+def test_search_diagnostics_attribute_budget_and_top_k_by_phase():
+    budgeted = GrammarChartParser(
+        top_k=8, max_chart_items=5
+    ).fit(_training())
+    budgeted.parse(["The", "pilot", "waved", "."])
+    budget = budgeted.summary()["search_diagnostics"]
+
+    assert budget["sentences"] == 1
+    assert budget["budget_exhausted_sentences"] == 1
+    assert sum(
+        value for key, value in budget.items()
+        if key.endswith(".budget_blocked")
+    ) >= 1
+    assert budget.get("lexical.unique_candidates", 0) > 0
+
+    pruned = GrammarChartParser(
+        top_k=1, max_chart_items=10_000
+    ).fit(_training() + [
+        _sentence("train-proper", ["pilot", "arrived"],
+                  ["NNP", "VBD"], [1, -1], ["nsubj", "root"])
+    ])
+    pruned.parse(
+        ["pilot"],
+        pos_candidates=[[("NOUN", 0.6), ("PROPN", 0.4)]],
+    )
+    top_k = pruned.summary()["search_diagnostics"]
+
+    assert top_k["top_k_pruned_sentences"] == 1
+    assert top_k.get("lexical.top_k_pruned", 0) >= 1
+    assert (
+        top_k.get("lexical.top_k_rejected", 0)
+        + top_k.get("lexical.top_k_replaced", 0)
+        == top_k["lexical.top_k_pruned"]
+    )
+
