@@ -456,3 +456,40 @@ def test_competing_recent_typed_non_person_antecedents_remain_ambiguous():
 
     assert len(options) >= 2
     assert all(item.status == "ambiguous" for item in options)
+
+
+
+def test_antecedent_ranking_matches_pronoun_argument_family_over_old_subject_salience():
+    first = _meaning(
+        "u-team-reports",
+        "The team reviewed the reports.",
+        entities=(
+            ("m-team", "team", "entity-team", "team", ("entity_type:group",), "nsubj"),
+            ("m-reports", "reports", "entity-reports", "reports", ("entity_type:collection",), "obj"),
+        ),
+        event_specs=(
+            ("e-review", "review", "reviewed", (("m-team", "nsubj"), ("m-reports", "obj")), "asserted"),
+        ),
+    )
+    second = _meaning(
+        "u-manager-them",
+        "The manager praised them.",
+        entities=(
+            ("m-manager", "manager", "entity-manager", "manager", ("entity_type:person",), "nsubj"),
+        ),
+        unresolved_mentions=(("m-them", "them"),),
+        event_specs=(
+            ("e-praise", "praise", "praised", (("m-manager", "nsubj"), ("m-them", "obj")), "asserted"),
+        ),
+    )
+
+    document = compose_document([first, second])
+    candidates = [
+        item for item in document.coreference_candidates
+        if item.source_mention_id == "m-them"
+    ]
+    top = max(candidates, key=lambda item: item.confidence)
+
+    assert top.target_mention_id == "m-reports"
+    assert top.status in {"candidate", "ambiguous"}
+    assert document.executable is False
