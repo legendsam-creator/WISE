@@ -64,12 +64,17 @@ jobs:
           python -m benchmarks.evaluate_semantic_role_labeler_v1 \
             --archive "$RUNNER_TEMP/wise-role/masc-conll.zip" \
             --report results/semantic-role-validation.json
+      - name: Diagnose predicate-sense and role confusion on validation only
+        run: |
+          python -m benchmarks.diagnose_semantic_role_senses_v1 \
+            --archive "$RUNNER_TEMP/wise-role/masc-conll.zip" \
+            --report results/semantic-role-sense-diagnostics.json
       - name: Run complete regression suite
         run: python -m pytest -q
       - name: Upload aggregate validation diagnostics
         uses: actions/upload-artifact@v4
         with:
           name: wise-semantic-role-validation-diagnostics
-          path: results/semantic-role-validation.json
+          path: results/*.json
           if-no-files-found: error
           retention-days: 14
