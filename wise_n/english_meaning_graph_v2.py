@@ -430,7 +430,30 @@ def build_utterance_meaning_v2(
     relations: dict[str, SemanticRelation] = {}
     unresolved: dict[str, UnresolvedSpan] = {}
     predicate_by_head: dict[int, str] = {}
+    predicate_by_token: dict[int, str] = {}
     mention_by_token: dict[int, str] = {}
+    # The transfer analyzer anchors copular clauses on the AUX token but
+    # records the nominal/adjectival complement as the lexical predicate.
+    copular_complement_by_head: dict[int, int] = {}
+    for argument in analysis.arguments:
+        head_token = token_by_index.get(argument.head_index)
+        child_token = token_by_index.get(argument.child_index)
+        if (
+            head_token is not None and child_token is not None
+            and head_token.upos == "AUX"
+            and normalize_lemma(head_token.lemma) == "be"
+            and argument.relation in {"attr", "acomp"}
+            and child_token.upos in {"NOUN", "PROPN", "ADJ"}
+        ):
+            copular_complement_by_head[argument.head_index] = argument.child_index
+    event_head_indices = {
+        item.index for item in tokens if item.upos == "VERB"
+    } | set(copular_complement_by_head)
+    predicate_token_by_head = {
+        head_index: copular_complement_by_head.get(head_index, head_index)
+        for head_index in event_head_indices
+    }
+    predicate_token_indices = set(predicate_token_by_head.values())
     role_links = _wordnet_role_links(graph) if graph is not None else ()
     role_links_by_verb: dict[str, list[_RoleLink]] = defaultdict(list)
     for link in role_links:
@@ -498,7 +521,7 @@ def build_utterance_meaning_v2(
             continue
         if token.upos not in _CONTENT_POS and token.upos != "X":
             continue
-        is_predicate = token.upos == "VERB"
+        is_predicate = token.index in predicate_token_indices
         mention_id = _stable_id("mention", wid, token.index, token.start, token.end)
         mention_by_token[token.index] = mention_id
 
@@ -607,6 +630,7 @@ def build_utterance_meaning_v2(
 
         if is_predicate:
             predicate_id = _stable_id("predicate", wid, token.index, token.lemma)
+            predicate_by_token[token.index] = predicate_id
             predicates[predicate_id] = PredicateNode(
                 predicate_id=predicate_id,
                 lemma=token.lemma,
@@ -616,8 +640,6 @@ def build_utterance_meaning_v2(
                 status="unresolved",
                 evidence_ids=(token_evidence_id,),
             )
-            predicate_by_head[token.index] = predicate_id
-
         if token.upos == "X":
             unresolved_id = _stable_id("unresolved", wid, token.index, token.start, token.end)
             unresolved[unresolved_id] = UnresolvedSpan(
@@ -628,6 +650,13 @@ def build_utterance_meaning_v2(
                 reason="token_has_no_supported_part_of_speech_or_lexical_grounding",
                 source="WISE.EnglishLinguisticTransfer.v1",
             )
+
+    # Map the transfer parser's syntactic head (including copular AUX heads)
+    # to the lexical predicate anchor represented in the meaning graph.
+    for head_index, predicate_token_index in predicate_token_by_head.items():
+        predicate_id = predicate_by_token.get(predicate_token_index)
+        if predicate_id is not None:
+            predicate_by_head[head_index] = predicate_id
 
     # Keep only argument hypotheses above the configured screening threshold.
     arguments_by_head: dict[int, list[ArgumentHypothesis]] = defaultdict(list)
@@ -640,6 +669,7 @@ def build_utterance_meaning_v2(
     scope_operators: dict[str, ScopeOperator] = {}
     for head_index, predicate_id in sorted(predicate_by_head.items()):
         token = token_by_index[head_index]
+        lexical_predicate_token = token_by_index[predicate_token_by_head[head_index]]
         assignments: list[RoleAssignment] = []
         event_evidence_ids: set[str] = set(predicates[predicate_id].evidence_ids)
         event_id = _stable_id("event", wid, head_index, token.lemma)
@@ -706,7 +736,9 @@ def build_utterance_meaning_v2(
     propbank_candidate_count = 0
     if role_frames is not None:
         for head_index, arguments in arguments_by_head.items():
-            predicate_token = token_by_index[head_index]
+            predicate_token = token_by_index[predicate_token_by_head[head_index]]
+            if predicate_token.upos != "VERB":
+                continue
             event = events[head_index]
             for argument in arguments:
                 child = token_by_index[argument.child_index]
@@ -740,7 +772,9 @@ def build_utterance_meaning_v2(
     wordnet_role_candidate_count = 0
     if graph is not None and role_links:
         for head_index, arguments in arguments_by_head.items():
-            predicate_token = token_by_index[head_index]
+            predicate_token = token_by_index[predicate_token_by_head[head_index]]
+            if predicate_token.upos != "VERB":
+                continue
             event = events[head_index]
             verb_senses = graph.senses_for(predicate_token.lemma, "v")
             verb_lineages = {
