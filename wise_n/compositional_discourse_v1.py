@@ -737,6 +737,8 @@ def _clause_links(
         ):
             continue
         source_event, target_event = left[0], right[0]
+        if source_event == target_event:
+            continue
         if relation in {"conditional_clause_candidate", "causal_clause_candidate", "concessive_clause_candidate", "temporal_clause_candidate"}:
             # In fronted order, subordinate is first and matrix second.
             if int(left[1].index) < int(token.index):
@@ -798,7 +800,18 @@ def _clause_links(
             if item is not None
             and int(left_token.end) <= item.start < int(right_token.start)
         ]
-        if not target_subjects:
+        has_subject_role = any(
+            (participant.grammatical_role or "").split(":", 1)[0]
+            in {"nsubj", "csubj"}
+            for participant in target_event.participants
+        )
+        if not target_subjects and not (
+            has_subject_role and any(
+                str(getattr(item, "upos", "")).upper() in {"PRON", "PROPN", "NOUN"}
+                and not _surface(item, meaning.text).casefold().endswith("ly")
+                for item in between
+            )
+        ):
             continue
         evidence = add_evidence(MeaningEvidence(
             evidence_id=_stable_id("evidence-bare-complement", meaning.utterance_id, left_id, right_id),
