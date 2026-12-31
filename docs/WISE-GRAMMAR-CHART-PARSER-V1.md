@@ -98,14 +98,12 @@ claiming coreference accuracy.
 
 ## Current limitations
 
-- The START prior is estimated over observed root-category/head-POS subtypes.
-  Root productions are induced separately for each head-POS subtype. The
-  lexicalized START probability is further conditioned on the root-head word,
-  with its Dirichlet backoff strength calibrated by leave-one-training-document-
-  out likelihood. Unseen root-head words revert to the global root-subtype
-  prior. Validation and test documents do not contribute to this calibration.
-  This remains incomplete for clause mood, coordination, discourse function,
-  and ellipsis.
+- The START prior is the maximum-likelihood distribution over observed
+  root-category/head-POS subtypes. Root productions are induced separately
+  for each head-POS subtype. Validation showed that an additional
+  word-conditioned START prior reduced root-category and root-head accuracy,
+  so it is not part of the retained model. The retained subtype model remains
+  incomplete for clause mood, coordination, discourse function, and ellipsis.
 - Head-driven phrase categories and grammatical-function features are induced
   from the coarse UPOS and dependency labels available in MASC. They inherit
   the source annotation's limitations and do not constitute a complete

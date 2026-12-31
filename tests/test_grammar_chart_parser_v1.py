@@ -121,41 +121,6 @@ def test_root_productions_are_induced_separately_for_each_head_pos():
     assert parser.start_by_symbol["FRAG_NP|ROOT_NOUN"].probability == pytest.approx(1 / 3)
 
 
-def test_lexicalized_start_prior_backs_off_using_training_root_heads():
-    rows = [
-        _sentence(
-            f"noun-root-{index}",
-            ["record"],
-            ["NOUN"],
-            [-1],
-            ["root"],
-        )
-        for index in range(3)
-    ] + [
-        _sentence(
-            f"verb-root-{index}",
-            [f"action{index}"],
-            ["VERB"],
-            [-1],
-            ["root"],
-        )
-        for index in range(9)
-    ]
-    parser = GrammarChartParser().fit(rows)
-    noun_subtype = "FRAG_NP|ROOT_NOUN"
-    verb_subtype = "S|ROOT_VERB"
-    global_noun = parser.start_by_symbol[noun_subtype].probability
-    global_verb = parser.start_by_symbol[verb_subtype].probability
-
-    assert parser.start_lexicon["record"][noun_subtype] == 3
-    assert parser.start_lexical_smoothing > 0
-    assert parser.summary()["start_lexical_smoothing_training_only"] is True
-    assert parser.start_probability(noun_subtype, "record") > global_noun
-    assert parser.start_probability(verb_subtype, "record") < global_verb
-    assert parser.start_probability(verb_subtype, "unseen") == pytest.approx(global_verb)
-    assert parser.start_probability(noun_subtype, "unseen") == pytest.approx(global_noun)
-
-
 def test_root_category_base_labels_preserve_the_coarse_phrase_category():
     assert category("VERB", "root", True) == "S|ROOT_VERB"
     assert category("AUX", "root", True) == "S|ROOT_AUX"

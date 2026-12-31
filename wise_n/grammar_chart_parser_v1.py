@@ -197,10 +197,6 @@ class GrammarChartParser:
         self.start_counts = Counter()
         self.start_total = 0
         self.start_pos_counts = Counter()
-        self.start_lexicon = defaultdict(Counter)
-        self.start_lexical_events = []
-        self.start_lexical_smoothing = 8.0
-        self.root_pos_counts = Counter()
         self.rootless_training_sentences = 0
         self.multi_root_training_sentences = 0
         self.start_rules = ()
@@ -263,15 +259,6 @@ class GrammarChartParser:
                 self.start_counts[root_symbol] += 1
                 self.start_total += 1
                 self.start_pos_counts[(root_symbol, root_pos)] += 1
-                self.root_pos_counts[root_pos] += 1
-                root_word = words[root_index].casefold()
-                self.start_lexicon[root_word][root_symbol] += 1
-                sentence_id = str(getattr(sentence, "sentence_id", ""))
-                self.start_lexical_events.append((
-                    doc or sentence_id or f"sentence:{len(self.start_lexical_events)}",
-                    root_word,
-                    root_symbol,
-                ))
             elif not roots:
                 self.rootless_training_sentences += 1
             else:
@@ -336,10 +323,6 @@ class GrammarChartParser:
             for symbol, count in sorted(self.start_counts.items())
         ) if self.start_total else ()
         self.start_by_symbol = {rule.rhs[0]: rule for rule in self.start_rules}
-        self.start_lexical_smoothing = self._select_start_lexical_smoothing(
-            self.start_lexical_events
-        )
-
         # Exact root-conditioned grammar closure. A production is retained
         # only if its LHS is reachable from a learned START category and all
         # RHS symbols are independently productive from lexical POS leaves.
@@ -404,100 +387,6 @@ class GrammarChartParser:
         self.fitted = bool(self.rules) and bool(self.start_rules) and bool(self.reachable_rule_ids)
         return self
 
-
-    @staticmethod
-    def _select_start_lexical_smoothing(events) -> float:
-        """Select Dirichlet backoff by leave-one-training-document-out loss.
-
-        Each fold removes one complete training document before estimating both
-        the global root-subtype prior and the word-conditioned root counts.
-        """
-        events = tuple(events)
-        documents = sorted({
-            document for document, _word, _symbol in events if document
-        })
-        if len(documents) < 2 or not events:
-            return 8.0
-
-        by_document = defaultdict(list)
-        document_categories = defaultdict(Counter)
-        document_words = defaultdict(lambda: defaultdict(Counter))
-        documents_by_word = defaultdict(set)
-        for document, word, symbol in events:
-            if not document:
-                continue
-            by_document[document].append((word, symbol))
-            document_categories[document][symbol] += 1
-            document_words[document][word][symbol] += 1
-            documents_by_word[word].add(document)
-
-        # The lexical backoff strength is unidentifiable without root-head
-        # forms repeated across training documents.
-        if not any(len(values) > 1 for values in documents_by_word.values()):
-            return 8.0
-
-        pooled_categories = Counter()
-        pooled_words = defaultdict(Counter)
-        for document in documents:
-            pooled_categories.update(document_categories[document])
-            for word, counts in document_words[document].items():
-                pooled_words[word].update(counts)
-
-        def objective(log_alpha):
-            alpha = math.exp(log_alpha)
-            total_loss = 0.0
-            evaluated = 0
-            for held_out in documents:
-                fold_categories = pooled_categories.copy()
-                fold_categories.subtract(document_categories[held_out])
-                fold_total = sum(fold_categories.values())
-                if fold_total <= 0:
-                    continue
-                for word, symbol in by_document[held_out]:
-                    subtype_count = fold_categories[symbol]
-                    if subtype_count <= 0:
-                        continue
-                    word_counts = pooled_words[word].copy()
-                    word_counts.subtract(document_words[held_out][word])
-                    word_total = sum(word_counts.values())
-                    prior = subtype_count / fold_total
-                    probability = (
-                        word_counts[symbol] + alpha * prior
-                    ) / (word_total + alpha)
-                    total_loss -= math.log(max(probability, 1e-12))
-                    evaluated += 1
-            return total_loss / evaluated if evaluated else float("inf")
-
-        # Golden-section minimization of document-held-out average NLL.
-        left, right = math.log(1e-3), math.log(1e3)
-        ratio = (math.sqrt(5.0) - 1.0) / 2.0
-        x1 = right - ratio * (right - left)
-        x2 = left + ratio * (right - left)
-        f1, f2 = objective(x1), objective(x2)
-        for _ in range(48):
-            if f1 <= f2:
-                right, x2, f2 = x2, x1, f1
-                x1 = right - ratio * (right - left)
-                f1 = objective(x1)
-            else:
-                left, x1, f1 = x1, x2, f2
-                x2 = left + ratio * (right - left)
-                f2 = objective(x2)
-        return math.exp((left + right) / 2.0)
-
-    def start_probability(self, root_subtype: str, head_word: str | None = None) -> float:
-        """Estimate P(root subtype | head word), backing off to START counts."""
-        rule = self.start_by_symbol.get(root_subtype)
-        if rule is None:
-            return 0.0
-        counts = self.start_lexicon.get((head_word or "").casefold())
-        if not counts:
-            return rule.probability
-        total = sum(counts.values())
-        alpha = max(self.start_lexical_smoothing, 1e-12)
-        return (
-            counts[root_subtype] + alpha * rule.probability
-        ) / (total + alpha)
 
     def pos_candidates(self, word: str, limit: int | None = None):
         """Return every learned POS candidate unless an explicit limit is supplied.
@@ -690,10 +579,7 @@ class GrammarChartParser:
                     item = Alternative(
                         new_id("s"), START_SYMBOL, 0, n,
                         child.score + self.grammar_weight
-                        * math.log(max(self.start_probability(
-                            child_symbol,
-                            words[child.head_index] if child.head_index is not None else None,
-                        ), 1e-12)),
+                        * math.log(max(rule.probability, 1e-12)),
                         rule.rule_id, left_id=child.alternative_id,
                         pos_tag=child.pos_tag,
                         left=child, head_index=child.head_index,
@@ -880,10 +766,7 @@ class GrammarChartParser:
                     root_items.append(Alternative(
                         new_id(), START_SYMBOL, 0, size,
                         child.score + self.grammar_weight
-                        * math.log(max(self.start_probability(
-                            child_symbol,
-                            words[child.head_index] if child.head_index is not None else None,
-                        ), 1e-12)),
+                        * math.log(max(rule.probability, 1e-12)),
                         rule.rule_id, left_id=child.alternative_id,
                         pos_tag=child.pos_tag,
                         left=child, head_index=child.head_index,
@@ -936,12 +819,6 @@ class GrammarChartParser:
             "function_marked_grammatical_relations": True,
             "lexical_head_propagation": True,
             "root_productions_conditioned_on_head_pos": True,
-            "start_lexical_forms": len(self.start_lexicon),
-            "start_lexical_root_observations": sum(
-                sum(counts.values()) for counts in self.start_lexicon.values()
-            ),
-            "start_lexical_smoothing": self.start_lexical_smoothing,
-            "start_lexical_smoothing_training_only": True,
             "root_pos_counts_by_root_subtype": {
                 category_symbol: {
                     pos: count

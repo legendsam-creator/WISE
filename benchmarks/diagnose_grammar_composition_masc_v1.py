@@ -209,7 +209,7 @@ def evaluate_validation(
     root_head_alignment = Counter()
     gold_root_pos_candidate_hits = 0
     gold_root_surface_seen = 0
-    gold_root_category_pos_training_hits = 0
+    gold_root_subtype_pos_training_hits = 0
     gold_category_available_at_gold_head_hits = 0
     root_error_examples = []
     evaluation_started = time.perf_counter()
@@ -332,13 +332,6 @@ def evaluate_validation(
             gold_root_subtype_training_count = getattr(
                 parser, "start_counts", {}
             ).get(gold_root_subtype, 0)
-            gold_root_subtype_word_count = getattr(
-                parser, "start_lexicon", {}
-            ).get(gold_root_word.casefold(), {}).get(gold_root_subtype, 0)
-            gold_root_lexical_prior = (
-                parser.start_probability(gold_root_subtype, gold_root_word)
-                if hasattr(parser, "start_probability") else None
-            )
             gold_head_candidates = [
                 {
                     "category": category_symbol,
@@ -363,7 +356,7 @@ def evaluate_validation(
                 ] += 1
             gold_root_pos_candidate_hits += int(gold_pos_is_candidate)
             gold_root_surface_seen += int(gold_surface_seen)
-            gold_root_category_pos_training_hits += int(gold_category_pos_count > 0)
+            gold_root_subtype_pos_training_hits += int(gold_category_pos_count > 0)
             gold_category_available_at_gold_head_hits += int(
                 gold_category_at_gold_head
             )
@@ -390,11 +383,6 @@ def evaluate_validation(
                         predicted_root_head_index == gold_root
                     ),
                     "gold_root_subtype_training_count": gold_root_subtype_training_count,
-                    "gold_root_subtype_word_training_count": gold_root_subtype_word_count,
-                    "gold_root_lexical_prior": (
-                        round(gold_root_lexical_prior, 8)
-                        if gold_root_lexical_prior is not None else None
-                    ),
                 })
             # Include every unique gold root in the confusion matrix. Incomplete
             # parses are explicit misses, not silently removed from accuracy.
@@ -550,14 +538,6 @@ def evaluate_validation(
             "accepted_root_subtypes": sorted(
                 getattr(parser, "start_by_symbol", {})
             ),
-            "start_lexical_forms": root_model.get("start_lexical_forms"),
-            "start_lexical_root_observations": root_model.get(
-                "start_lexical_root_observations"
-            ),
-            "start_lexical_smoothing": root_model.get("start_lexical_smoothing"),
-            "start_lexical_smoothing_training_only": root_model.get(
-                "start_lexical_smoothing_training_only"
-            ),
             "research_search_unbounded": root_model.get(
                 "research_search_unbounded"
             ),
@@ -586,7 +566,7 @@ def evaluate_validation(
             "predicted_root_head_alignment": dict(sorted(root_head_alignment.items())),
             "gold_root_pos_candidate_hits": gold_root_pos_candidate_hits,
             "gold_root_surface_seen_in_training": gold_root_surface_seen,
-            "gold_root_category_pos_training_hits": gold_root_category_pos_training_hits,
+            "gold_root_subtype_pos_training_hits": gold_root_subtype_pos_training_hits,
             "gold_category_available_at_gold_head_hits": (
                 gold_category_available_at_gold_head_hits
             ),
