@@ -780,7 +780,11 @@ def _map_event_tokens(meaning, tokens) -> dict[str, tuple[int, int]]:
     return mapped
 
 
-def _evaluate_clause_links(document: GumDocument, meaning_by_sentence: dict) -> dict:
+def _evaluate_clause_links(
+    document: GumDocument,
+    meaning_by_sentence: dict,
+    document_clause_links: Sequence[object],
+) -> dict:
     tp = fp = fn = 0
     gold_total = predicted_total = unalignable_predictions = 0
     gold_by_relation: Counter[str] = Counter()
@@ -818,7 +822,12 @@ def _evaluate_clause_links(document: GumDocument, meaning_by_sentence: dict) -> 
             for event_id, span in event_spans.items()
         }
         predicted = set()
-        for link in meaning_by_sentence[sentence.sentence_id][0].clause_links:
+        for link in document_clause_links:
+            if (
+                link.source_event_id not in pred_event_tokens
+                or link.target_event_id not in pred_event_tokens
+            ):
+                continue
             head_id = pred_event_tokens.get(link.source_event_id)
             child_id = pred_event_tokens.get(link.target_event_id)
             relation = {
@@ -1030,7 +1039,7 @@ def _run_document(
         {sid: value[0] for sid, value in paired.items()},
         discourse.coreference_candidates,
     )
-    clauses = _evaluate_clause_links(document, paired)
+    clauses = _evaluate_clause_links(document, paired, discourse.clause_links)
     speech = _evaluate_speech_acts(document, outer_by_sentence)
     quote_frames_by_sentence: dict[str, list] = defaultdict(list)
     for frame in discourse.speech_acts:
