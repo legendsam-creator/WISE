@@ -137,13 +137,13 @@ def test_composes_causal_subordinate_clause_only_from_explicit_dependency():
 
 def test_negation_and_modal_scope_attach_to_the_lexical_predicate():
     text = "Ruth may not leave."
-    meaning = _graph(text, [("leave", "leave", 13, 17)])
+    meaning = _graph(text, [("leave", "leave", 13, 18)])
     analysis = _analysis(text, [
         _token(0, "Ruth", 0, 4, "PROPN"),
         _token(1, "may", 5, 8, "AUX"),
         _token(2, "not", 9, 12, "ADV"),
-        _token(3, "leave", 13, 17, "VERB"),
-        _token(4, ".", 17, 18, "PUNCT"),
+        _token(3, "leave", 13, 18, "VERB"),
+        _token(4, ".", 18, 19, "PUNCT"),
     ], [
         ArgumentHypothesis(3, 1, "aux", 0.96, "ud_gold"),
         ArgumentHypothesis(3, 2, "advmod", 0.97, "ud_gold"),
