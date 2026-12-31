@@ -896,15 +896,25 @@ class EnglishLinguisticTransfer:
             left_predicates = [value for value in clause_predicates if value < left_nominal]
             right_predicates = [value for value in clause_predicates if value > right_nominal]
             if not left_predicates and right_predicates:
+                # In coordinated subjects ("Nora and Milo repair...") the
+                # ordinary scan stops at CCONJ, leaving no direct seed arc.
+                # Retain both conjuncts as conservative attachment hypotheses.
                 predicate_index, relation = right_predicates[0], "nsubj"
                 seed_index, inherited_index = right_nominal, left_nominal
+                seed = arguments.get((predicate_index, seed_index, relation))
+                if seed is None:
+                    seed = ArgumentHypothesis(
+                        predicate_index, seed_index, relation, 0.52,
+                        "nominal_coordination_shared_argument",
+                    )
+                    arguments[(predicate_index, seed_index, relation)] = seed
             elif left_predicates and not right_predicates:
                 predicate_index, relation = left_predicates[-1], "obj"
                 seed_index, inherited_index = left_nominal, right_nominal
+                seed = arguments.get((predicate_index, seed_index, relation))
+                if seed is None:
+                    continue
             else:
-                continue
-            seed = arguments.get((predicate_index, seed_index, relation))
-            if seed is None:
                 continue
             confidence = min(0.90, seed.confidence * 0.95)
             if confidence < 0.42:
