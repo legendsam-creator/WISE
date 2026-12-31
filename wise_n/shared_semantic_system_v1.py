@@ -93,6 +93,7 @@ class SharedSemanticSystemV1:
         *,
         role_frames: PredicateRoleFrameLearner | None = None,
         sense_disambiguator: object | None = None,
+        sense_model_parameters: dict | None = None,
         minimum_argument_confidence: float = 0.38,
         max_senses_per_token: int = 8,
     ) -> None:
@@ -105,6 +106,9 @@ class SharedSemanticSystemV1:
         self.analyzer = analyzer
         self.role_frames = role_frames
         self.sense_disambiguator = sense_disambiguator
+        if sense_model_parameters is not None and not isinstance(sense_model_parameters, dict):
+            raise TypeError("sense_model_parameters must be a mapping")
+        self.sense_model_parameters = dict(sense_model_parameters or {})
         self.minimum_argument_confidence = minimum_argument_confidence
         self.max_senses_per_token = max_senses_per_token
 
@@ -121,6 +125,7 @@ class SharedSemanticSystemV1:
             max_senses_per_token=self.max_senses_per_token,
             utterance_id=utterance_id,
             sense_disambiguator=self.sense_disambiguator,
+            sense_model_parameters=self.sense_model_parameters,
         )
         assessment = self.reason(meaning)
         return SharedSemanticResult(
