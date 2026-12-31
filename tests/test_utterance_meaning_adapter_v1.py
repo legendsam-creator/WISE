@@ -20,6 +20,11 @@ from wise_n.utterance_meaning_adapter_v1 import (
     adapt_prepared_sentence,
     adapt_prepared_sentences,
 )
+from wise_n.clause_composition_v1 import (
+    adapt_and_compose_prepared_sentence,
+    adapt_and_compose_prepared_sentences,
+    compose_clause_graph,
+)
 
 
 @dataclass(frozen=True)
@@ -382,3 +387,25 @@ def test_intransitive_predicate_is_preserved_without_invented_arguments():
     assert len(meaning.events) == 1
     assert meaning.events[0].participants == ()
     assert meaning.events[0].status == "candidate"
+
+
+
+def test_composed_adapter_runs_the_existing_adapter_before_clause_composition():
+    sentence = "Ruth gave Ben a book."
+    prepared, _, _ = _prepared(
+        sentence,
+        [("Ruth", "Person", 0), ("Ben", "Person", 2), ("book", "Object", 4)],
+        [
+            _argument(1, 0, "nsubj"),
+            _argument(1, 2, "iobj"),
+            _argument(1, 4, "obj"),
+        ],
+    )
+
+    adapted = adapt_prepared_sentence(prepared)
+    expected = compose_clause_graph(adapted, prepared.analysis)
+    actual = adapt_and_compose_prepared_sentence(prepared)
+    batch = adapt_and_compose_prepared_sentences((prepared,))
+
+    assert actual == expected
+    assert batch == (expected,)
