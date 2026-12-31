@@ -2,6 +2,7 @@ import json
 import pytest
 
 from wise_n.utterance_rulebook_v1 import meaning_to_rule_facts
+from benchmarks.english_meaning_graph_eval_v1 import _load_masc_archive
 
 from benchmarks.human_authored_meaning_eval_v1 import (
     build_split_summary,
@@ -328,3 +329,30 @@ def test_gold_masc_role_evidence_enters_shared_reasoning_projection():
         for evidence in role.evidence
     )
     assert sum(1 for fact in projected.facts if fact[0] == "semantic_role") == 2
+
+
+def test_masc_archive_loader_skips_format_guide_and_parses_annotation_file(tmp_path):
+    import zipfile
+
+    format_guide = "\\t".join([
+        "1", "ID", "FORM", "LEMMA", "GPOS", "PPOS",
+        "SPLIT_FORM", "SPLIT_LEMMA", "PPOSS", "HEAD", "DEPREL",
+    ])
+    rows = [
+        _conll_row(1, "Ruth", "Ruth", "NNP", 2, "SBJ", args=["(ARG0*)"]),
+        _conll_row(2, "gave", "give", "VBD", 0, "ROOT", "Y", "give.01", ["*"]),
+    ]
+    conll = "\\n".join("\\t".join(row) for row in rows)
+    archive_path = tmp_path / "masc-conll.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr("masc-conll/masc-connl-format.txt", format_guide)
+        archive.writestr("masc-conll/doc-001.conll", conll)
+
+    diagnostics = {}
+    sentences = _load_masc_archive(archive_path, diagnostics)
+    assert len(sentences) == 1
+    assert sentences[0].predicates[0].lemma == "give"
+    assert diagnostics["candidate_files"] == 2
+    assert diagnostics["parsed_sentences"] == 1
+    assert diagnostics["skipped_documentation_or_non_annotation"] == 1
+    assert diagnostics["failed_annotation_files"] == 0
