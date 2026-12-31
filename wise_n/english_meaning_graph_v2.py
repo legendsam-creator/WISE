@@ -9,7 +9,7 @@ from __future__ import annotations
 import hashlib
 import re
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Iterable, Sequence
 
 from .linguistic_transfer_v17 import (
@@ -1012,6 +1012,20 @@ def build_utterance_meaning_v2(
                             model_evidence_id,
                         )),
                     ))
+                else:
+                    # When two independent sources suggest the same synset,
+                    # preserve both source records on one sense candidate.
+                    for candidate_index, existing in enumerate(sense_candidates):
+                        if existing.label.startswith(synset_id + ":"):
+                            sense_candidates[candidate_index] = replace(
+                                existing,
+                                evidence_ids=tuple(sorted(
+                                    set(existing.evidence_ids)
+                                    | set(token_evidence_ids)
+                                    | {model_evidence_id}
+                                )),
+                            )
+                            break
                 add_relation(
                     mention_id, "candidate_sense_contextual_model",
                     concept_node(synset_id), "lexical_sense_candidate",
