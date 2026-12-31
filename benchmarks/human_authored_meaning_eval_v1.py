@@ -459,7 +459,9 @@ def meaning_from_gold(sentence: GoldSentence) -> UtteranceMeaning:
             aspect="unspecified",
             polarity="unknown",
             modality="unknown",
-            claim_status="unknown",
+            # The source corpus supplies adjudicated gold predicate-role labels.
+            # This assertion applies only to the evaluation graph, not runtime predictions.
+            claim_status="asserted",
             status="selected",
             confidence=1.0,
             evidence_ids=tuple(sorted(event_evidence)),
