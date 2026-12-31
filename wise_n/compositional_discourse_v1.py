@@ -1293,12 +1293,24 @@ def _clause_links(
         target_event = event_by_id.get(target_id)
         target_surface = _surface(target_token, meaning.text).casefold()
         target_morphology = str(getattr(target_token, "morphology", "")).casefold()
+        explicitly_finite = (
+            "verbform=fin" in target_morphology
+            or target_morphology in {
+                "finite", "present", "past", "third_person_singular",
+            }
+        )
         is_participial = (
             str(getattr(target_token, "upos", "")).upper() == "VERB"
+            and not explicitly_finite
             and (
-                target_surface.endswith(("ing", "ed", "en"))
+                "verbform=part" in target_morphology
+                or "verbform=ger" in target_morphology
                 or "part" in target_morphology
                 or "gerund" in target_morphology
+                or (
+                    target_morphology in {"", "unspecified"}
+                    and target_surface.endswith(("ing", "ed", "en"))
+                )
             )
         )
         if not is_participial or target_event is None:
@@ -1712,21 +1724,25 @@ def _clause_links(
     if ordered_event_tokens:
         first_id, first_token = ordered_event_tokens[0]
         first_surface = _surface(first_token, meaning.text).casefold()
-        fronted_to = any(
-            _surface(item, meaning.text).casefold() == "to"
-            and int(item.end) <= int(first_token.start)
-            and not any(
-                str(getattr(other, "upos", "")).upper() == "VERB"
-                and int(other.start) < int(first_token.start)
-                for other in rows
-            )
-            for item in rows
-        )
         first_morphology = str(
             getattr(first_token, "morphology", "")
         ).casefold()
+        fronted_to = (
+            "verbform=inf" in first_morphology
+            and any(
+                _surface(item, meaning.text).casefold() == "to"
+                and int(item.start) <= 4
+                and int(item.end) <= int(first_token.start)
+                and not any(
+                    str(getattr(other, "upos", "")).upper() == "VERB"
+                    and int(other.start) < int(first_token.start)
+                    for other in rows
+                )
+                for item in rows
+            )
+        )
         fronted_gerund = (
-            int(first_token.start) <= 8
+            int(first_token.start) <= 1
             and (
                 first_surface.endswith("ing")
                 or "verbform=ger" in first_morphology
@@ -2410,12 +2426,26 @@ def _clause_links(
         # controlled participial-adverbial path.
         if target_subjects:
             continue
-        target_oblique_or_object = any(
-            (participant.grammatical_role or "").split(":", 1)[0]
-            in {"obj", "iobj", "obl"}
+        target_arguments_after_predicate = [
+            mention_by_id.get(participant.mention_id)
             for participant in target_event.participants
-        )
-        if not target_oblique_or_object:
+            if (participant.grammatical_role or "").split(":", 1)[0]
+            in {"obj", "iobj", "obl"}
+        ]
+        target_arguments_after_predicate = [
+            mention for mention in target_arguments_after_predicate
+            if mention is not None and mention.start >= int(target_token.end)
+        ]
+        if not target_arguments_after_predicate:
+            continue
+        following_tokens = [
+            item for item in rows
+            if int(item.start) >= int(target_token.end)
+            and str(getattr(item, "upos", "")).upper() != "PUNCT"
+        ]
+        if following_tokens and str(
+            getattr(following_tokens[0], "upos", "")
+        ).upper() == "SCONJ":
             continue
         between = [
             item for item in rows
