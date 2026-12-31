@@ -62,7 +62,7 @@ _ENTITY_EVENT_RE = re.compile(r"\((\d+)-([^()]*)|(\d+)\)|\)")
 _QUOTE_OPEN_RE = re.compile(r"<\s*quote\b[^>]*>", re.IGNORECASE)
 _QUOTE_CLOSE_RE = re.compile(r"</\s*quote\s*>", re.IGNORECASE)
 _CLAUSE_LABELS = frozenset({
-    "ccomp", "xcomp", "advcl", "conj", "parataxis", "csubj", "csubj:pass",
+    "ccomp", "xcomp", "advcl", "acl", "conj", "parataxis", "csubj", "csubj:pass",
 })
 _QUOTE_CHARS = frozenset({'"', "“", "”", "‘", "’"})
 _SURFACE_TRANSLATION = str.maketrans({
@@ -651,9 +651,9 @@ def _evaluate_coreference(
         scored += 1
         options = source_status.get(source.mention_id, [])
         valid_options = [
-            item for item in options
+            (candidate, target)
+            for candidate, target in options
             if target is not None and target.mention_id in valid_antecedents
-            for item, target in [item]
         ]
         if valid_options:
             candidate_cover += 1
@@ -809,6 +809,7 @@ def _evaluate_clause_links(document: GumDocument, meaning_by_sentence: dict) -> 
                 "embedded_polar_question_candidate": "ccomp",
                 "infinitival_complement_candidate": "xcomp",
                 "coordinate_clause_candidate": "conj",
+                "relative_clause_candidate": "acl",
             }.get(link.relation)
             if head_id is None or child_id is None:
                 unalignable_predictions += 1
