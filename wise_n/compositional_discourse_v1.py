@@ -1651,7 +1651,8 @@ def _clause_links(
         }
         right_subject_ids = {
             mention_id for mention_id, mention in right_subjects.items()
-            if int(right_token.end) <= mention.start
+            if int(left_token.end) <= mention.start
+            and mention.end <= int(right_token.start)
         }
         if not left_subject_ids or not right_subject_ids:
             continue
