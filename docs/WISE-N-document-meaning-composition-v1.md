@@ -68,7 +68,10 @@ from coreference scoring.
 
 The shared document representation ranks at most seven hypotheses. It may
 reserve up to two slots for same-sentence cataphora candidates when an overt
-clause boundary and target subject evidence are present. Subject evidence can
+clause boundary and target subject evidence are present. When earlier-paragraph
+focus candidates are also available, it reserves one future-reference slot,
+four local slots, and up to two paragraph-focus slots so cataphora does not
+crowd long-distance discourse memory out of the budget. Subject evidence can
 come from an explicit grammatical participant role or a narrow surface pattern
 where the candidate mention precedes a predicate with no intervening content
 noun and at most four auxiliary, negation, or short-adverb tokens. A
