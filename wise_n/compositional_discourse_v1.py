@@ -563,6 +563,144 @@ def _clause_links(
     mention_by_id = {item.mention_id: item for item in meaning.mentions}
     event_by_id = {item.event_id: item for item in meaning.events}
 
+    token_by_index = {
+        int(item.index): item for item in rows
+    }
+    token_by_span = {
+        (int(item.start), int(item.end)): item for item in rows
+    }
+    incoming_dependencies: dict[int, list[tuple[int, str, float]]] = defaultdict(list)
+    for item in meaning.evidence:
+        if item.kind != "grammatical_argument":
+            continue
+        relation = str(item.value or "").split(";", 1)[0].casefold()
+        reference = str(item.source_ref or "")
+        prefix, separator, head_index_text = reference.rpartition(":head:")
+        if not separator:
+            continue
+        try:
+            governor_index = int(head_index_text)
+        except ValueError:
+            continue
+        child_token = token_by_span.get((int(item.start), int(item.end)))
+        if child_token is None or governor_index not in token_by_index:
+            continue
+        incoming_dependencies[int(child_token.index)].append((
+            governor_index, relation, float(item.confidence or 0.0),
+        ))
+
+    verbal_events_by_token_index: dict[int, list[str]] = defaultdict(list)
+    for event_id, event_token in event_tokens.items():
+        if str(getattr(event_token, "upos", "")).upper() in {"VERB", "AUX"}:
+            verbal_events_by_token_index[int(event_token.index)].append(event_id)
+
+    def canonical_matrix_event(
+        nominal_head_index: int,
+        target_event_id: str,
+    ) -> tuple[str, tuple[int, ...], float] | None:
+        queue: list[tuple[int, tuple[int, ...], float]] = [
+            (nominal_head_index, (nominal_head_index,), 1.0)
+        ]
+        visited: set[int] = set()
+        while queue:
+            current_index, path, path_confidence = queue.pop(0)
+            if current_index in visited:
+                continue
+            visited.add(current_index)
+            for event_id in sorted(verbal_events_by_token_index.get(current_index, ())):
+                if event_id != target_event_id:
+                    return event_id, path, path_confidence
+            parents = sorted(
+                incoming_dependencies.get(current_index, ()),
+                key=lambda item: (-item[2], item[0], item[1]),
+            )
+            for parent_index, relation, confidence in parents:
+                if parent_index not in visited and relation not in {"acl", "acl:relcl"}:
+                    queue.append((
+                        parent_index, path + (parent_index,),
+                        min(path_confidence, confidence),
+                    ))
+        return None
+
+
+    # Use explicit dependency arcs for clause relations whenever both endpoints
+    # are verbal events. These links are hypotheses, but they carry stronger
+    # structural evidence than proximity-only marker heuristics.
+    direct_relation_map = {
+        "advcl": ("adverbial_dependency_candidate", "advcl"),
+        "parataxis": ("paratactic_dependency_candidate", "parataxis"),
+        "csubj": ("clausal_subject_candidate", "csubj"),
+    }
+    direct_dependency_seen: set[tuple[str, str, str]] = set()
+    for child_index, parents in incoming_dependencies.items():
+        child_event_ids = verbal_events_by_token_index.get(child_index, ())
+        if not child_event_ids:
+            continue
+        for parent_index, dependency_relation, dependency_confidence in parents:
+            mapped = direct_relation_map.get(
+                dependency_relation.split(":", 1)[0]
+            )
+            if mapped is None:
+                continue
+            relation_name, _benchmark_relation = mapped
+            parent_event_ids = verbal_events_by_token_index.get(parent_index, ())
+            for parent_event_id in parent_event_ids:
+                for child_event_id in child_event_ids:
+                    if parent_event_id == child_event_id:
+                        continue
+                    key = (parent_event_id, child_event_id, relation_name)
+                    if key in direct_dependency_seen or any(
+                        item.source_event_id == parent_event_id
+                        and item.target_event_id == child_event_id
+                        and item.relation in {
+                            relation_name,
+                            "adverbial_clause_candidate",
+                            "controlled_adverbial_participle_candidate",
+                            "paratactic_clause_candidate",
+                            "clausal_subject_candidate",
+                        }
+                        for item in links
+                    ):
+                        continue
+                    child_token = token_by_index.get(child_index)
+                    parent_token = token_by_index.get(parent_index)
+                    if child_token is None or parent_token is None:
+                        continue
+                    evidence_id = add_evidence(MeaningEvidence(
+                        evidence_id=_stable_id(
+                            "evidence-direct-clause-dependency",
+                            meaning.utterance_id,
+                            parent_event_id,
+                            child_event_id,
+                            dependency_relation,
+                            parent_index,
+                            child_index,
+                        ),
+                        kind="direct_clause_dependency",
+                        value=dependency_relation,
+                        source="wise_v18_dependency_hypothesis",
+                        confidence=dependency_confidence,
+                        start=int(child_token.start),
+                        end=int(child_token.end),
+                        source_ref=f"utterance:{meaning.utterance_id}:head:{parent_index}",
+                    ))
+                    links.append(ClauseLink(
+                        link_id=_stable_id(
+                            "clause-link-direct-dependency",
+                            meaning.utterance_id,
+                            parent_event_id,
+                            child_event_id,
+                            dependency_relation,
+                        ),
+                        source_event_id=parent_event_id,
+                        target_event_id=child_event_id,
+                        relation=relation_name,
+                        marker="",
+                        confidence=dependency_confidence,
+                        evidence_ids=(evidence_id,),
+                    ))
+                    direct_dependency_seen.add(key)
+
     def event_has_subject_after(event_id: str, cue_token: object) -> bool | None:
         event = event_by_id.get(event_id)
         if event is None:
@@ -1510,65 +1648,6 @@ def _clause_links(
     # evidence item: the child token is its source span, while source_ref holds
     # the governor token index. Follow the governor chain to the nearest
     # verbal event, matching the benchmark's noun-head canonicalization.
-    token_by_index = {
-        int(item.index): item for item in rows
-    }
-    token_by_span = {
-        (int(item.start), int(item.end)): item for item in rows
-    }
-    incoming_dependencies: dict[int, list[tuple[int, str, float]]] = defaultdict(list)
-    for item in meaning.evidence:
-        if item.kind != "grammatical_argument":
-            continue
-        relation = str(item.value or "").split(";", 1)[0].casefold()
-        reference = str(item.source_ref or "")
-        prefix, separator, head_index_text = reference.rpartition(":head:")
-        if not separator:
-            continue
-        try:
-            governor_index = int(head_index_text)
-        except ValueError:
-            continue
-        child_token = token_by_span.get((int(item.start), int(item.end)))
-        if child_token is None or governor_index not in token_by_index:
-            continue
-        incoming_dependencies[int(child_token.index)].append((
-            governor_index, relation, float(item.confidence or 0.0),
-        ))
-
-    verbal_events_by_token_index: dict[int, list[str]] = defaultdict(list)
-    for event_id, event_token in event_tokens.items():
-        if str(getattr(event_token, "upos", "")).upper() in {"VERB", "AUX"}:
-            verbal_events_by_token_index[int(event_token.index)].append(event_id)
-
-    def canonical_matrix_event(
-        nominal_head_index: int,
-        target_event_id: str,
-    ) -> tuple[str, tuple[int, ...], float] | None:
-        queue: list[tuple[int, tuple[int, ...], float]] = [
-            (nominal_head_index, (nominal_head_index,), 1.0)
-        ]
-        visited: set[int] = set()
-        while queue:
-            current_index, path, path_confidence = queue.pop(0)
-            if current_index in visited:
-                continue
-            visited.add(current_index)
-            for event_id in sorted(verbal_events_by_token_index.get(current_index, ())):
-                if event_id != target_event_id:
-                    return event_id, path, path_confidence
-            parents = sorted(
-                incoming_dependencies.get(current_index, ()),
-                key=lambda item: (-item[2], item[0], item[1]),
-            )
-            for parent_index, relation, confidence in parents:
-                if parent_index not in visited and relation not in {"acl", "acl:relcl"}:
-                    queue.append((
-                        parent_index, path + (parent_index,),
-                        min(path_confidence, confidence),
-                    ))
-        return None
-
     emitted_nominal_acl: set[tuple[str, str]] = set()
     for target_id, target_token in sorted(
         event_tokens.items(), key=lambda item: int(item[1].index)
