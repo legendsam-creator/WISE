@@ -97,9 +97,10 @@ judgement separately.
 
 For rounds with a README sense inventory, the XML and raw IAA-table labels are
 mapped using the matching round and lemma. A mapping is accepted only when the
-source sense ID appears in that inventory. Unknown compact codes remain
-explicitly unmapped; they are not guessed into WordNet numbers. The audit
-reports mapping-status counts so that coverage is measurable.
+source sense ID appears in that inventory. Unknown compact codes and
+numeric MASC IDs without an exact inventory entry remain explicitly unmapped;
+they are not guessed into WordNet numbers simply because they resemble sense
+numbers. The audit reports mapping-status counts so that coverage is measurable.
 
 Per-word `*-sentences.txt` records are joined to their IAA table by round,
 lemma and item ordinal only when the number of nonempty data rows matches
