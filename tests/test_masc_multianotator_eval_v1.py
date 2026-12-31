@@ -181,5 +181,5 @@ def test_iaa_votes_use_wordnet_mapping_and_keep_collocation_separate():
     votes = result["judgments"]
     assert [v["label_set"] for v in votes] == [["4"], ["7"], ["4"], ["4"], ["999"], ["999"]]
     assert result["special_label_counts"]["collocation"] == 2
-    assert result["occurrence_outcomes"]["majority_with_dissent"] == 1
+    assert result["occurrence_outcomes"]["tied_disagreement"] == 1
     assert result["occurrence_outcomes"]["unanimous"] == 2
