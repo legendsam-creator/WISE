@@ -1054,6 +1054,7 @@ def _evaluate_clause_links(
     missed_connectors: Counter[str] = Counter()
     false_positive_connectors: Counter[str] = Counter()
     ignored_gold: Counter[str] = Counter()
+    error_examples: list[dict] = []
     for sentence in document.sentences:
         gold_edges = _gold_clause_edges(sentence)
         gold_tokens = {item.token_id: item for item in sentence.tokens}
@@ -1093,6 +1094,7 @@ def _evaluate_clause_links(
         }
         predicted = set()
         predicted_marker_by_edge: dict[tuple[int, int, str], str] = {}
+        predicted_link_by_edge: dict[tuple[int, int, str], object] = {}
         for link in document_clause_links:
             if (
                 link.source_event_id not in pred_event_tokens
@@ -1122,6 +1124,7 @@ def _evaluate_clause_links(
             predicted.add(edge_key)
             marker_key = link.marker or "<implicit>"
             predicted_marker_by_edge[edge_key] = marker_key
+            predicted_link_by_edge[edge_key] = link
             predicted_connectors[f"{relation}:{marker_key}"] += 1
         predicted_total += len(predicted)
         predicted_by_relation.update(edge[2] for edge in predicted)
@@ -1133,11 +1136,61 @@ def _evaluate_clause_links(
             error_pairs[f"pred:{item[2]}"] += 1
             marker_key = predicted_marker_by_edge.get(item, "<implicit>")
             false_positive_connectors[f"{item[2]}:{marker_key}"] += 1
+            link = predicted_link_by_edge.get(item)
+            head = gold_tokens.get(item[0])
+            child = gold_tokens.get(item[1])
+            if len(error_examples) < 12 and head is not None and child is not None:
+                event_by_id = {value.event_id: value for value in meaning.events}
+                mention_by_id = {value.mention_id: value for value in meaning.mentions}
+                target_event = event_by_id.get(link.target_event_id) if link is not None else None
+                participants = []
+                if target_event is not None:
+                    participants = [
+                        {
+                            "surface": mention_by_id[participant.mention_id].surface,
+                            "grammatical_role": participant.grammatical_role,
+                        }
+                        for participant in target_event.participants
+                        if participant.mention_id in mention_by_id
+                    ]
+                error_examples.append({
+                    "kind": "false_positive",
+                    "sentence_id": sentence.sentence_id,
+                    "sentence": sentence.text,
+                    "predicted_relation": item[2],
+                    "predicted_marker": marker_key,
+                    "candidate_relation": link.relation if link is not None else "unknown",
+                    "candidate_confidence": link.confidence if link is not None else None,
+                    "matrix_event_token": head.form,
+                    "embedded_event_token": child.form,
+                    "embedded_token_head_form": (
+                        gold_tokens[child.head].form if child.head in gold_tokens else "ROOT"
+                    ),
+                    "embedded_token_deprel": child.deprel,
+                    "embedded_event_participants": participants,
+                })
         for item in eligible - predicted:
             error_pairs[f"miss:{item[2]}"] += 1
             marker_key = gold_marker_by_edge.get(item, "<implicit>")
             subtype_key = gold_subtype_by_edge.get(item, "<base>")
             missed_connectors[f"{item[2]}:{subtype_key}:{marker_key}"] += 1
+            head = gold_tokens.get(item[0])
+            child = gold_tokens.get(item[1])
+            if len(error_examples) < 12 and head is not None and child is not None:
+                error_examples.append({
+                    "kind": "missed_gold",
+                    "sentence_id": sentence.sentence_id,
+                    "sentence": sentence.text,
+                    "gold_relation": item[2],
+                    "gold_subtype": subtype_key,
+                    "gold_marker": marker_key,
+                    "matrix_event_token": head.form,
+                    "embedded_event_token": child.form,
+                    "embedded_token_head_form": (
+                        gold_tokens[child.head].form if child.head in gold_tokens else "ROOT"
+                    ),
+                    "embedded_token_deprel": child.deprel,
+                })
     result = _metric(tp, fp, fn)
     result.update({
         "gold_event_to_event_clause_edges": gold_total,
@@ -1151,6 +1204,7 @@ def _evaluate_clause_links(
         "predicted_connectors_by_relation": dict(sorted(predicted_connectors.items())),
         "missed_connectors": dict(missed_connectors.most_common(40)),
         "false_positive_connectors": dict(false_positive_connectors.most_common(40)),
+        "error_examples": error_examples,
         "scope": "event-headed UD ccomp/xcomp/advcl/conj/parataxis/csubj arcs only",
     })
     return result
@@ -1408,6 +1462,7 @@ def evaluate_split(
     clause_predicted_connectors: Counter[str] = Counter()
     clause_missed_connectors: Counter[str] = Counter()
     clause_false_positive_connectors: Counter[str] = Counter()
+    clause_error_examples: list[dict] = []
     quote_counts = Counter()
     for report in document_reports:
         coref = report["coreference"]
@@ -1457,6 +1512,10 @@ def evaluate_split(
         )
         clause_false_positive_connectors.update(
             report["clauses"].get("false_positive_connectors", {})
+        )
+        clause_error_examples.extend(
+            {"document_id": report["document_id"], **example}
+            for example in report["clauses"].get("error_examples", [])
         )
         for name in ("open_boundaries", "close_boundaries"):
             for metric_name in ("true_positive", "false_positive", "false_negative"):
@@ -1588,6 +1647,7 @@ def evaluate_split(
         "predicted_connectors_by_relation": dict(sorted(clause_predicted_connectors.items())),
         "missed_connectors": dict(clause_missed_connectors.most_common(40)),
         "false_positive_connectors": dict(clause_false_positive_connectors.most_common(40)),
+        "error_examples": clause_error_examples[:30],
         "scope": "event-headed clause arcs; gold acl:relcl and non-event-headed clauses are reported separately per document",
     })
     acts_eligible = act_counts["eligible_sentences"]
