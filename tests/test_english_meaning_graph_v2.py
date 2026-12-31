@@ -298,6 +298,14 @@ def test_semcor_context_model_adds_separate_ranked_candidates_without_selecting_
     assert engine.grounding_status == "unresolved"
     assert engine.entity_id is None
     assert len(engine.candidates) == 1  # same synset from WordNet and model is deduplicated
+    evidence = {item.evidence_id: item for item in meaning.evidence}
+    supporting_kinds = {
+        evidence[evidence_id].kind
+        for evidence_id in engine.candidates[0].evidence_ids
+    }
+    assert "wordnet_sense_candidate" in supporting_kinds
+    assert "semcor_contextual_sense_candidate" in supporting_kinds
+    assert "token_analysis" in supporting_kinds
     assert meaning.executable is False
 
 
