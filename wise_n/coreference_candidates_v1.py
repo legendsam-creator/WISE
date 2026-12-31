@@ -110,11 +110,17 @@ def build_coreference_candidates(
             char_start = sentence.token_spans[start][0]
             char_end = sentence.token_spans[end - 1][1]
             mention_id = "m-" + _stable(document_id, sentence_index, start, end, surface)
+            is_pronoun = (
+                pos_by_index.get(head_index, (None, 0.0))[0] == "PRON"
+                and sentence.tokens[head_index].casefold() in _THIRD_PERSON
+            )
             mention = EntityMentionCandidate(
                 mention_id, sentence_index, char_start, char_end, head_index,
-                surface, sentence.quote_id, False,
+                surface, sentence.quote_id, is_pronoun,
             )
             mentions.append(mention)
+            if is_pronoun:
+                pronouns.append(mention)
             for index in range(start, end):
                 if sentence.tokens[index].casefold() in _THIRD_PERSON:
                     covered_pronouns.add(index)
