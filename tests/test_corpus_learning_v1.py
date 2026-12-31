@@ -1,0 +1,224 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+from wise_n.learning_memory_v1 import LearningEvidence, LearningExperience
+from wise_n.shared_learning_v1 import SharedLearningCoordinator
+from wise_n.corpus_learning_v1 import (
+    BridgingRelationAdapter, CoreferenceLinkAdapter, DiscourseRelationAdapter,
+    MASCDependencyAttachmentAdapter, SemCorWordSenseAdapter,
+    UDDependencyAttachmentAdapter, gum_coreference_experiences,
+    gum_erst_experiences, masc_conll2008_experiences,
+    read_corpus_split_manifest, semcor_experiences_from_document,
+    ud_conllu_experiences,
+)
+from wise_n.word_sense_v16 import document_split
+
+
+def _conllu_row(i, form, lemma, upos, feats, head, relation):
+    return "\t".join([
+        str(i), form, lemma, upos, "_", feats, str(head), relation, "_", "_"
+    ])
+
+
+def test_semcor_document_converts_gold_synset_and_reuses_stable_doc_split():
+    doc_id, genre = "br-a01", "news"
+    split = document_split(doc_id, genre)
+    document = {
+        "s1": {
+            "lemmas": ["bank", "loan", "approved"],
+            "pos": ["NN", "NN", "VBD"],
+            "oewn_key": [[0, "bank.n.01"]],
+        }
+    }
+    rows = semcor_experiences_from_document(
+        document, document_id=doc_id, genre=genre, split=split,
+    )
+    assert len(rows) == 1
+    item = rows[0]
+    assert item.objective == "word_sense"
+    assert item.target == {"synset_id": "bank.n.01"}
+    assert item.document_id == f"{genre}/{doc_id}"
+    assert item.split == split
+    assert item.inputs["lemma"] == "bank"
+    assert item.evidence[0].source == "Global-WordNet-SemCor"
+
+
+def test_semcor_adapter_rejects_a_document_assigned_to_wrong_split():
+    doc_id, genre = "br-a02", "news"
+    correct = document_split(doc_id, genre)
+    wrong = next(x for x in ("train", "dev", "test") if x != correct)
+    try:
+        semcor_experiences_from_document(
+            {"s1": {"lemmas": ["bank"], "pos": ["NN"],
+                    "oewn_key": [[0, "bank.n.01"]]}},
+            document_id=doc_id, genre=genre, split=wrong,
+        )
+    except ValueError as exc:
+        assert "belongs to" in str(exc)
+    else:
+        raise AssertionError("wrong SemCor split was accepted")
+
+
+def test_ud_conllu_creates_morphology_and_candidate_attachment_examples():
+    text = "\n".join([
+        "# newdoc id = ewt-doc-1",
+        "# sent_id = ewt-doc-1-s1",
+        _conllu_row(1, "Ruth", "Ruth", "PROPN", "_", 2, "nsubj"),
+        _conllu_row(2, "liked", "like", "VERB", "Tense=Past", 0, "root"),
+        _conllu_row(3, "books", "book", "NOUN", "Number=Plur", 2, "obj"),
+        "",
+        "# sent_id = ewt-doc-1-s2",
+        _conllu_row(1, "She", "she", "PRON", "_", 2, "nsubj"),
+        _conllu_row(2, "reads", "read", "VERB", "Tense=Pres", 0, "root"),
+        "",
+    ])
+    rows = ud_conllu_experiences(
+        text, source="UD-English-EWT", split="train",
+        document_namespace="ewt-train",
+    )
+    morphology = [x for x in rows if x.objective == "morphology"]
+    arcs = [x for x in rows if x.objective == "ud_dependency_attachment"]
+    assert len(morphology) >= 1
+    assert {"lemma": "like"} in [x.target for x in morphology]
+    assert morphology[0].document_id == "ewt-doc-1"
+    assert arcs and all(x.document_id == "ewt-doc-1" for x in arcs)
+    assert {x.target["attached"] for x in arcs} == {True, False}
+    assert all(x.target["relation"] == "__NO_ARC__" or x.target["relation"] in {
+        "nsubj", "root", "obj"
+    } for x in arcs)
+    assert all(x.evidence[0].source == "UD-English-EWT" for x in arcs)
+
+
+def _masc_row(i, form, lemma, penn, head, deprel, fillpred, pred, role):
+    return "\t".join([
+        str(i), form, lemma, lemma, penn, penn, "_", "_",
+        str(head), str(head), deprel, deprel, fillpred, pred, role,
+    ])
+
+
+def test_masc_conll_preserves_roleset_and_predicate_specific_apred_labels():
+    text = "\n".join([
+        "# sent_id = masc-s1",
+        _masc_row(1, "Ruth", "Ruth", "NNP", 2, "SBJ", "_", "_", "A0"),
+        _masc_row(2, "gave", "give", "VBD", 0, "ROOT", "Y", "give.01", "V"),
+        _masc_row(3, "books", "book", "NNS", 2, "OBJ", "_", "_", "A1"),
+        "",
+    ])
+    rows = masc_conll2008_experiences(
+        text, document_id="masc-doc-1", split="train",
+    )
+    roles = [x for x in rows if x.objective == "masc_predicate_role"]
+    arcs = [x for x in rows if x.objective == "masc_dependency_attachment"]
+    assert len(roles) == 2
+    assert {x.target["roleset"] for x in roles} == {"give.01"}
+    assert {x.target["role"] for x in roles} == {"A0", "A1"}
+    assert next(x for x in roles if x.target["role"] == "A0").inputs[
+        "grammatical_relation"
+    ] == "SBJ"
+    assert arcs and all(x.document_id == "masc-doc-1" for x in arcs)
+    assert any(x.target["attached"] for x in arcs)
+    assert any(not x.target["attached"] for x in arcs)
+
+
+def _write_gum_doc(root: Path, doc_id: str):
+    tsv = root / "_build" / "src" / "tsv"
+    xml = root / "_build" / "src" / "xml"
+    tsv.mkdir(parents=True, exist_ok=True)
+    xml.mkdir(parents=True, exist_ok=True)
+    rows = [
+        "#FORMAT=WebAnno TSV 3.2",
+        "#Text=Alice met Ben.",
+        "1-1\t0-5\tAlice\tperson[1]\tnew[1]\tsssss[1]\tAlice[1]\t_\t_\t",
+        "1-2\t6-9\tmet\t_\t_\t_\t_\t_\t_\t",
+        "1-3\t10-13\tBen\tperson[2]\tnew[2]\tsssss[2]\tBen[2]\t_\t_\t",
+        "1-4\t13-14\t.\t_\t_\t_\t_\t_\t_\t",
+        "",
+        "#Text=She thanked him.",
+        "2-1\t15-18\tShe\tperson[3]\tgiv[3]\tsssss[3]\tAlice[3]\tcoref\t1-1[1_3]\t",
+        "2-2\t19-26\tthanked\t_\t_\t_\t_\t_\t_\t",
+        "2-3\t27-30\thim\tperson[4]\tgiv[4]\tsssss[4]\tBen[4]\tcoref\t1-3[2_4]\t",
+        "2-4\t30-31\t.\t_\t_\t_\t_\t_\t_\t",
+        "",
+    ]
+    (tsv / f"{doc_id}.tsv").write_text("\n".join(rows), encoding="utf-8")
+    text = (
+        "<text id='GUM_bio_example'><p>"
+        "<s type='decl'>Alice met Ben.</s><s type='decl'>She thanked him.</s>"
+        "</p></text>"
+    )
+    (xml / f"{doc_id}.xml").write_text(text, encoding="utf-8")
+
+
+def test_gum_coreference_import_keeps_document_unit_and_negative_candidates(tmp_path):
+    doc_id = "GUM_bio_example"
+    _write_gum_doc(tmp_path, doc_id)
+    (tmp_path / "splits.md").write_text("## train\n* GUM_bio_example\n", encoding="utf-8")
+    rows = gum_coreference_experiences(
+        tmp_path, document_id=doc_id, split="train", max_negative_antecedents=4,
+    )
+    coref = [x for x in rows if x.objective == "coreference_link"]
+    assert len(coref) >= 4
+    assert {x.document_id for x in coref} == {doc_id}
+    assert {x.split for x in coref} == {"train"}
+    assert {x.target["coreferent"] for x in coref} == {True, False}
+    assert all(x.evidence[0].source == "GUM-WebAnno-Coreference" for x in coref)
+
+
+def test_gum_erst_import_preserves_relname_and_nuclearity():
+    raw = """<rst>
+    <header><relations><rel name="elaboration-additional" type="rst"/></relations></header>
+    <body>
+      <segment id="1" parent="3" relname="span">A first statement.</segment>
+      <segment id="2" parent="3" relname="elaboration-additional">An added explanation.</segment>
+      <group id="3" type="span"/>
+      <signals><signal source="2" type="lexical" subtype="indicative_word" tokens="5"/></signals>
+    </body>
+    </rst>"""
+    from tempfile import TemporaryDirectory
+    with TemporaryDirectory() as directory:
+        manifest = Path(directory) / "splits.md"
+        manifest.write_text("## dev\n* GUM_bio_example\n", encoding="utf-8")
+        rows = gum_erst_experiences(
+            raw, document_id="GUM_bio_example", split="dev",
+            split_manifest=manifest,
+        )
+    assert len(rows) == 1
+    assert rows[0].target == {
+        "relation": "elaboration-additional", "relation_type": "rst",
+        "nuclearity": "segment",
+    }
+    assert "signal=lexical:indicative_word" in rows[0].inputs["features"]
+    assert rows[0].document_id == "GUM_bio_example"
+    assert rows[0].split == "dev"
+
+
+def test_split_manifest_keeps_official_document_assignments(tmp_path):
+    manifest = tmp_path / "splits.md"
+    manifest.write_text(
+        "## train\n* GUM_bio_train\n## dev\n* GUM_bio_dev\n## test\n* GUM_bio_test\n",
+        encoding="utf-8",
+    )
+    assert read_corpus_split_manifest(manifest, "train") == ("GUM_bio_train",)
+    assert read_corpus_split_manifest(manifest, "test") == ("GUM_bio_test",)
+
+
+def test_corpus_adapters_register_with_shared_coordinator_and_preserve_objectives():
+    store = type("MemoryOnlyStore", (), {})()
+    coordinator = SharedLearningCoordinator(store)
+    registry = dict(coordinator.adapters())
+    assert registry["ud-dependency-attachment-v1"] == "ud_dependency_attachment"
+    assert registry["masc-dependency-attachment-v1"] == "masc_dependency_attachment"
+    assert registry["masc-propbank-role-frames-v1"] == "masc_predicate_role"
+    assert registry["document-coreference-link-v1"] == "coreference_link"
+    assert registry["document-bridging-relation-v1"] == "bridging_relation"
+    assert registry["document-discourse-relation-v1"] == "discourse_relation"
+    assert "semcor-contextual-wsd-v1" not in registry
+    assert SemCorWordSenseAdapter is not None
+    assert UDDependencyAttachmentAdapter is not None
+    assert MASCDependencyAttachmentAdapter is not None
+    assert CoreferenceLinkAdapter is not None
+    assert BridgingRelationAdapter is not None
+    assert DiscourseRelationAdapter is not None
+    coordinator.register(SemCorWordSenseAdapter(object()))
+    assert dict(coordinator.adapters())["semcor-contextual-wsd-v1"] == "word_sense"

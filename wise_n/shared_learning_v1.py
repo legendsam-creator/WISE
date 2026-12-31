@@ -11,6 +11,10 @@ from .learning_memory_v1 import (
 )
 from .linguistic_analysis_v15 import MorphemeRuleLearner
 from .english_meaning_graph_v2 import PredicateRoleFrameLearner
+from .corpus_learning_v1 import (
+    UDDependencyAttachmentAdapter, MASCDependencyAttachmentAdapter,
+    CoreferenceLinkAdapter, BridgingRelationAdapter, DiscourseRelationAdapter,
+)
 
 
 class LearningAdapter(Protocol):
@@ -240,6 +244,13 @@ class PredicateRoleLearningAdapter:
         return model.to_compact_dict()
 
 
+class MASCPropBankRoleLearningAdapter(PredicateRoleLearningAdapter):
+    """MASC-specific PropBank/NomBank adapter; labels stay in their source scheme."""
+
+    name = "masc-propbank-role-frames-v1"
+    objective = "masc_predicate_role"
+
+
 class SharedLearningCoordinator:
     """One auditable learning lifecycle shared by heterogeneous WISE learners.
 
@@ -257,6 +268,12 @@ class SharedLearningCoordinator:
             ContextualLexiconAdapter(),
             MorphologyLearningAdapter(),
             PredicateRoleLearningAdapter(),
+            MASCPropBankRoleLearningAdapter(),
+            UDDependencyAttachmentAdapter(),
+            MASCDependencyAttachmentAdapter(),
+            CoreferenceLinkAdapter(),
+            BridgingRelationAdapter(),
+            DiscourseRelationAdapter(),
         )
         for adapter in (*defaults, *(tuple(adapters or ()))):
             self.register(adapter)

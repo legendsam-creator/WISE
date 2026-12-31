@@ -7,6 +7,8 @@ on:
     paths:
       - ".github/workflows/wise-n-shared-learning-v1.yml"
       - "wise_n/learning_memory_v1.py"
+      - "tests/test_corpus_learning_v1.py"
+      - "wise_n/corpus_learning_v1.py"
       - "wise_n/shared_learning_v1.py"
       - "wise_n/meaning_learning_adapter_v1.py"
       - "wise_n/utterance_meaning_v1.py"
@@ -82,7 +84,8 @@ jobs:
           python -m pytest -q \
             tests/test_shared_learning_v1.py \
             tests/test_shared_learning_adapters_v1.py \
-            tests/test_meaning_learning_adapter_v1.py
+            tests/test_meaning_learning_adapter_v1.py \
+            tests/test_corpus_learning_v1.py
       - name: Run parser and meaning integration tests
         run: |
           ulimit -v 2097152

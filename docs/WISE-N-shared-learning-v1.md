@@ -119,3 +119,70 @@ Next gates:
 4. Test persistent reconstruction after a process restart and concurrent ingestion; add migration tests before changing the SQLite schema.
 5. Connect chart-forest and discourse candidates to learning only through human-reviewed evidence, preserving alternatives and abstention.
 6. Evaluate the full raw-English-to-meaning path end to end on new human-authored documents. Keep parser span recovery, predicate attachment, lexical sense, semantic roles, coreference and scope as separate metrics.
+
+
+## Human-annotated corpus adapters (v1)
+
+The shared lifecycle now has source-specific converters in
+`wise_n/corpus_learning_v1.py`. They normalize evidence into
+`LearningExperience.v1` but do not collapse different annotation schemes into
+one target vocabulary.
+
+| Corpus layer | Shared objective | Ingestion and guardrails |
+|---|---|---|
+| Global WordNet SemCor | `word_sense` | Reuses WISE's existing Teanga YAML / OEWN token, Penn POS and contextual feature extraction. Stable Brown-document split is rechecked at ingestion. `SemCorWordSenseAdapter` wraps the existing WordNet-constrained sparse WSD learner and is registered explicitly after the matching WordNet graph is loaded. |
+| UD English-EWT | `morphology`, `ud_dependency_attachment` | CoNLL-U rows retain `# newdoc id` grouping. Morphology examples use visible FORM/LEMMA/FEATS; attachment examples pair each gold head with deterministic negative head candidates and keep gold UD DEPREL in the target. The caller supplies the official train/dev/test partition. |
+| MASC-CONLL | `masc_dependency_attachment`, `masc_predicate_role` | Reads the CoNLL-2008 layout: gold HEAD/DEPREL are used, not predicted PHEAD/PDEPREL. Predicate-specific APRED labels and rolesets are preserved verbatim, including adjunct/continuation/reference labels. No universal ARG0=agent or ARG1=patient rewrite is performed. MASC dependency relations remain a separate objective from UD. |
+| GUM WebAnno TSV3 | `coreference_link`, `bridging_relation` | Reads one document at a time, validates relation target IDs and sentence alignment, derives positive links from annotated clusters and bounded negative antecedent candidates. Coreference and typed bridging are separate objectives. The document must occur in the requested official `splits.md` partition. |
+| GUM eRST .rs4 | `discourse_relation` | Reads segment/group hierarchy, relation name/type, nuclearity and available signal annotations. The requested document must occur in the supplied official split manifest. |
+
+### Adapter registration
+
+UD attachment, MASC attachment, document coreference, bridging and eRST
+relation adapters are registered by default with `SharedLearningCoordinator`.
+The SemCor adapter requires an explicitly loaded Open English WordNet graph:
+
+    from wise_n.corpus_learning_v1 import SemCorWordSenseAdapter
+    coordinator.register(SemCorWordSenseAdapter(wordnet_graph))
+
+The SemCor adapter uses the current WISE `SparseSenseDisambiguator`; it does
+not invent synsets, and an unsupported or untrained candidate can still abstain.
+MASC PropBank/NomBank roles use a source-specific subclass of the existing
+`PredicateRoleLearningAdapter`. This keeps MASC role labels separate from
+WISE-native semantic-role labels while reusing the same frame learner.
+
+### Annotation and leakage boundaries
+
+- SemCor document split is checked against the existing stable Brown-document
+  hash assignment; token examples from a document cannot be placed in another split.
+- UD uses the official file partition supplied by the corpus loader and preserves
+  `newdoc` groups. Run train, dev and test converters on their respective corpus
+  partitions, not on an already mixed file.
+- MASC has no invented random split: the corpus consumer must supply a document
+  split established by the source release or a documented project-level
+  document manifest. All sentences from one document must stay together.
+- GUM imports official document IDs from `splits.md`; each document is read
+  wholly into one split. Only the existing explicit license-compatible genre
+  allowlist is accepted by the GUM WebAnno importer.
+- All adapters keep corpus name, source reference, annotation family and
+  document ID in the shared evidence record. Deterministic negative examples
+  are derived from each document's annotated gold parse/coreference structure.
+- Grammatical dependency labels are never treated as semantic roles. Coreference
+  candidates are training links, not asserted facts in the runtime meaning graph.
+  eRST relations, bridging and identity/coreference links remain distinct tasks.
+
+### What this integration validates—and does not
+
+The new tests use small synthetic fixtures to validate corpus schemas,
+provenance, split checks, role/frame preservation, and the conversion of
+gold annotations into shared experiences. They do not claim that full SemCor,
+MASC, UD or GUM datasets have already been downloaded, ingested, fitted or
+evaluated in this run. No source corpus data is committed. Full-corpus
+experiments must report per-source and per-objective train/dev/test document
+counts, candidate coverage, accuracy, coverage, selective accuracy, selective
+risk and calibration; held-out test remains frozen under the shared coordinator.
+
+A further integration gate remains for MASC's original GrAF PropBank files and
+additional MASC coreference/discourse layers. The adapter in this version
+targets the MASC-CONLL dependency + predicate-indexed semantic-role release;
+it does not claim to cover every MASC annotation package.
