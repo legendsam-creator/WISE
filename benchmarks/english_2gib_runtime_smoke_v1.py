@@ -125,12 +125,16 @@ def run(
         result = reasoner.reason(meaning)
         # Exercise the shared document layer and compact candidate ranker in
         # the constrained inference process, not only the utterance parser.
+        document_context = build_utterance_meaning_v2(
+            "Nora repairs engine", analyzer, role_frames=frames,
+            utterance_id=f"device-context-{index}",
+        )
         continuation = build_utterance_meaning_v2(
-            "They explain grammar", analyzer, role_frames=frames,
-            utterance_id=f"device-document-{index}",
+            "She repairs engine", analyzer, role_frames=frames,
+            utterance_id=f"device-pronoun-{index}",
         )
         document = compose_document(
-            (meaning, continuation),
+            (document_context, continuation),
             document_id=f"device-document-{index}",
             candidate_ranker=candidate_ranker,
         )
@@ -138,6 +142,8 @@ def run(
             link.status != "candidate" for link in document.discourse_references
         ):
             raise RuntimeError("document composition promoted or executed a candidate")
+        if candidate_ranker is not None and not document.discourse_references:
+            raise RuntimeError("compact candidate ranker smoke produced no document candidates")
         document_candidate_count += len(document.discourse_references)
         document_evidence_count += len(document.evidence)
         document_operations += 1
@@ -156,7 +162,7 @@ def run(
             for relation in meaning.relations
         )
         evidence_count += len(meaning.evidence)
-        del meaning, result, continuation, document
+        del meaning, result, document_context, continuation, document
         if (index + 1) % 32 == 0:
             gc.collect()
 
