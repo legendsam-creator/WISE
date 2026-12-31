@@ -267,6 +267,24 @@ class MeaningAnalysis:
     decision: LenticularDecision
     next_observation: str | None
     status: str
+    minimum_posterior: float = 0.75
+    minimum_margin: float = 0.20
+    minimum_support_probability: float = 0.50
+    threshold_source: str = "fixed_v19_default"
+
+    def to_semantic_frame(
+        self,
+        *,
+        source: str = "WISE-N v1.9 compositional meaning",
+        surface: str | None = None,
+        start: int | None = None,
+        end: int | None = None,
+    ):
+        """Convert this analysis into shared, non-executable SemanticFrame evidence."""
+        from .semantic_ir import SemanticFrame
+        return SemanticFrame.from_compositional_meaning(
+            self, source, surface=surface, start=start, end=end
+        )
 
     def to_dict(self) -> dict:
         return {
@@ -384,6 +402,7 @@ class CompositionalMeaningEngine:
         minimum_posterior: float = 0.75,
         minimum_margin: float = 0.20,
         max_candidates: int = 32,
+        threshold_source: str = "fixed_v19_default",
     ) -> None:
         if max_candidates < 1:
             raise ValueError("max_candidates must be positive")
@@ -393,6 +412,10 @@ class CompositionalMeaningEngine:
         self.evidence_model = evidence_model
         self.minimum_posterior = minimum_posterior
         self.minimum_margin = minimum_margin
+        self.minimum_support_probability = 0.50
+        self.threshold_source = str(threshold_source)
+        if not self.threshold_source.strip():
+            raise ValueError("threshold_source must be non-empty")
         self.max_candidates = max_candidates
 
     def _inflect(self, expression: str) -> tuple[str, str | None, str | None]:
@@ -643,6 +666,10 @@ class CompositionalMeaningEngine:
             decision,
             next_observation,
             status,
+            self.minimum_posterior,
+            self.minimum_margin,
+            self.minimum_support_probability,
+            self.threshold_source,
         )
 
 
@@ -749,7 +776,13 @@ def evaluate_meaning_examples(
     threshold_grid: Sequence[tuple[float, float]] = (),
 ) -> dict:
     """Evaluate once and optionally report a development-only threshold sweep."""
-    engine = CompositionalMeaningEngine(graph, evidence_model=model)
+    engine = CompositionalMeaningEngine(
+        graph,
+        evidence_model=model,
+        minimum_posterior=minimum_posterior,
+        minimum_margin=minimum_margin,
+        threshold_source="document_disjoint_development",
+    )
     ranking_engine = LenticularSemanticEngine(model, minimum_posterior=0.01, minimum_margin=0.0)
     considered = candidate_covered = ambiguous = top1_correct = 0
     unseen_considered = unseen_candidate_covered = unseen_ambiguous = unseen_top1_correct = 0
