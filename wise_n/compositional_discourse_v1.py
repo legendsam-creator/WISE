@@ -328,18 +328,35 @@ def _candidate_coreference(
             if antecedent_surface in _PRONOUNS:
                 continue
             distance = sentence_index - prior_sentence
-            if distance > 3:
+            # Keep a wider discourse candidate window to avoid turning the
+            # previous three-sentence limit into a hidden recall ceiling.
+            # Long-distance links remain candidates; automatic selection is
+            # still restricted to recent, uniquely typed antecedents below.
+            if distance > 20:
                 continue
             if pronoun in _REFLEXIVE_PRONOUNS and distance != 0:
                 continue
-            if antecedent.grounding_status != "grounded" or antecedent.entity_id is None:
-                continue
-            categories = _entity_categories(antecedent_meaning, antecedent.mention_id)
-            compatible, type_bonus, reason = _compatible_antecedent(
-                pronoun, antecedent, categories
+            typed_antecedent = (
+                antecedent.grounding_status == "grounded"
+                and antecedent.entity_id is not None
             )
-            if not compatible:
-                continue
+            categories = (
+                _entity_categories(antecedent_meaning, antecedent.mention_id)
+                if typed_antecedent else set()
+            )
+            if typed_antecedent:
+                compatible, type_bonus, reason = _compatible_antecedent(
+                    pronoun, antecedent, categories
+                )
+                if not compatible:
+                    continue
+            else:
+                # A corpus-aligned entity mention with no trustworthy type is
+                # still a possible antecedent. Preserve it as a low-evidence
+                # candidate rather than dropping it or pretending its type is
+                # known. It can never trigger automatic coreference selection.
+                type_bonus = 0.0
+                reason = "untyped_entity_mention_candidate"
             # The base score is intentionally modest. Type compatibility and
             # grammatical prominence help, but recency alone never decides.
             recency_bonus = 0.08 if distance == 0 else (0.045 / distance)
@@ -366,7 +383,10 @@ def _candidate_coreference(
             or ("gender:female" in categories and pronoun in {"she", "her", "hers", "herself"})
         )
         safe_single_resolution = (
-            len(eligible) == 1
+            best[1].grounding_status == "grounded"
+            and best[1].entity_id is not None
+            and best[4] <= 3
+            and len(eligible) == 1
             and best_score >= 0.78
             and (
                 pronoun in {"it", "its", "this", "that"}
