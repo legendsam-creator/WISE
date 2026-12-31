@@ -411,3 +411,14 @@ def test_asserted_relation_without_evidence_remains_a_candidate():
     assert candidate.reason == "missing_source_evidence"
     assert candidate.source_relation is meaning.relations[0]
     assert candidate.evidence == ()
+
+
+def test_reasoning_result_records_stable_english_rulebook_fingerprint():
+    meaning = _taxonomy_meaning()
+    first = UtteranceRuleReasoner().reason(meaning)
+    second = UtteranceRuleReasoner().reason(meaning)
+
+    assert first.rulebook_version == "WISE.EnglishSemanticsRules.v1"
+    assert len(first.rulebook_fingerprint) == 64
+    assert first.rulebook_fingerprint == second.rulebook_fingerprint
+    assert first.evidence_audit.input_evidence_count == len(meaning.evidence)
