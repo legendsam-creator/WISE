@@ -60,10 +60,11 @@ def _prepared(sentence, mention_specs, arguments, *, doc="doc-1", sid="s-1"):
     raw_tokens = []
     cursor = 0
     for index, word in enumerate(sentence.split()):
-        start = sentence.index(word, cursor)
-        end = start + len(word)
+        surface = word.strip(".,!?")
+        start = sentence.index(surface, cursor)
+        end = start + len(surface)
         cursor = end
-        low = word.casefold().strip(".,!?")
+        low = surface.casefold()
         pos = (
             "VERB" if low in {
                 "gave", "given", "study", "publish", "improve", "evaluate",
@@ -80,7 +81,7 @@ def _prepared(sentence, mention_specs, arguments, *, doc="doc-1", sid="s-1"):
             "evaluate": "evaluate", "reviewed": "review",
         }.get(low, low)
         raw_tokens.append(TransferToken(
-            index, word, lemma, pos, start, end, "unspecified", 0.96, 0.96
+            index, surface, lemma, pos, start, end, "unspecified", 0.96, 0.96
         ))
 
     raw_mentions = []
