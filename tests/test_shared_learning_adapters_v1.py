@@ -160,6 +160,9 @@ def test_masc_role_classifier_uses_context_to_resolve_legacy_frame_ambiguity():
     )
     adapter = MASCPropBankRoleLearningAdapter()
     model = adapter.fit(training)
+    assert model["representation"] == "roleset_then_role_v1"
+    assert len(model["roleset_model"]["labels"]) == 2
+    assert all(len(value["labels"]) == 1 for value in model["role_models"].values())
     dev = (
         row("masc-dev", "masc_predicate_role", "dev", "dev-a",
             {"lemma": "drive", "grammatical_relation": "nsubj",
@@ -170,6 +173,8 @@ def test_masc_role_classifier_uses_context_to_resolve_legacy_frame_ambiguity():
     prediction = adapter.predict(model, dev[0].inputs)
     assert prediction == {"roleset": "drive.01", "role": "ARG0"}
     diagnostics = adapter.validation_diagnostics(model, dev)
+    assert diagnostics["contextual_classifier"]["representation"] == "roleset_then_role_v1"
+    assert diagnostics["contextual_classifier"]["joint_baseline"]["examples"] == 1
     assert diagnostics["legacy_frame_candidate_counts"]["multiple"] == 1
     assert diagnostics["legacy_frame_unique_candidate_coverage"] == 0.0
     assert diagnostics["contextual_classifier"]["correct"] == 1
