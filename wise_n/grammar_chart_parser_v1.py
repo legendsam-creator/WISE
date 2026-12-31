@@ -608,6 +608,154 @@ class GrammarChartParser:
             top_k_pruned, budget_exhausted,
         )
 
+
+    def parse_viterbi(self, tokens: Sequence[str], pos_candidates=None) -> PackedForest:
+        """Return exact best derivations per root category/head using Viterbi charting.
+
+        This is not a search budget or candidate truncation. For this additive
+        PCFG score, a parent only observes a child span, symbol, lexical head,
+        and score. The best derivation for each such state is therefore
+        sufficient to recover the exact best parse. All lexical POS candidates,
+        grammar rules, spans, splits, root categories, and head states remain
+        eligible.
+        """
+        if not self.fitted:
+            raise RuntimeError("fit parser before parsing")
+        words = tuple(tokens)
+        if self.max_tokens is not None and len(words) > self.max_tokens:
+            raise ValueError("sentence exceeds chart token limit")
+        if pos_candidates is not None and len(pos_candidates) != len(words):
+            raise ValueError("POS candidates must align with tokens")
+
+        chart = defaultdict(lambda: defaultdict(dict))
+        next_id = 0
+
+        def new_id():
+            nonlocal next_id
+            next_id += 1
+            return f"v{next_id:x}"
+
+        def add_best(item):
+            cell = chart[(item.start, item.end)][item.symbol]
+            current = cell.get(item.head_index)
+            if current is not None and item.score <= current.score:
+                return False
+            cell[item.head_index] = item
+            return True
+
+        def unary_close(start, end):
+            changed = True
+            while changed:
+                changed = False
+                snapshot = [
+                    (symbol, tuple(values.values()))
+                    for symbol, values in chart[(start, end)].items()
+                ]
+                for child_symbol, values in snapshot:
+                    for rule in self.unary.get(child_symbol, ()):
+                        for child in values:
+                            item = Alternative(
+                                new_id(), rule.lhs, start, end,
+                                child.score + self.grammar_weight
+                                * math.log(max(rule.probability, 1e-12)),
+                                rule.rule_id, left_id=child.alternative_id,
+                                left=child, head_index=child.head_index,
+                            )
+                            changed = add_best(item) or changed
+
+        for index, word in enumerate(words):
+            candidates = (
+                tuple(pos_candidates[index])
+                if pos_candidates is not None
+                else self.pos_candidates(word)
+            )
+            for tag, probability in candidates:
+                tag = upos(tag)
+                if tag not in self.reachable_symbols or probability <= 0 or probability > 1:
+                    continue
+                add_best(Alternative(
+                    new_id(), tag, index, index + 1,
+                    self.lexical_weight * math.log(max(float(probability), 1e-12)),
+                    "LEX", pos_tag=tag, head_index=index,
+                ))
+            unary_close(index, index + 1)
+
+        size = len(words)
+        for width in range(2, size + 1):
+            for start in range(size - width + 1):
+                end = start + width
+                for split in range(start + 1, end):
+                    left_cell = chart[(start, split)]
+                    right_cell = chart[(split, end)]
+                    if not left_cell or not right_cell:
+                        continue
+                    for left_symbol, left_states in tuple(left_cell.items()):
+                        for right_symbol, right_states in tuple(right_cell.items()):
+                            rules = self.binary.get((left_symbol, right_symbol), ())
+                            if not rules:
+                                continue
+                            for left in tuple(left_states.values()):
+                                for right in tuple(right_states.values()):
+                                    for rule in rules:
+                                        item = Alternative(
+                                            new_id(), rule.lhs, start, end,
+                                            left.score + right.score
+                                            + self.grammar_weight
+                                            * math.log(max(rule.probability, 1e-12)),
+                                            rule.rule_id, split,
+                                            left.alternative_id, right.alternative_id,
+                                            left=left, right=right,
+                                            head_index=(
+                                                right.head_index
+                                                if rule.head_side == "right"
+                                                else left.head_index
+                                            ),
+                                        )
+                                        add_best(item)
+                unary_close(start, end)
+
+        root_items = []
+        if size:
+            full_span = chart[(0, size)]
+            for child_symbol, rule in self.start_by_symbol.items():
+                for child in tuple(full_span.get(child_symbol, {}).values()):
+                    root_items.append(Alternative(
+                        new_id(), START_SYMBOL, 0, size,
+                        child.score + self.grammar_weight
+                        * math.log(max(rule.probability, 1e-12)),
+                        rule.rule_id, left_id=child.alternative_id,
+                        left=child, head_index=child.head_index,
+                    ))
+        root_items.sort(key=lambda item: (
+            -item.score, item.left.symbol if item.left else "",
+            item.head_index if item.head_index is not None else -1,
+        ))
+
+        retained = []
+        stack = list(root_items) if root_items else [
+            item for cell in chart.values()
+            for states in cell.values() for item in states.values()
+        ]
+        visited = set()
+        while stack:
+            item = stack.pop()
+            if item.alternative_id in visited:
+                continue
+            visited.add(item.alternative_id)
+            retained.append(item)
+            if item.left is not None:
+                stack.append(item.left)
+            if item.right is not None:
+                stack.append(item.right)
+        retained.sort(key=lambda item: (
+            item.start, item.end, item.symbol, -item.score, item.alternative_id
+        ))
+        return PackedForest(
+            self.schema, words, tuple(retained),
+            tuple(item.alternative_id for item in root_items),
+            bool(root_items), False, False, False,
+        )
+
     def summary(self):
         return {
             "schema": self.schema,

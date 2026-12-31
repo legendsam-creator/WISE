@@ -46,6 +46,36 @@ def test_induces_binary_and_unary_grammar_and_parses_full_sentence():
     assert (0, 4, "S") in forest.best_spans()
 
 
+def test_viterbi_best_parse_matches_exhaustive_chart_best_parse():
+    parser = GrammarChartParser().fit(_training())
+    words = ["The", "pilot", "waved", "."]
+    exhaustive = parser.parse(words)
+    viterbi = parser.parse_viterbi(words)
+
+    assert exhaustive.complete
+    assert viterbi.complete
+    assert viterbi.best_spans() == exhaustive.best_spans()
+    assert viterbi.roots
+    assert not viterbi.truncated
+
+
+def test_viterbi_retains_each_licensed_root_category_candidate():
+    rows = [
+        _sentence("verb-root", ["arrived"], ["VERB"], [-1], ["root"]),
+        _sentence("noun-fragment", ["silence"], ["NOUN"], [-1], ["root"]),
+    ]
+    parser = GrammarChartParser().fit(rows)
+    forest = parser.parse_viterbi(["silence"])
+
+    assert forest.complete
+    root_items = [
+        item for item in forest.alternatives if item.symbol == "START"
+    ]
+    assert {item.left.symbol for item in root_items if item.left} == {
+        "FRAG_NP"
+    }
+
+
 def test_chart_keeps_competing_pos_and_parse_alternatives():
     parser = GrammarChartParser(top_k=8).fit(_training())
     forest = parser.parse(

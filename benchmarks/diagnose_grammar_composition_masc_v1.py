@@ -162,7 +162,11 @@ def evaluate_validation(
                 "total": len(rows),
                 "token_count": len(sentence.tokens),
             }), file=sys.stderr, flush=True)
-        forest = parser.parse(sentence.tokens)
+        # This diagnostic scores exact best derivations. Viterbi keeps the
+        # best path per (span, symbol, lexical head) state without limiting
+        # lexical POS candidates, grammar rules, or input length.
+        parse_best = getattr(parser, "parse_viterbi", parser.parse)
+        forest = parse_best(sentence.tokens)
         if progress:
             print(json.dumps({
                 "event": "masc_validation_parse_complete",
@@ -314,11 +318,11 @@ def evaluate_validation(
         span_diagnostics[status] = {
             "sentences": group["sentences"],
             "best_parse_span_metrics": _metrics(best, gold),
-            "packed_forest_candidate_span_metrics": _metrics(candidates, gold),
+            "root_conditioned_chart_candidate_span_metrics": _metrics(candidates, gold),
             "per_label_best_parse_span_metrics": per_label_best,
-            "per_label_packed_forest_candidate_span_metrics": per_label_candidates,
+            "per_label_root_conditioned_chart_candidate_span_metrics": per_label_candidates,
             "per_label_best_parse_false_positive_examples": per_label_best_false_positives,
-            "per_label_packed_forest_false_positive_examples": per_label_candidate_false_positives,
+            "per_label_root_conditioned_chart_false_positive_examples": per_label_candidate_false_positives,
             "retained_correct_not_in_best_total": (
                 group["retained_correct_not_in_best"]
             ),
@@ -338,8 +342,9 @@ def evaluate_validation(
         "annotation_boundary": (
             "Root categories are evaluated against the unique MASC dependency root. "
             "Phrase spans are contiguous dependency-subtree projections, not "
-            "independent constituency annotations. Packed-forest recall is "
-            "candidate coverage, not a complete-parse oracle."
+            "independent constituency annotations. Best parses use exact "
+            "Viterbi per-span/category/head states; the candidate chart unions "
+            "all retained root-conditioned Viterbi states, not all parse trees."
         ),
         "training_root_model": {
             "start_symbol": START_SYMBOL,
