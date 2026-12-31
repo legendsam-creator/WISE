@@ -181,3 +181,43 @@ def test_document_candidate_ranking_uses_predicate_participant_prominence():
     assert "target_role=nsubj" in evidence[links[0].evidence_ids[0]]
     assert "not_a_probability" in evidence[links[0].evidence_ids[0]]
     assert all(item.status == "candidate" for item in links)
+
+
+
+def test_document_preserves_salient_cross_paragraph_focus_candidates():
+    def subject_utterance(uid, name):
+        mentions = (
+            _mention(f"m-{name.lower()}", name, 0, len(name)),
+            _mention(f"m-{name.lower()}-verb", "arrived", len(name) + 1, len(name) + 8, "predicate"),
+        )
+        predicates = (PredicateNode(
+            f"p-{name.lower()}", "arrive", mention_id=f"m-{name.lower()}-verb"
+        ),)
+        events = (EventFrame(
+            f"e-{name.lower()}", f"p-{name.lower()}", (
+                RoleAssignment(f"m-{name.lower()}", "Agent", "nsubj"),
+            )
+        ),)
+        return _utterance(
+            uid, f"{name} arrived.", mentions, predicates, events
+        )
+
+    prior = tuple(
+        subject_utterance(f"u-{name.lower()}", name)
+        for name in ("Ruth", "Ben", "Milo", "Nora", "Zoe")
+    )
+    pronoun = _utterance(
+        "u-she", "She waited.", (_mention("m-she", "She", 0, 3),)
+    )
+    document = compose_document((*prior, pronoun), paragraph_breaks=(1,))
+
+    links = [
+        item for item in document.discourse_references
+        if item.source_mention_id == "m-she"
+    ]
+    assert len(links) <= 5
+    assert any(item.target_mention_id == "m-ruth" for item in links)
+    evidence = {item.evidence_id: item.value for item in document.evidence}
+    ruth_link = next(item for item in links if item.target_mention_id == "m-ruth")
+    assert "focus=paragraph_memory" in evidence[ruth_link.evidence_ids[0]]
+    assert all(item.status == "candidate" for item in links)
