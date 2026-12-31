@@ -661,15 +661,12 @@ def _clause_links(
                         participant.mention_id == antecedent.mention_id
                         for participant in event.participants
                     ):
-                        antecedent_events.append((int(antecedent.end), int(event_token.index), event_id, event_token))
+                        antecedent_events.append((int(antecedent.end), int(event_token.index), event_id, event_token, antecedent.mention_id))
             if antecedent_events:
-                _end, _index, matrix_id, matrix_token = max(
+                _end, _index, matrix_id, matrix_token, relative_antecedent_id = max(
                     antecedent_events, key=lambda item: (item[0], item[1])
                 )
                 left = (matrix_id, matrix_token)
-                relative_antecedent_id = max(
-                    antecedents, key=lambda item: item.end
-                ).mention_id
         if relation == "complement_clause_candidate" and right is not None:
             if event_has_subject_after(right[0], token) is False:
                 later = sorted(
