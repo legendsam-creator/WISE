@@ -439,6 +439,234 @@ def transferable_gloss_scores(
     return scores
 
 
+
+def _global_sense_gloss_idf(graph: WordNetLexicalGraph) -> tuple[int, dict[str, int]]:
+    """Return graph-wide synset document frequencies for transferable semantic terms."""
+    cached = getattr(graph, "_wise_global_sense_gloss_idf", None)
+    if cached is not None:
+        return cached
+    frequencies: dict[str, int] = defaultdict(int)
+    for synset_id, synset in graph.synsets.items():
+        terms = set(_tokens(" ".join(synset.definitions + synset.examples)))
+        for sense_id in graph._synset_senses.get(synset_id, ()):
+            sense = graph.senses.get(sense_id)
+            if sense is not None:
+                terms.update(_tokens(sense.lemma.replace("_", " ")))
+        for term in terms:
+            frequencies[term] += 1
+    result = (max(1, len(graph.synsets)), dict(frequencies))
+    setattr(graph, "_wise_global_sense_gloss_idf", result)
+    return result
+
+
+def _context_anchor_weights(
+    context_terms: frozenset[str],
+    context_features: Sequence[str],
+) -> tuple[dict[str, float], dict[str, str]]:
+    """Build bounded lexical anchors from local terms and POS/role/wide features."""
+    weights = {
+        normalize_lemma(term): 1.0
+        for term in context_terms
+        if normalize_lemma(term) and normalize_lemma(term) not in _STOP
+    }
+    pos_by_term: dict[str, str] = {}
+    role_prefixes = (
+        ("syn:verb_subject:", 0.80),
+        ("syn:verb_object:", 0.80),
+        ("syn:verb_oblique:", 0.65),
+        ("syn:prep_object:", 0.65),
+        ("syn:subject_of_verb:", 0.70),
+        ("syn:object_of_verb:", 0.70),
+        ("syn:noun_compound_modifier:", 0.70),
+        ("syn:adjective_noun:", 0.65),
+        ("syn:adjective_predicate:", 0.55),
+        ("syn:adverb_modifier:", 0.55),
+        ("vrel:subj:", 0.80),
+        ("vrel:obj:", 0.80),
+        ("vrel:obl:", 0.65),
+        ("vrel:agent:", 0.80),
+    )
+    for feature in context_features:
+        value = str(feature)
+        if value.startswith("p:"):
+            parts = value.split(":", 2)
+            if len(parts) == 3 and parts[1] in {"n", "v", "a", "r"}:
+                term = normalize_lemma(parts[2])
+                if term:
+                    pos_by_term[term] = parts[1]
+        elif value.startswith("wide:w:"):
+            term = normalize_lemma(value.removeprefix("wide:w:"))
+            if term and term not in _STOP:
+                weights[term] = max(weights.get(term, 0.0), 0.45)
+        else:
+            for prefix, strength in role_prefixes:
+                if not value.startswith(prefix):
+                    continue
+                term = normalize_lemma(value.removeprefix(prefix).rsplit(":", 1)[-1])
+                if term and term not in _STOP:
+                    weights[term] = max(weights.get(term, 0.0), strength)
+                break
+    return weights, pos_by_term
+
+
+def _expanded_context_terms(
+    graph: WordNetLexicalGraph,
+    anchors: dict[str, float],
+    pos_by_term: dict[str, str],
+    excluded_terms: set[str],
+) -> dict[str, float]:
+    """Expand only monosemous context anchors; ambiguous context words stay literal."""
+    cache = getattr(graph, "_wise_context_synset_expansion_cache", None)
+    if cache is None:
+        cache = {}
+        setattr(graph, "_wise_context_synset_expansion_cache", cache)
+
+    expanded: dict[str, float] = {}
+    for term, anchor_weight in anchors.items():
+        if term not in excluded_terms:
+            expanded[term] = max(expanded.get(term, 0.0), anchor_weight)
+        senses = graph.senses_for(term, pos_by_term.get(term))
+        unique_synsets = {sense.synset_id: sense for sense in senses}
+        if len(unique_synsets) != 1:
+            continue
+        sense = next(iter(unique_synsets.values()))
+        expansion = cache.get(sense.synset_id)
+        if expansion is None:
+            synset = graph.synsets.get(sense.synset_id)
+            if synset is None:
+                continue
+            terms: dict[str, float] = {}
+            for synonym in graph.synonyms_for_sense(sense.sense_id):
+                for token in _tokens(synonym.replace("_", " ")):
+                    terms[token] = max(terms.get(token, 0.0), 0.65)
+            for token in _tokens(" ".join(synset.definitions + synset.examples)):
+                terms[token] = max(terms.get(token, 0.0), 0.45)
+            for parent, _depth in graph.related_synsets(
+                sense.sense_id, relation="hypernym", max_hops=1
+            ):
+                for token in _tokens(" ".join(parent.definitions + parent.examples)):
+                    terms[token] = max(terms.get(token, 0.0), 0.25)
+            expansion = tuple(sorted(
+                terms.items(), key=lambda item: (-item[1], item[0])
+            )[:48])
+            if len(cache) < 65_536:
+                cache[sense.synset_id] = expansion
+        for token, relative_weight in expansion:
+            if token in excluded_terms:
+                continue
+            expanded[token] = max(
+                expanded.get(token, 0.0),
+                anchor_weight * relative_weight,
+            )
+    return expanded
+
+
+def transferable_context_scores(
+    graph: WordNetLexicalGraph,
+    candidates: Sequence[MeaningCandidate],
+    context_terms: frozenset[str],
+    context_features: Sequence[str] = (),
+) -> dict[str, float]:
+    """Rank senses with POS-aware, monosemous context expansion and global IDF.
+
+    Scores are lexical compatibility signals, not probabilities. Ambiguous
+    context anchors are never expanded; the caller's selection thresholds remain
+    the only authority for accepting a meaning.
+    """
+    if not candidates or (not context_terms and not context_features):
+        return {item.view_id: 0.0 for item in candidates}
+    target_terms = set().union(*(
+        _tokens(item.lemma.replace("_", " ")) for item in candidates
+    ))
+    anchors, pos_by_term = _context_anchor_weights(context_terms, context_features)
+    context_profile = _expanded_context_terms(
+        graph, anchors, pos_by_term, target_terms
+    )
+    if not context_profile:
+        return {item.view_id: 0.0 for item in candidates}
+
+    document_count, document_frequency = _global_sense_gloss_idf(graph)
+
+    def idf(term: str) -> float:
+        return 1.0 + log(
+            (document_count + 1.0) / (document_frequency.get(term, 0) + 1.0)
+        )
+
+    context_mass = sum(
+        idf(term) * min(1.0, weight)
+        for term, weight in context_profile.items()
+    )
+    terms_by_view = {
+        item.view_id: (
+            _candidate_terms(graph, item.synset_id or "", item.gloss, item.sense_id)
+            - target_terms
+        )
+        for item in candidates
+    }
+    scores: dict[str, float] = {}
+    for view_id, candidate_terms in terms_by_view.items():
+        candidate_mass = sum(idf(term) for term in candidate_terms)
+        overlap_mass = sum(
+            idf(term) * min(1.0, context_profile[term])
+            for term in candidate_terms
+            if term in context_profile
+        )
+        if overlap_mass <= 0.0 or context_mass <= 0.0 or candidate_mass <= 0.0:
+            scores[view_id] = 0.0
+            continue
+        precision = overlap_mass / candidate_mass
+        recall = overlap_mass / context_mass
+        scores[view_id] = (
+            2.0 * precision * recall / (precision + recall)
+            if precision + recall > 0.0 else 0.0
+        )
+    return scores
+
+
+def unique_transfer_winner(scores: dict[str, float]) -> str | None:
+    """Return a uniquely best view only when positive contextual evidence exists."""
+    if not scores:
+        return None
+    best = max(scores.values())
+    if best <= 0.0:
+        return None
+    winners = [
+        view_id for view_id, score in scores.items()
+        if abs(score - best) <= 1e-12
+    ]
+    return winners[0] if len(winners) == 1 else None
+
+
+def _transfer_feature_values(
+    scores: dict[str, float], view_id: str
+) -> tuple[str, str, str]:
+    """Encode ranking evidence without treating a tie or zero score as a leader."""
+    score = scores.get(view_id, 0.0)
+    best = max(scores.values(), default=0.0)
+    if score <= 0.0 or best <= 0.0:
+        return "none", "no_match", "no_evidence"
+    band = "weak" if score < 0.05 else "moderate" if score < 0.15 else "strong"
+    other_best = max(
+        (value for candidate_id, value in scores.items() if candidate_id != view_id),
+        default=0.0,
+    )
+    gap = score - other_best
+    if abs(score - best) <= 1e-12:
+        tied_top = sum(abs(value - best) <= 1e-12 for value in scores.values()) > 1
+        rank = "tied_top" if tied_top else "top"
+    elif abs(score - other_best) <= 1e-12 and other_best > 0.0:
+        rank = "tied_second"
+    else:
+        rank = "lower"
+    margin = (
+        "clear_leader" if gap >= 0.05
+        else "narrow_leader" if gap > 1e-12
+        else "tied" if abs(gap) <= 1e-12
+        else "not_leader"
+    )
+    return band, rank, margin
+
+
 def _wordnet_candidates(
     graph: WordNetLexicalGraph,
     expression: str,
@@ -674,10 +902,9 @@ class CompositionalMeaningEngine:
         transfer_scores = transferable_gloss_scores(
             self.graph, candidates, context_terms
         )
-        ordered_transfer = sorted(
-            transfer_scores.items(), key=lambda item: (-item[1], item[0])
+        context_transfer_scores = transferable_context_scores(
+            self.graph, candidates, context_terms, context_features
         )
-        distinct_transfer_scores = sorted(set(transfer_scores.values()), reverse=True)
         for candidate in candidates:
             evidence = []
             def add(kind: str, value: str, source: str, confidence: float = 1.0) -> None:
@@ -696,33 +923,18 @@ class CompositionalMeaningEngine:
                 add("context_term", term, "observed_context", 0.35)
             for feature in sorted(set(context_features))[:48]:
                 add("context_structure", feature, "ud_or_local_context", 0.5)
-            transfer_score = transfer_scores.get(candidate.view_id, 0.0)
-            if transfer_score <= 0.0:
-                transfer_band, transfer_rank, transfer_gap = "none", "no_match", "no_evidence"
-            else:
-                transfer_band = (
-                    "weak" if transfer_score < 0.05 else
-                    "moderate" if transfer_score < 0.15 else "strong"
-                )
-                transfer_rank = (
-                    "top" if abs(transfer_score - distinct_transfer_scores[0]) <= 1e-12
-                    else "second" if len(distinct_transfer_scores) > 1
-                    and abs(transfer_score - distinct_transfer_scores[1]) <= 1e-12
-                    else "lower"
-                )
-                gap = transfer_score - max(
-                    (score for view_id, score in transfer_scores.items()
-                     if view_id != candidate.view_id),
-                    default=0.0,
-                )
-                transfer_gap = (
-                    "clear_leader" if gap >= 0.05 else
-                    "narrow_leader" if gap > 1e-12 else
-                    "tied" if abs(gap) <= 1e-12 else "not_leader"
-                )
+            transfer_band, transfer_rank, transfer_gap = _transfer_feature_values(
+                transfer_scores, candidate.view_id
+            )
             add("transfer_gloss_strength", transfer_band, "cross_lemma_gloss_context", 0.75)
             add("transfer_gloss_rank", transfer_rank, "cross_lemma_gloss_context", 0.75)
             add("transfer_gloss_margin", transfer_gap, "cross_lemma_gloss_context", 0.75)
+            context_band, context_rank, context_gap = _transfer_feature_values(
+                context_transfer_scores, candidate.view_id
+            )
+            add("transfer_context_strength", context_band, "cross_lemma_semantic_context", 0.75)
+            add("transfer_context_rank", context_rank, "cross_lemma_semantic_context", 0.75)
+            add("transfer_context_margin", context_gap, "cross_lemma_semantic_context", 0.75)
             if candidate.spelling_change != "direct":
                 add("morph_spelling_change", candidate.spelling_change,
                     "whitelisted_derivational_boundary", 0.75)
@@ -920,6 +1132,60 @@ def fit_meaning_evidence_model(
     stats["training_documents"] = len(model.training_documents)
     return model, dict(stats)
 
+
+def _new_transfer_rank_stats() -> dict:
+    def bucket() -> dict:
+        return {"eligible": 0, "ranked": 0, "correct": 0, "no_evidence": 0, "tied": 0}
+    return {"all": bucket(), "unseen": bucket()}
+
+
+def _record_transfer_rank(
+    stats: dict, scores: dict[str, float], gold_view: str, unseen: bool
+) -> None:
+    buckets = [stats["all"]]
+    if unseen:
+        buckets.append(stats["unseen"])
+    best = max(scores.values(), default=0.0)
+    if best <= 0.0:
+        for bucket in buckets:
+            bucket["eligible"] += 1
+            bucket["no_evidence"] += 1
+        return
+    winners = [
+        view_id for view_id, score in scores.items()
+        if abs(score - best) <= 1e-12
+    ]
+    for bucket in buckets:
+        bucket["eligible"] += 1
+        if len(winners) != 1:
+            bucket["tied"] += 1
+        else:
+            bucket["ranked"] += 1
+            bucket["correct"] += int(winners[0] == gold_view)
+
+
+def _transfer_rank_metrics(bucket: dict) -> dict:
+    eligible = bucket["eligible"]
+    ranked = bucket["ranked"]
+    return {
+        "eligible_examples": eligible,
+        "ranked_examples": ranked,
+        "ranking_coverage": ranked / eligible if eligible else 0.0,
+        "ranked_top1_accuracy": bucket["correct"] / ranked if ranked else None,
+        "abstained_no_evidence": bucket["no_evidence"],
+        "abstained_tied": bucket["tied"],
+    }
+
+
+def _transfer_rank_report(stats: dict, score_semantics: str) -> dict:
+    return {
+        **_transfer_rank_metrics(stats["all"]),
+        "unseen_lemma": _transfer_rank_metrics(stats["unseen"]),
+        "score_semantics": score_semantics,
+        "selection_authority": "none; ranking-only signal, not an accepted meaning",
+    }
+
+
 def evaluate_meaning_examples(
     examples: Sequence[WordSenseExample],
     graph: WordNetLexicalGraph,
@@ -943,8 +1209,8 @@ def evaluate_meaning_examples(
     considered = candidate_covered = ambiguous = top1_correct = 0
     unseen_considered = unseen_candidate_covered = unseen_ambiguous = unseen_top1_correct = 0
     rows: list[tuple[float, float, float, bool, bool]] = []
-    transfer_considered = transfer_correct = 0
-    unseen_transfer_considered = unseen_transfer_correct = 0
+    gloss_rank_stats = _new_transfer_rank_stats()
+    context_rank_stats = _new_transfer_rank_stats()
     for example in examples:
         considered += 1
         is_unseen = example.lemma_key not in training_lemma_pos
@@ -965,18 +1231,15 @@ def evaluate_meaning_examples(
         transfer_candidates = _wordnet_candidates(
             graph, example.lemma, example.part_of_speech, context_terms
         )
+        gold_view = f"sense:{example.gold_synset_id}"
         transfer_scores = transferable_gloss_scores(
             graph, transfer_candidates, context_terms
         )
-        if transfer_scores:
-            transfer_best = max(
-                transfer_scores.items(), key=lambda item: (item[1], item[0])
-            )[0]
-            transfer_considered += 1
-            unseen_transfer_considered += int(is_unseen)
-            transfer_is_correct = transfer_best == f"sense:{example.gold_synset_id}"
-            transfer_correct += int(transfer_is_correct)
-            unseen_transfer_correct += int(transfer_is_correct and is_unseen)
+        _record_transfer_rank(gloss_rank_stats, transfer_scores, gold_view, is_unseen)
+        context_scores = transferable_context_scores(
+            graph, transfer_candidates, context_terms, example.context_features
+        )
+        _record_transfer_rank(context_rank_stats, context_scores, gold_view, is_unseen)
         ranked = ranking_engine.evaluate(case)
         if not ranked.ranked_views:
             continue
@@ -1033,20 +1296,14 @@ def evaluate_meaning_examples(
         "ranked_top1_accuracy": top1_correct / ambiguous if ambiguous else None,
         **primary,
         "threshold_sweep": sweep,
-        "transferable_gloss_ranker": {
-            "ranked_examples": transfer_considered,
-            "ranked_top1_accuracy": (
-                transfer_correct / transfer_considered if transfer_considered else None
-            ),
-            "unseen_lemma": {
-                "ranked_examples": unseen_transfer_considered,
-                "ranked_top1_accuracy": (
-                    unseen_transfer_correct / unseen_transfer_considered
-                    if unseen_transfer_considered else None
-                ),
-            },
-            "score_semantics": "IDF-weighted gloss/context F1 similarity; ranking score, not a probability",
-        },
+        "transferable_gloss_ranker": _transfer_rank_report(
+            gloss_rank_stats,
+            "candidate-local IDF-weighted gloss/context F1; ranking score, not a probability",
+        ),
+        "transferable_context_ranker": _transfer_rank_report(
+            context_rank_stats,
+            "global-WordNet-IDF weighted context/gloss compatibility with monosemous anchor expansion; ranking score, not a probability",
+        ),
         "unseen_lemma": {
             "annotated_examples": unseen_considered,
             "gold_candidate_coverage": unseen_candidate_covered / unseen_considered if unseen_considered else 0.0,
