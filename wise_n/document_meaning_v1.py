@@ -223,6 +223,36 @@ class DocumentMeaning:
         )
 
 
+_ROLE_PROMINENCE = {
+    "nsubj": 0.18,
+    "csubj": 0.16,
+    "nsubj:pass": 0.14,
+    "obj": 0.10,
+    "iobj": 0.08,
+    "obl": 0.04,
+}
+
+
+def _mention_role_prominence(utterance: UtteranceMeaning, mention_id: str) -> tuple[str, float]:
+    observed = []
+    for event in utterance.events:
+        for participant in event.participants:
+            if participant.mention_id != mention_id or not participant.grammatical_role:
+                continue
+            role = participant.grammatical_role.casefold()
+            score = _ROLE_PROMINENCE.get(role, 0.0)
+            if score == 0.0 and role.startswith("nsubj"):
+                score = 0.14
+            elif score == 0.0 and role.startswith("obj"):
+                score = 0.08
+            if score:
+                observed.append((score, role))
+    if not observed:
+        return "unobserved", 0.0
+    score, role = max(observed, key=lambda item: item[0])
+    return role, score
+
+
 def _speech_act(utterance: UtteranceMeaning, evidence: list[MeaningEvidence],
                 offset: int) -> SpeechActFrame:
     text = utterance.text.strip()
@@ -431,35 +461,58 @@ def compose_document(utterances: Sequence[UtteranceMeaning], *,
         quotes.extend(_quote_boundaries(item, evidence, base))
 
     references: list[DiscourseReference] = []
-    prior: list[tuple[int, UtteranceMeaning, object]] = []
+    paragraph_for_utterance = {
+        item.utterance_id: paragraph_index
+        for paragraph_index, (first, last) in enumerate(zip(starts, ends))
+        for item in items[first:last]
+    }
+    prior: list[tuple[int, UtteranceMeaning, object, int, str, float]] = []
     global_index = 0
     for utterance in items:
         current_mentions = sorted(utterance.mentions, key=lambda m: (m.start, m.end))
+        current_paragraph = paragraph_for_utterance[utterance.utterance_id]
         for mention in current_mentions:
             pronoun = mention.surface.casefold()
             if pronoun in _PRONOUNS and mention.mention_type != "predicate":
                 candidates = []
-                for prior_index, prior_utterance, prior_mention in prior:
+                for prior_index, prior_utterance, prior_mention, prior_paragraph, role, role_score in prior:
                     if getattr(prior_mention, "mention_type", "") == "predicate":
                         continue
                     surface = prior_mention.surface.casefold()
                     if pronoun in _PLURAL_PRONOUNS and not (
                         surface.endswith("s") or " and " in surface
                     ):
-                        # Do not invent plural agreement from an arbitrary singular.
+                        # Plural agreement remains conservative without morphology.
                         continue
                     distance = global_index - prior_index
-                    score = 1.0 / (1.0 + 0.18 * distance)
-                    candidates.append((score, prior_utterance, prior_mention))
-                candidates.sort(key=lambda row: (-row[0], row[1].utterance_id,
-                                                 row[2].start, row[2].mention_id))
-                for rank, (score, target_u, target_m) in enumerate(candidates[:5], 1):
+                    recency = 1.0 / (1.0 + 0.18 * distance)
+                    paragraph_bonus = 0.08 if prior_paragraph == current_paragraph else -0.04
+                    grounding_bonus = (
+                        0.06 if getattr(prior_mention, "grounding_status", "") == "grounded"
+                        else 0.0
+                    )
+                    score = min(0.99, max(
+                        0.01, 0.55 * recency + role_score + paragraph_bonus + grounding_bonus
+                    ))
+                    candidates.append((
+                        score, distance, prior_utterance, prior_mention,
+                        role, prior_paragraph == current_paragraph,
+                    ))
+                candidates.sort(key=lambda row: (
+                    -row[0], row[1], row[2].utterance_id,
+                    row[3].start, row[3].mention_id,
+                ))
+                for rank, (score, distance, target_u, target_m, role, same_paragraph) in enumerate(candidates[:5], 1):
                     source_ev = _id("evidence-coref-source", utterance.utterance_id,
                                     mention.mention_id, target_u.utterance_id,
                                     target_m.mention_id)
                     evidence.append(MeaningEvidence(
                         evidence_id=source_ev, kind="anaphora_candidate",
-                        value=f"pronoun={pronoun};rank={rank};antecedent_not_selected",
+                        value=(
+                            f"pronoun={pronoun};rank={rank};mention_distance={distance};"
+                            f"target_role={role};same_paragraph={str(same_paragraph).lower()};"
+                            f"priority_score={score:.6f};not_a_probability;antecedent_not_selected"
+                        ),
                         source="WISE.DocumentComposition.v1", confidence=score,
                         start=offsets[utterance.utterance_id] + mention.start,
                         end=offsets[utterance.utterance_id] + mention.end,
@@ -488,7 +541,10 @@ def compose_document(utterances: Sequence[UtteranceMeaning], *,
                         source_ref=f"mention:{mention.mention_id}",
                     ))
             if mention.mention_type != "predicate":
-                prior.append((global_index, utterance, mention))
+                role, role_score = _mention_role_prominence(utterance, mention.mention_id)
+                prior.append((
+                    global_index, utterance, mention, current_paragraph, role, role_score
+                ))
                 global_index += 1
 
     return DocumentMeaning(
