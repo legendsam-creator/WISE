@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .rules_engine import Fact, Rulebook, Store
-from .utterance_meaning_v1 import UtteranceMeaning
+from .utterance_meaning_v1 import MeaningEvidence, SemanticRelation, UtteranceMeaning
 
 RELATION_SCHEMA = "WISE.EnglishRelationReasoning.v1"
 TRUTH_STATUSES = frozenset({"asserted", "inferred"})
@@ -77,6 +77,7 @@ class RuleInput:
     unresolved_mention_ids: tuple[str, ...]
     grammatical_roles: tuple["RoleEvidence", ...]
     semantic_roles: tuple["RoleEvidence", ...]
+    evidence_by_id: dict[str, MeaningEvidence]
 
 
 @dataclass(frozen=True)
@@ -87,6 +88,12 @@ class CandidateEvidence:
     target_id: str | None
     reason: str
     evidence_ids: tuple[str, ...] = ()
+    evidence: tuple[MeaningEvidence, ...] = ()
+    source_relation: SemanticRelation | None = None
+    claim_status: str = "unknown"
+    polarity: str = "positive"
+    confidence: float | None = None
+    candidate_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -95,6 +102,7 @@ class RoleEvidence:
     mention_id: str
     role: str
     evidence_ids: tuple[str, ...]
+    evidence: tuple[MeaningEvidence, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -105,6 +113,9 @@ class DerivedFact:
     source_ids: tuple[str, ...]
     proof: tuple[str, ...]
     claim_status: str = "inferred"
+    evidence: tuple[MeaningEvidence, ...] = ()
+    source_relations: tuple[SemanticRelation, ...] = ()
+    confidence: float | None = None
 
 
 @dataclass(frozen=True)
@@ -113,6 +124,21 @@ class RelationConflict:
     arguments: tuple[str, ...]
     evidence_ids: tuple[str, ...]
     source_ids: tuple[str, ...]
+    evidence: tuple[MeaningEvidence, ...] = ()
+    source_relations: tuple[SemanticRelation, ...] = ()
+
+
+@dataclass(frozen=True)
+class EvidenceAudit:
+    input_evidence_count: int
+    referenced_evidence_count: int
+    truth_bearing_fact_count: int
+    truth_bearing_evidence_ids: tuple[str, ...]
+    candidate_claim_count: int
+    candidate_evidence_ids: tuple[str, ...]
+    orphan_evidence_ids: tuple[str, ...]
+    evidence_kind_counts: tuple[tuple[str, int], ...]
+    evidence_source_counts: tuple[tuple[str, int], ...]
 
 
 @dataclass(frozen=True)
@@ -127,6 +153,8 @@ class UtteranceReasoningResult:
     conflicts: tuple[RelationConflict, ...]
     input_fact_count: int
     total_fact_count: int
+    evidence: tuple[MeaningEvidence, ...]
+    evidence_audit: EvidenceAudit
 
     @property
     def executable(self) -> bool:
@@ -145,24 +173,22 @@ class UtteranceReasoningResult:
 
 
 def meaning_to_rule_facts(meaning: UtteranceMeaning) -> RuleInput:
-    """Project only grounded evidence into bounded, typed rule-engine facts.
+    """Project evidence-backed claims into the bounded logical fact store.
 
-    Grammatical roles remain grammatical facts. Semantic roles enter the
-    semantic-role relation only when their EventFrame is explicitly selected.
-    Hypothesized/unknown/negative/unsupported claims are not silently promoted.
+    Candidate evidence is carried through verbatim. Grammatical structure may
+    be reasoned about as syntax, but semantic roles require an explicitly
+    asserted/inferred selected event and evidence for both event and role.
     """
     if not isinstance(meaning, UtteranceMeaning):
         raise TypeError("meaning must be a validated UtteranceMeaning")
 
-    node_ids = {
-        item.entity_id for item in meaning.entities
-    } | {
-        item.mention_id for item in meaning.mentions
-    } | {
-        item.predicate_id for item in meaning.predicates
-    } | {
-        item.event_id for item in meaning.events
-    }
+    evidence_by_id = {item.evidence_id: item for item in meaning.evidence}
+    node_ids = (
+        {item.entity_id for item in meaning.entities}
+        | {item.mention_id for item in meaning.mentions}
+        | {item.predicate_id for item in meaning.predicates}
+        | {item.event_id for item in meaning.events}
+    )
     atoms = {node_id: _node_atom(node_id) for node_id in sorted(node_ids)}
     atom_to_node_id = {atom: node_id for node_id, atom in atoms.items()}
     facts: set[Fact] = set()
@@ -172,10 +198,53 @@ def meaning_to_rule_facts(meaning: UtteranceMeaning) -> RuleInput:
     grammatical_roles: list[RoleEvidence] = []
     semantic_roles: list[RoleEvidence] = []
 
-    def add(
-        fact: Fact, source_id: str, evidence_ids: tuple[str, ...],
-        claim_status: str, confidence: float | None = None,
+    def evidence_records(refs: tuple[str, ...]) -> tuple[MeaningEvidence, ...]:
+        missing = set(refs) - set(evidence_by_id)
+        if missing:
+            raise ValueError(f"validated meaning graph has missing evidence: {sorted(missing)}")
+        return tuple(evidence_by_id[key] for key in sorted(set(refs)))
+
+    def add_candidate(
+        kind: str,
+        source_id: str,
+        label: str,
+        target_id: str | None,
+        reason: str,
+        evidence_ids: tuple[str, ...] = (),
+        *,
+        source_relation: SemanticRelation | None = None,
+        claim_status: str = "unknown",
+        polarity: str = "positive",
+        confidence: float | None = None,
+        candidate_id: str | None = None,
     ) -> None:
+        candidates.append(CandidateEvidence(
+            kind=kind,
+            source_id=source_id,
+            label=label,
+            target_id=target_id,
+            reason=reason,
+            evidence_ids=tuple(sorted(set(evidence_ids))),
+            evidence=evidence_records(evidence_ids),
+            source_relation=source_relation,
+            claim_status=claim_status,
+            polarity=polarity,
+            confidence=confidence,
+            candidate_id=candidate_id,
+        ))
+
+    def add(
+        fact: Fact,
+        source_id: str,
+        evidence_ids: tuple[str, ...],
+        claim_status: str,
+        confidence: float | None = None,
+    ) -> None:
+        if not evidence_ids:
+            raise ValueError(
+                f"truth-bearing fact {fact!r} cannot be added without source evidence"
+            )
+        evidence_records(evidence_ids)  # validates every reference at the trust boundary
         facts.add(fact)
         prior = provenance.get(fact)
         if prior is None:
@@ -201,16 +270,20 @@ def meaning_to_rule_facts(meaning: UtteranceMeaning) -> RuleInput:
             reason = "claim_not_asserted_or_inferred"
         elif relation.polarity == "unknown":
             reason = "unknown_polarity"
+        elif not relation.evidence_ids:
+            reason = "missing_source_evidence"
         elif policy is None:
             reason = (
                 "non_transitive_relation" if raw_label in NON_TRANSITIVE_RELATIONS
                 else "no_validated_inference_policy"
             )
         if reason:
-            candidates.append(CandidateEvidence(
+            add_candidate(
                 "semantic_relation", relation.relation_id, relation.label,
                 relation.target_id, reason, relation.evidence_ids,
-            ))
+                source_relation=relation, claim_status=relation.claim_status,
+                polarity=relation.polarity, confidence=relation.confidence,
+            )
             continue
 
         predicate, reverse = policy
@@ -228,55 +301,85 @@ def meaning_to_rule_facts(meaning: UtteranceMeaning) -> RuleInput:
     for mention in meaning.mentions:
         if mention.grounding_status in {"unresolved", "ambiguous"}:
             unresolved_ids.append(mention.mention_id)
-            candidates.append(CandidateEvidence(
+            add_candidate(
                 "mention_grounding", mention.mention_id, mention.surface,
-                mention.entity_id, "mention_not_grounded",
-                mention.evidence_ids,
-            ))
+                mention.entity_id, "mention_not_grounded", mention.evidence_ids,
+            )
         for candidate in mention.candidates:
-            candidates.append(CandidateEvidence(
+            add_candidate(
                 "mention_candidate", mention.mention_id, candidate.label,
                 candidate.candidate_id, "candidate_not_selected",
-                mention.evidence_ids,
-            ))
+                mention.evidence_ids, confidence=candidate.confidence,
+                candidate_id=candidate.candidate_id,
+            )
 
     for predicate in meaning.predicates:
         if predicate.status != "resolved":
-            candidates.append(CandidateEvidence(
+            add_candidate(
                 "predicate_sense", predicate.predicate_id, predicate.lemma,
                 None, "predicate_sense_not_resolved", predicate.evidence_ids,
-            ))
+            )
         for candidate in predicate.sense_candidates:
-            candidates.append(CandidateEvidence(
+            add_candidate(
                 "predicate_sense_candidate", predicate.predicate_id,
                 candidate.label, candidate.candidate_id, "candidate_not_selected",
-                predicate.evidence_ids,
-            ))
+                predicate.evidence_ids, confidence=candidate.confidence,
+                candidate_id=candidate.candidate_id,
+            )
 
     for event in meaning.events:
         for participant in event.participants:
-            evidence_ids = tuple(sorted(
+            combined_evidence_ids = tuple(sorted(
                 set(event.evidence_ids) | set(participant.evidence_ids)
             ))
+            participant_evidence = participant.evidence_ids
             if participant.grammatical_role:
-                role = RoleEvidence(
-                    event.event_id, participant.mention_id,
-                    participant.grammatical_role, evidence_ids,
-                )
-                grammatical_roles.append(role)
-                role_atom = _label_atom(participant.grammatical_role)
-                atom_to_node_id[role_atom] = participant.grammatical_role
-                add(
-                    ("grammatical_role", atoms[event.event_id],
-                     atoms[participant.mention_id], role_atom),
-                    event.event_id, evidence_ids, "observed_syntax",
-                    participant.confidence,
-                )
-            if participant.semantic_role not in {"", "unresolved", "unknown"}:
-                if event.status == "selected":
+                if not participant_evidence:
+                    add_candidate(
+                        "grammatical_role", event.event_id,
+                        participant.grammatical_role, participant.mention_id,
+                        "missing_source_evidence", combined_evidence_ids,
+                    )
+                else:
                     role = RoleEvidence(
                         event.event_id, participant.mention_id,
-                        participant.semantic_role, evidence_ids,
+                        participant.grammatical_role, combined_evidence_ids,
+                        evidence_records(combined_evidence_ids),
+                    )
+                    grammatical_roles.append(role)
+                    role_atom = _label_atom(participant.grammatical_role)
+                    atom_to_node_id[role_atom] = participant.grammatical_role
+                    add(
+                        ("grammatical_role", atoms[event.event_id],
+                         atoms[participant.mention_id], role_atom),
+                        event.event_id, combined_evidence_ids, "observed_syntax",
+                        participant.confidence,
+                    )
+
+            if participant.semantic_role not in {"", "unresolved", "unknown"}:
+                role_reason = ""
+                if event.claim_status not in TRUTH_STATUSES:
+                    role_reason = "event_claim_not_asserted_or_inferred"
+                elif event.status != "selected":
+                    role_reason = "event_frame_not_selected"
+                elif not event.evidence_ids:
+                    role_reason = "missing_event_evidence"
+                elif not participant_evidence:
+                    role_reason = "missing_role_evidence"
+
+                if role_reason:
+                    add_candidate(
+                        "semantic_role", event.event_id,
+                        participant.semantic_role, participant.mention_id,
+                        role_reason, combined_evidence_ids,
+                        claim_status=event.claim_status,
+                        confidence=participant.confidence,
+                    )
+                else:
+                    role = RoleEvidence(
+                        event.event_id, participant.mention_id,
+                        participant.semantic_role, combined_evidence_ids,
+                        evidence_records(combined_evidence_ids),
                     )
                     semantic_roles.append(role)
                     role_atom = _label_atom(participant.semantic_role)
@@ -284,34 +387,28 @@ def meaning_to_rule_facts(meaning: UtteranceMeaning) -> RuleInput:
                     add(
                         ("semantic_role", atoms[event.event_id],
                          atoms[participant.mention_id], role_atom),
-                        event.event_id, evidence_ids, event.claim_status,
+                        event.event_id, combined_evidence_ids, event.claim_status,
                         participant.confidence,
                     )
-                else:
-                    candidates.append(CandidateEvidence(
-                        "semantic_role", event.event_id, participant.semantic_role,
-                        participant.mention_id, "event_frame_not_selected",
-                        evidence_ids,
-                    ))
 
     for link in meaning.discourse_links:
-        candidates.append(CandidateEvidence(
+        add_candidate(
             "discourse_link", link.link_id, link.relation,
             link.target_mention_id, "discourse_link_not_adjudicated",
             link.evidence_ids,
-        ))
+        )
     for operator in meaning.scope_operators:
-        candidates.append(CandidateEvidence(
+        add_candidate(
             "scope_operator", operator.operator_id,
             f"{operator.kind}:{operator.value}", operator.target_id,
             "scope_is_preserved_but_not_generic_rule_inferred",
             operator.evidence_ids,
-        ))
+        )
     for span in meaning.unresolved:
-        candidates.append(CandidateEvidence(
+        add_candidate(
             "unresolved_span", span.unresolved_id, span.surface,
-            None, span.reason, (),
-        ))
+            None, span.reason,
+        )
 
     return RuleInput(
         facts=frozenset(facts),
@@ -327,6 +424,7 @@ def meaning_to_rule_facts(meaning: UtteranceMeaning) -> RuleInput:
             semantic_roles,
             key=lambda item: (item.event_id, item.mention_id, item.role),
         )),
+        evidence_by_id=evidence_by_id,
     )
 
 
