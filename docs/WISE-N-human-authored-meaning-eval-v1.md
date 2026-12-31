@@ -1,14 +1,14 @@
 # WISE-N Human-Authored Meaning Evaluation v1
 
-**Status:** the full downloaded MASC archive, focused parser tests and
-complete repository regression suite passed in Run #196
-(`52946090720`, commit `2843c31f6be823292cfb62b719c989cbe3437237`).
-That audit verified the Round 2.2 inventory join and exposed the distinct
-Round 1 global-inventory schema. The current branch then tightened IAA
-sentence-index joins to require explicit sequential item IDs; that newest
-change is awaiting its own CI validation. These runs validate ingestion and
-mapping coverage, not WISE semantic accuracy or unrestricted English
-understanding.
+**Status:** Run #212 (`52947527270`, commit
+`7859705a1b5b1ec4b2a6b0e3bcf8e7dff19f323d`) passed the focused parser
+tests, complete repository regression suite, full corpus acquisition,
+MASC XML structure inspection and full multi-annotator archive parse. The
+Round 1 global WordNet 3.1 crosswalk is now validated against the downloaded
+archive. IAA sentence-index joins require explicit sequential item IDs;
+shape-compatible ordinal joins are rejected. These results validate corpus
+ingestion and mapping coverage, not WISE semantic accuracy or unrestricted
+English understanding.
 
 ## Why more than one dataset is needed
 
@@ -137,38 +137,37 @@ source occurrence and that the target span agrees with its annotation.
 
 ### Latest source-audit results
 
-Run #192 parsed 60,744 Word Sense XML judgments from 43,046 target
+Run #212 parsed 60,744 Word Sense XML judgments from 43,046 target
 occurrences and 15 annotators. The verified coverage split is:
 
 | XML mapping status | Judgments | Share |
 |---|---:|---:|
-| Exact mapped WordNet sense | 41,196 | 67.8% |
-| Unmapped code or label | 6,370 | 10.5% |
-| No usable round inventory | 13,178 | 21.7% |
+| Exact mapped WordNet sense | 52,313 | 86.1% |
+| Unmapped code or label | 6,849 | 11.3% |
+| No usable round inventory | 1,582 | 2.6% |
 | Ambiguous exact-gloss mapping | 0 | 0.0% |
 | **Total** | **60,744** | **100%** |
 
 The ambiguity-aware classifier ran on the complete archive. No XML judgment
 was assigned the ambiguous status in this run: mapped judgments were exact
 round/lemma inventory-ID matches. The separate no-inventory bucket must not
-be merged into ordinary unmapped labels. Of the 13,178 judgments without an
-inventory, 12,387 are in Round 1 and 791 are in one Round 5 lemma.
+be merged into ordinary unmapped labels. Of the 1,582 judgments without an
+inventory, 791 are in two Round 1 lemmas and 791 are in one Round 5 lemma.
 
 Round 2.2 now matches all 10 XML lemmas through the unique base-lemma
 fallback and maps 13,748 of its 16,924 judgments; 3,176 remain unmapped.
 Round 3 maps 7,676 of 8,363, Round 4 maps 13,093 of 14,332, and Round 5 maps
 6,679 of 8,738. Round 1's README is located as
-`Full_set/round1/README.round1`. Run #196's archive-derived structural
-diagnostics confirm a global `SENSE INVENTORY` section with the columns
+`Full_set/round1/README.round1`. Run #212's archive-derived structural
+diagnostics confirmed a global `SENSE INVENTORY` section with the columns
 `wn-3.1 sense` and `wn-sense-key`, followed by a separate
 `WORDNET SENSES USED` summary. This is not the later per-lemma
-`masc_sense_id | wn_sensenum | wn_sense` schema. A strict Round 1 parser has now been added for the global crosswalk. It
-accepts only exact WordNet sense-number or sense-key matches and derives the
-lemma/POS from the key; duplicate numeric aliases are withheld. The parser
-has not yet been validated against a fresh full-archive run, so the verified
-coverage baseline remains 12,387 Round 1 judgments in the no-inventory
-bucket until that run reports otherwise. No fuzzy or approximate mapping is
-used.
+`masc_sense_id | wn_sensenum | wn_sense` schema. The strict parser accepts
+only exact WordNet sense-number or sense-key matches and derives lemma/POS
+from the key; duplicate numeric aliases are withheld. Against the real
+archive, eight of ten Round 1 XML lemmas matched the crosswalk. Of 12,387
+Round 1 judgments, 11,117 mapped, 479 remained unmapped and 791 had no
+matching inventory. No fuzzy or approximate mapping is used.
 
 XML annotation outcomes remain 8,413 unanimous, 1,092 majority-with-dissent,
 2,799 tied disagreements and 30,742 single-judgment occurrences. A further
@@ -182,23 +181,25 @@ similarity 0.639676. IAA sense mapping is separately reported: 8,901 votes
 have no round inventory, 5,611 are unmapped and 621 are explicit non-sense
 labels. These IAA vote totals are not part of the 60,744 XML judgment totals.
 
-Run #196 loaded 53 sentence-index files and 3,150 context rows. Under
-the previous ordinal-only policy, 23 tables were shape-compatible and 6,300
-votes received contexts; 28 joins were rejected for row-count mismatch, one
-for inconsistent row structure, and two blank context rows were detected.
-Those 23 joins are now treated as provisional, not verified alignment: the
-table rows did not provide explicit item IDs proving correspondence. The
-current parser therefore rejects such ordinal-only joins. A fresh archive
-run is required to report the final accepted/rejected counts under the new
-identity requirement. Original document IDs and character spans also require
-independent verification before contexts can be treated as fully aligned
+Run #212 loaded 53 sentence-index files and 3,150 context rows. The strict
+identity check rejected all 23 shape-compatible tables because they lacked
+explicit sequential item IDs; no vote received a sentence-index context.
+Twenty-eight additional joins failed row-count checks, one failed row
+structure checks and two sentence-index files contained blank context rows.
+The 23 former ordinal-only joins are therefore not accepted as verified
+alignment. Original document IDs and character spans still require
+independent verification before any context can be treated as fully aligned
 sentence-level gold.
 
-The first source audit confirmed that the official MASC download page exposes
-the Word Sense Sentence Corpus and MASC-CONLL assets, and the downloaded
-MASC-CONLL archive uses the implemented CoNLL-2008 layout. The current CI
-workflow repeats source acquisition and inspection so that these assumptions
-remain reproducible.
+Run #212 also parsed 2,697 MASC-CONLL sentences from 47 documents, with
+6,916 predicates and 13,608 arguments in the document-separated manifest.
+The deterministic split contains 28 train, 9 validation and 10 test
+documents, with no document overlap. One non-CoNLL format-description file
+was correctly rejected as an input candidate. SemCor ingestion found 352
+YAML documents and 229,571 lexical-sense annotations: 163,396 train,
+31,766 validation and 34,409 test annotations across disjoint document
+splits. The MASC Word Sense archive contains 569 files, including 207 XML
+files; 53 word-sense XML files were parsed without failures.
 
 See also [`WISE-ENGLISH-UNDERSTANDING-GAPS-AND-NONNEURAL-ROADMAP.md`](WISE-ENGLISH-UNDERSTANDING-GAPS-AND-NONNEURAL-ROADMAP.md) for the current capability boundary and staged symbolic-only route toward broader English understanding.\n\n## Reproducibility and data handling
 
