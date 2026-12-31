@@ -25,7 +25,7 @@ from .utterance_meaning_v1 import (
 
 _SCHEMA = "WISE.GrammarComposition.v1"
 _CLAUSAL = frozenset({
-    "ccomp", "xcomp", "csubj", "advcl", "acl:relcl", "conj", "parataxis",
+    "ccomp", "xcomp", "csubj", "advcl", "acl", "acl:relcl", "conj", "parataxis",
 })
 _ARGUMENTS = frozenset({"nsubj", "nsubj:pass", "obj", "iobj"})
 _MARKERS = frozenset({"mark"})
@@ -467,7 +467,7 @@ def compose_grammar_meaning(
         is_clause_relation = (
             relation == "acl:relcl"
             or relation == "parataxis"
-            or base in {"ccomp", "xcomp", "csubj", "advcl", "conj"}
+            or base in {"ccomp", "xcomp", "csubj", "advcl", "acl", "conj"}
         )
         if is_clause_relation and dependent_predicate is not None:
             clause_candidates.append(candidate)
@@ -511,6 +511,13 @@ def compose_grammar_meaning(
                             "relative_clause_antecedent_candidate;"
                             "explicit_relative_argument_attachment",
                         )
+            elif base == "acl" and governor_mention is not None:
+                add_relation(
+                    governor_mention, dependent_predicate, relation,
+                    "adnominal_clause_candidate",
+                    (candidate.candidate_id,), candidate.dependent_index,
+                    f"chart_dependency={relation};adnominal_clause=non_relative",
+                )
             elif governor_predicate is not None:
                 marker_rows = (
                     _markers_for(

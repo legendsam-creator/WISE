@@ -34,13 +34,62 @@ from wise_n.linguistic_transfer_v17 import (
 FAMILY_RELATIONS = {
     "embedded_predicates": frozenset({"ccomp", "xcomp", "csubj"}),
     "relative_clauses": frozenset({"acl:relcl"}),
+    "adnominal_clauses": frozenset({"acl"}),
     "adverbial_attachment": frozenset({"advcl", "advcl:relcl", "advmod", "obl"}),
     "coordination": frozenset({"conj", "parataxis"}),
 }
 TARGET_RELATIONS = frozenset().union(*FAMILY_RELATIONS.values())
 
+CONLL08_RELATIONS = frozenset({
+    "NMOD", "P", "PMOD", "SBJ", "OBJ", "ROOT", "ADV", "NAME", "VC",
+    "COORD", "DEP", "TMP", "CONJ", "LOC", "AMOD", "PRD", "APPO", "IM",
+    "HYPH", "HMOD", "SUB", "OPRD", "SUFFIX", "DIR", "TITLE", "MNR",
+    "POSTHON", "PRP", "PRT", "LGS", "EXT", "PRN", "EXTR", "DTV", "PUT",
+    "BNF", "VOC", "SU",
+})
+UD_RELATION_SIGNATURE = frozenset({
+    "acl", "acl:relcl", "advcl", "advmod", "ccomp", "xcomp", "csubj",
+    "conj", "parataxis", "nsubj", "nsubj:pass", "obj", "obl", "nmod",
+    "det", "aux", "case", "mark", "punct", "root",
+})
+
+
+def _source_relation_audit(rows: Iterable[object]) -> dict:
+    counts = Counter(str(r) for row in rows for r in row.dependency_relations if r)
+    observed = set(counts)
+    ud_labels = sorted(observed & UD_RELATION_SIGNATURE)
+    legacy_labels = sorted(r for r in observed if r in CONLL08_RELATIONS)
+    scheme = (
+        "mixed" if ud_labels and legacy_labels else
+        "ud_like" if ud_labels else
+        "conll2008_legacy" if legacy_labels else "unknown"
+    )
+    comparable = scheme == "ud_like"
+    if comparable:
+        reason = "Observed source labels use a UD-like relation inventory."
+    elif scheme in {"mixed", "conll2008_legacy"}:
+        reason = (
+            "CoNLL-2008 DEPREL labels such as NMOD, SBJ, OBJ, SUB and COORD "
+            "are not one-to-one UD labels such as acl:relcl, ccomp or advcl. "
+            "Exact UD construction metrics are not measurable from this source."
+        )
+    else:
+        reason = "Source relation inventory is not established as UD-compatible."
+    return {
+        "scheme": scheme,
+        "observed_relation_counts": dict(sorted(counts.items())),
+        "ud_signature_labels_observed": ud_labels,
+        "known_conll2008_labels_observed": legacy_labels,
+        "construction_metrics_comparable": comparable,
+        "reason": reason,
+    }
+
 
 def _family(relation: str) -> str | None:
+    if relation == "acl:relcl":
+        return "relative_clauses"
+    if relation.split(":", 1)[0] == "acl":
+        return "adnominal_clauses"
     for family, labels in FAMILY_RELATIONS.items():
         if relation in labels:
             return family
@@ -125,6 +174,7 @@ def evaluate_validation(
     overlap = training_documents & validation_documents
     if overlap:
         raise ValueError("training/validation document overlap")
+    annotation_relation_audit = _source_relation_audit(rows)
 
     predicted_by_family = {name: set() for name in FAMILY_RELATIONS}
     gold_by_family = {name: set() for name in FAMILY_RELATIONS}
@@ -411,6 +461,12 @@ def evaluate_validation(
             _error_record(edge, metadata)
             for edge in missed[:max_errors_per_family]
         ]
+        summary["metrics_valid"] = annotation_relation_audit["construction_metrics_comparable"]
+        if not summary["metrics_valid"]:
+            summary["precision"] = None
+            summary["recall"] = None
+            summary["f1"] = None
+            summary["metrics_note"] = annotation_relation_audit["reason"]
         summary["examples_truncated"] = (
             len(false_positives) > max_errors_per_family
             or len(missed) > max_errors_per_family
@@ -419,14 +475,31 @@ def evaluate_validation(
 
     all_predicted = set().union(*predicted_by_family.values())
     all_gold = set().union(*gold_by_family.values())
+    overall = _metrics(all_predicted, all_gold)
+    per_relation = {
+        relation: _metrics(
+            {edge for edge in all_predicted if edge[3] == relation},
+            {edge for edge in all_gold if edge[3] == relation},
+        )
+        for relation in sorted(TARGET_RELATIONS)
+    }
+    if not annotation_relation_audit["construction_metrics_comparable"]:
+        for summary in (overall, *per_relation.values()):
+            summary["precision"] = None
+            summary["recall"] = None
+            summary["f1"] = None
+            summary["metrics_valid"] = False
+            summary["metrics_note"] = annotation_relation_audit["reason"]
     return {
-        "schema": "WISE.MASCGrammarCompositionValidation.v1",
+        "schema": "WISE.MASCGrammarCompositionValidation.v2",
         "split": "validation",
-        "annotation_source": "MASC-CONLL human-authored CoNLL-2008 dependency annotations",
+        "annotation_source": "MASC-CONLL CoNLL-2008 syntactic dependencies derived from Penn Treebank annotations",
+        "annotation_relation_audit": annotation_relation_audit,
         "annotation_boundary": (
-            "Scores exact chart candidate dependency attachments against held-out "
-            "human basic dependency edges. These are attachment-candidate metrics, "
-            "not independent constituency or semantic-role accuracy."
+            "MASC-CONLL uses CoNLL-2008 DEPREL labels, not Universal Dependencies labels. "
+            "Root-category and projected-span diagnostics remain usable; relation-specific "
+            "UD clause metrics are valid only when the source relation audit identifies "
+            "a UD-like relation inventory. Projected spans are not independent constituency gold."
         ),
         "test_split_used_for_selection": False,
         "test_split_parsed_or_scored": False,
@@ -447,19 +520,9 @@ def evaluate_validation(
             "top_k_pruned_sentences": top_k_pruned,
             "global_budget_exhausted_sentences": budget_exhausted,
         },
-        "overall": _metrics(all_predicted, all_gold),
+        "overall": overall,
         "per_construction": result,
-        "per_relation": {
-            relation: _metrics(
-                {
-                    edge for edge in all_predicted if edge[3] == relation
-                },
-                {
-                    edge for edge in all_gold if edge[3] == relation
-                },
-            )
-            for relation in sorted(TARGET_RELATIONS)
-        },
+        "per_relation": per_relation,
         "selection_guidance": (
             "Use only this validation report to change grammar induction, rule "
             "coverage or ranking. Do not inspect or score PUD until grammar choices "

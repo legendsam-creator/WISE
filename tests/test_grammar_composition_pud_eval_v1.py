@@ -3,8 +3,18 @@ from benchmarks.evaluate_grammar_composition_pud_v1 import (
     _control_permissible_projection,
     _coordination_shared_projection,
     _relative_ref_projection,
+    _is_attachment_relation,
+    _attachment_family,
     load_pud_conllu,
 )
+
+
+def test_generic_acl_is_scored_separately_from_relative_clauses():
+    assert _is_attachment_relation("acl")
+    assert _is_attachment_relation("acl:part")
+    assert _attachment_family("acl") == "adnominal_clauses"
+    assert _attachment_family("acl:part") == "adnominal_clauses"
+    assert _attachment_family("acl:relcl") == "relative_clauses"
 
 
 def test_manual_basic_dependencies_project_relative_ref_candidate():

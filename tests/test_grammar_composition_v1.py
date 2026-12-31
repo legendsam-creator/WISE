@@ -190,6 +190,42 @@ def test_relative_clause_builds_antecedent_link_and_relative_ref_candidate():
     assert result.executable is False
 
 
+
+def test_non_relative_acl_builds_adnominal_clause_candidate():
+    text = "The aircraft damaged landed."
+    words = [
+        ("The", "DET", "the"), ("aircraft", "NOUN", "aircraft"),
+        ("damaged", "VERB", "damage"), ("landed", "VERB", "land"),
+        (".", "PUNCT", "."),
+    ]
+    analysis = _analysis(text, words)
+    meaning = _meaning(
+        text, (("m-aircraft", "aircraft"),),
+        (("p-damaged", "damaged", "damage"), ("p-landed", "landed", "land")),
+    )
+    damaged_word = _alt("damaged-word", "VERB", 2, 3, 2)
+    acl = _alt("adnominal-clause", "S|acl", 2, 3, 2, damaged_word)
+    aircraft_word = _alt("aircraft-word", "NOUN", 1, 2, 1)
+    aircraft_phrase = _alt("aircraft-phrase", "NP|nsubj", 1, 3, 1, aircraft_word, acl)
+    landed_word = _alt("landed-word", "VERB", 3, 4, 3)
+    root = _alt("adnominal-root", "S", 1, 5, 3, aircraft_phrase, landed_word)
+    forest = _forest([word[0] for word in words], root, [
+        damaged_word, acl, aircraft_word, aircraft_phrase, landed_word,
+    ])
+    result = compose_grammar_meaning(meaning, analysis, forest)
+    adnominal = [
+        item for item in result.meaning.relations
+        if item.relation_type == "adnominal_clause_candidate"
+    ]
+    assert any(
+        item.source_id == "m-aircraft" and item.target_id == "p-damaged"
+        and item.label == "acl" for item in adnominal
+    )
+    assert not any(item.relation_type == "relative_clause_candidate"
+                   for item in result.meaning.relations)
+    assert result.executable is False
+
+
 def test_adverbial_attachment_uses_marker_evidence_without_forcing_ambiguous_markers():
     text = "Researchers left because it rained."
     words = [

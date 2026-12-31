@@ -38,7 +38,7 @@ PUD_GIT_BLOB_SHA = "828f827759e7a9f89a8c42bfe79402dd65db71c3"
 PUD_LICENSE = "CC BY-SA 3.0"
 CLAUSE_RELATIONS = frozenset({
     "ccomp", "xcomp", "csubj", "advcl", "advcl:relcl",
-    "acl:relcl", "conj", "parataxis",
+    "acl", "acl:relcl", "conj", "parataxis",
 })
 ATTACHMENT_RELATIONS = frozenset({
     *CLAUSE_RELATIONS, "advmod", "obl",
@@ -51,6 +51,26 @@ RELATIVE_ARGUMENT_RELATIONS = frozenset({
 })
 ARGUMENT_RELATIONS = frozenset({"nsubj", "nsubj:pass", "obj", "iobj"})
 PREDICATE_UPOS = frozenset({"VERB"})
+
+
+def _is_attachment_relation(relation: str) -> bool:
+    """Include ACL subtypes while preserving their exact labels."""
+    return relation in ATTACHMENT_RELATIONS or relation.split(":", 1)[0] == "acl"
+
+
+def _attachment_family(relation: str) -> str:
+    """Keep relative clauses distinct from other adnominal clauses."""
+    if relation in {"ccomp", "xcomp", "csubj"}:
+        return "embedded_predicates"
+    if relation == "acl:relcl":
+        return "relative_clauses"
+    if relation.split(":", 1)[0] == "acl":
+        return "adnominal_clauses"
+    if relation.startswith("adv") or relation == "obl":
+        return "adverbial_attachment"
+    if relation in {"conj", "parataxis"}:
+        return "coordination"
+    return "other"
 
 
 @dataclass(frozen=True)
@@ -404,40 +424,20 @@ def evaluate(parser: GrammarChartParser, sentences: Iterable[PUDSentence]) -> di
                     sentence.sentence_id, candidate.governor_index,
                     candidate.dependent_index, candidate.relation,
                 )
-                if candidate.relation in ATTACHMENT_RELATIONS:
+                if _is_attachment_relation(candidate.relation):
                     basic_predicted.add(triple)
                     per_label[candidate.relation]["predicted"].add(triple)
-                    family = (
-                        "embedded_predicates"
-                        if candidate.relation in {"ccomp", "xcomp", "csubj"}
-                        else "relative_clauses"
-                        if candidate.relation == "acl:relcl"
-                        else "adverbial_attachment"
-                        if candidate.relation.startswith("adv")
-                        or candidate.relation == "obl"
-                        else "coordination"
-                        if candidate.relation in {"conj", "parataxis"}
-                        else "other"
-                    )
-                    basic_by_family[family]["predicted"].add(triple)
+                    basic_by_family[_attachment_family(candidate.relation)]["predicted"].add(triple)
 
         gold_basic = {
             (sentence.sentence_id, head, child, relation)
             for child, (head, relation) in enumerate(zip(sentence.heads, sentence.relations))
-            if head >= 0 and relation in ATTACHMENT_RELATIONS
+            if head >= 0 and _is_attachment_relation(relation)
         }
         basic_gold.update(gold_basic)
         for triple in gold_basic:
             per_label[triple[3]]["gold"].add(triple)
-            relation = triple[3]
-            family = (
-                "embedded_predicates" if relation in {"ccomp", "xcomp", "csubj"}
-                else "relative_clauses" if relation == "acl:relcl"
-                else "adverbial_attachment" if relation.startswith("adv") or relation == "obl"
-                else "coordination" if relation in {"conj", "parataxis"}
-                else "other"
-            )
-            basic_by_family[family]["gold"].add(triple)
+            basic_by_family[_attachment_family(triple[3])]["gold"].add(triple)
 
         # Enhanced DEPS fields are kept for a side-channel diagnostic only.
         # The PUD README says these arcs were automatically added and not

@@ -4,6 +4,7 @@ import pytest
 
 from benchmarks.diagnose_grammar_composition_masc_v1 import (
     FAMILY_RELATIONS,
+    _source_relation_audit,
     evaluate_validation,
 )
 from wise_n.grammar_chart_parser_v1 import Alternative, PackedForest
@@ -130,5 +131,23 @@ def test_validation_evaluator_rejects_document_overlap():
 def test_construction_families_are_explicit():
     assert FAMILY_RELATIONS["embedded_predicates"] == {"ccomp", "xcomp", "csubj"}
     assert "acl:relcl" in FAMILY_RELATIONS["relative_clauses"]
+    assert FAMILY_RELATIONS["adnominal_clauses"] == {"acl"}
     assert {"advcl", "advmod", "obl"} <= FAMILY_RELATIONS["adverbial_attachment"]
     assert {"conj", "parataxis"} <= FAMILY_RELATIONS["coordination"]
+
+
+def test_conll2008_relation_scheme_disables_ud_construction_scores():
+    sentence, forest = _validation_sentence()
+    sentence.dependency_relations = ("SBJ", "ROOT", "OBJ")
+    audit = _source_relation_audit([sentence])
+    assert audit["scheme"] == "conll2008_legacy"
+    assert audit["construction_metrics_comparable"] is False
+    assert {"SBJ", "ROOT", "OBJ"} <= set(audit["known_conll2008_labels_observed"])
+    report = evaluate_validation(
+        FakeParser(forest), [sentence], training_documents={"train-doc"},
+    )
+    assert report["annotation_relation_audit"]["scheme"] == "conll2008_legacy"
+    assert report["per_construction"]["embedded_predicates"]["metrics_valid"] is False
+    assert report["per_construction"]["embedded_predicates"]["precision"] is None
+    assert report["per_construction"]["relative_clauses"]["f1"] is None
+    assert report["overall"]["f1"] is None
