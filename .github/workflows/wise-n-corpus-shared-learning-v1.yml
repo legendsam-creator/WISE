@@ -116,6 +116,43 @@ jobs:
           test -d _build/src/xml
           test -d _build/src/rst
 
+      - name: Diagnose MASC-CONLL archive structure without printing corpus text
+        run: |
+          python - <<'PY'
+          import collections
+          import zipfile
+          from pathlib import Path
+          archive_path = Path("$RUNNER_TEMP/masc/masc-conll.zip")
+          with zipfile.ZipFile(archive_path) as archive:
+              files = sorted(
+                  name for name in archive.namelist()
+                  if not name.endswith("/") and name.casefold().endswith(".conll")
+              )
+              print({"conll_file_count": len(files), "first_paths": files[:20]})
+              total_widths = collections.Counter()
+              for name in files:
+                  raw = archive.read(name)
+                  widths = collections.Counter()
+                  numeric_first = collections.Counter()
+                  nonempty = 0
+                  for line in raw.decode("iso-8859-1").splitlines():
+                      if not line.strip() or line.lstrip().startswith("#"):
+                          continue
+                      fields = line.split()
+                      widths[len(fields)] += 1
+                      numeric_first[str(fields[0].isdigit())] += 1
+                      nonempty += 1
+                  total_widths.update(widths)
+                  print({
+                      "path": name,
+                      "bytes": len(raw),
+                      "nonempty_rows": nonempty,
+                      "field_widths": dict(sorted(widths.items())),
+                      "first_field_numeric": dict(numeric_first),
+                  })
+              print({"archive_field_widths": dict(sorted(total_widths.items()))})
+          PY
+
       - name: Import train and development corpora, fit shared learners, and compare on development
         run: |
           set -euo pipefail
