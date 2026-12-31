@@ -245,7 +245,12 @@ def masc_conll2008_experiences(
     text: str, *, document_id: str, split: str,
     source: str = "MASC-PropBank-NomBank-CoNLL", negatives_per_token: int = 2,
 ) -> tuple[LearningExperience, ...]:
-    """Import MASC CoNLL-2008 gold dependencies and predicate-indexed APRED roles."""
+    """Import MASC's CoNLL-2008 gold dependencies and predicate-indexed APRED roles.
+
+    CoNLL-2008 has ten syntactic columns (ID through DEPREL), a PRED roleset
+    column, then one APRED column per predicate. This is not the later
+    CoNLL-2009 layout with separate PHEAD/PDEPREL/FILLPRED fields.
+    """
     if split not in {"train", "dev", "test"} or negatives_per_token < 1:
         raise ValueError("invalid split or negative-candidate budget")
     output: list[LearningExperience] = []
@@ -256,13 +261,9 @@ def masc_conll2008_experiences(
         nonlocal current
         if not current:
             return
-        # CoNLL-2008 has 14 structural columns followed by one APRED
-        # column per predicate. MASC exports may omit trailing empty APRED
-        # fields, and predicate-free sentences legitimately have 14 columns.
-        # The gold dependency columns end at DEPREL (index 10). Optional
-        # predicted columns and trailing FILLPRED/PRED/APRED fields may be
-        # omitted when their values are all empty, so rows can be ragged.
-        if any(len(row) < 11 for row in current):
+        # The first ten fields contain the gold syntactic representation.
+        # PRED and trailing APRED columns may be omitted when empty.
+        if any(len(row) < 10 for row in current):
             widths = dict(sorted(Counter(len(row) for row in current).items()))
             raise ValueError(
                 f"MASC CoNLL row is missing a required gold dependency column; "
@@ -270,20 +271,18 @@ def masc_conll2008_experiences(
             )
         predicates = []
         for index, row in enumerate(current):
-            fillpred = row[12] if len(row) > 12 else "_"
-            if fillpred == "Y":
-                roleset = row[13] if len(row) > 13 else "_"
-                if not roleset or roleset == "_":
-                    raise ValueError("MASC predicate is missing its roleset")
+            roleset = row[10] if len(row) > 10 else "_"
+            if roleset not in {"", "_"}:
                 predicates.append((index, roleset))
-        required_width = 14 + len(predicates)
+        required_width = 11 + len(predicates)
         observed_width = max(len(row) for row in current)
         if observed_width > required_width:
-            raise ValueError("MASC row has more APRED columns than declared predicates")
-        if len(predicates) and observed_width < 14:
-            raise ValueError("MASC predicate sentence is missing its PRED column")
+            raise ValueError(
+                "MASC CoNLL sentence has more APRED columns than declared PRED rolesets"
+            )
         for row in current:
             row.extend(["_"] * (required_width - len(row)))
+
         arc_rows = []
         for row in current:
             try:
@@ -293,7 +292,7 @@ def masc_conll2008_experiences(
                 raise ValueError("invalid MASC token ID or gold HEAD") from exc
             arc_rows.append({
                 "id": token_id, "form": row[1], "lemma": row[2],
-                "upos": _penn_upos(row[4]), "head": head, "relation": row[10],
+                "upos": _penn_upos(row[3]), "head": head, "relation": row[9],
             })
         prefix = f"{document_id}/{sentence_id}"
         output.extend(_dependency_examples(
@@ -308,7 +307,7 @@ def masc_conll2008_experiences(
             for arg_index, arg in enumerate(current):
                 if pred_index == arg_index:
                     continue
-                role = arg[14 + pred_col]
+                role = arg[11 + pred_col]
                 if role in {"", "_", "*", "V"}:
                     continue
                 ref = f"{prefix}/predicate-{pred[0]}-{roleset}/argument-{arg[0]}"
@@ -316,10 +315,10 @@ def masc_conll2008_experiences(
                     objective="masc_predicate_role",
                     inputs={
                         "lemma": lemma.casefold(),
-                        "grammatical_relation": arg[10] if arg[10] != "_" else "unknown",
-                        "participant_upos": _penn_upos(arg[4]),
+                        "grammatical_relation": arg[9] if arg[9] != "_" else "unknown",
+                        "participant_upos": _penn_upos(arg[3]),
                         "participant_surface": arg[1],
-                        "predicate_upos": _penn_upos(pred[4]),
+                        "predicate_upos": _penn_upos(pred[3]),
                     },
                     target={"roleset": roleset, "role": role},
                     source=source, ref=ref, document_id=document_id, split=split,
@@ -337,9 +336,13 @@ def masc_conll2008_experiences(
         elif line.startswith("#"):
             continue
         else:
-            current.append(line.split())
+            # Keep tab positions intact: APRED is column-indexed, so an empty
+            # APRED cell cannot be collapsed without shifting later predicates.
+            current.append(
+                line.rstrip("\r\n").split("\t")
+                if "\t" in line else line.split()
+            )
     return tuple(sorted(output, key=lambda x: x.example_id))
-
 
 def read_corpus_split_manifest(path: str | Path, split: str) -> tuple[str, ...]:
     if split not in {"train", "dev", "test"}:

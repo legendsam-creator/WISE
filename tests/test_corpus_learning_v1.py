@@ -90,19 +90,20 @@ def test_ud_conllu_creates_morphology_and_candidate_attachment_examples():
     assert all(x.evidence[0].source == "UD-English-EWT" for x in arcs)
 
 
-def _masc_row(i, form, lemma, penn, head, deprel, fillpred, pred, role):
+def _masc_row(i, form, lemma, penn, head, deprel, pred, role):
+    # CoNLL-2008: 10 syntax columns, PRED, then APRED columns.
     return "\t".join([
-        str(i), form, lemma, lemma, penn, penn, "_", "_",
-        str(head), str(head), deprel, deprel, fillpred, pred, role,
+        str(i), form, lemma, penn, "_", form, lemma, penn,
+        str(head), deprel, pred, role,
     ])
 
 
 def test_masc_conll_preserves_roleset_and_predicate_specific_apred_labels():
     text = "\n".join([
         "# sent_id = masc-s1",
-        _masc_row(1, "Ruth", "Ruth", "NNP", 2, "SBJ", "_", "_", "A0"),
-        _masc_row(2, "gave", "give", "VBD", 0, "ROOT", "Y", "give.01", "V"),
-        _masc_row(3, "books", "book", "NNS", 2, "OBJ", "_", "_", "A1"),
+        _masc_row(1, "Ruth", "Ruth", "NNP", 2, "SBJ", "_", "A0"),
+        _masc_row(2, "gave", "give", "VBD", 0, "ROOT", "give.01", "V"),
+        _masc_row(3, "books", "book", "NNS", 2, "OBJ", "_", "A1"),
         "",
     ])
     rows = masc_conll2008_experiences(
@@ -121,11 +122,11 @@ def test_masc_conll_preserves_roleset_and_predicate_specific_apred_labels():
     assert any(not x.target["attached"] for x in arcs)
 
 
-def test_masc_conll_accepts_ragged_rows_with_omitted_optional_columns():
+def test_masc_conll_accepts_ten_column_predicate_free_syntax_rows():
     plain = "\n".join([
         "# sent_id = short-no-predicate",
-        "\t".join(_masc_row(1, "Ruth", "Ruth", "NNP", 2, "SBJ", "_", "_", "_").split("\t")[:11]),
-        "\t".join(_masc_row(2, "arrived", "arrive", "VBD", 0, "ROOT", "_", "_", "_").split("\t")[:11]),
+        "\t".join(_masc_row(1, "Ruth", "Ruth", "NNP", 2, "SBJ", "_", "_").split("\t")[:10]),
+        "\t".join(_masc_row(2, "arrived", "arrive", "VBD", 0, "ROOT", "_", "_").split("\t")[:10]),
         "",
     ])
     rows = masc_conll2008_experiences(
@@ -136,58 +137,56 @@ def test_masc_conll_accepts_ragged_rows_with_omitted_optional_columns():
     assert any(x.target["attached"] for x in arcs)
 
 
-def test_masc_conll_pads_optional_fields_around_predicate_role_columns():
+def test_masc_conll_pads_omitted_trailing_apred_columns():
     rows_text = [
         "# sent_id = ragged-predicate",
-        "\t".join(_masc_row(1, "Ruth", "Ruth", "NNP", 2, "SBJ", "_", "_", "_").split("\t")[:11]),
-        "\t".join(_masc_row(2, "gave", "give", "VBD", 0, "ROOT", "Y", "give.01", "V").split("\t")),
-        "\t".join(_masc_row(3, "books", "book", "NNS", 2, "OBJ", "_", "_", "A1").split("\t")[:15]),
+        "\t".join(_masc_row(1, "Ruth", "Ruth", "NNP", 2, "SBJ", "_", "A0").split("\t")[:10]),
+        _masc_row(2, "gave", "give", "VBD", 0, "ROOT", "give.01", "V"),
+        _masc_row(3, "books", "book", "NNS", 2, "OBJ", "_", "A1"),
         "",
     ]
     rows = masc_conll2008_experiences(
         "\n".join(rows_text), document_id="masc-ragged-role", split="train",
     )
     roles = [x for x in rows if x.objective == "masc_predicate_role"]
+    # The first row has no PRED/APRED columns; only the last row's A1
+    # label survives as an actual APRED entry.
     assert len(roles) == 1
-    assert roles[0].target == {"roleset": "give.01", "role": "A1"}
+    assert {x.target["role"] for x in roles} == {"A1"}
 
 
-def test_masc_conll_accepts_predicate_free_sentences_and_pads_omitted_apred():
-    def base(i, form, lemma, penn, head, deprel, fillpred="_", pred="_"):
-        return [
-            str(i), form, lemma, lemma, penn, penn, "_", "_",
-            str(head), str(head), deprel, deprel, fillpred, pred,
-        ]
-
-    # A sentence without semantic predicates contains only the 14 fixed fields.
-    plain = [
-        base(1, "Ruth", "Ruth", "NNP", 2, "SBJ"),
-        base(2, "arrived", "arrive", "VBD", 0, "ROOT"),
-    ]
-    # In this sentence, the last token has no trailing APRED field in the file.
-    with_predicate = [
-        base(1, "Ruth", "Ruth", "NNP", 2, "SBJ") + ["A0"],
-        base(2, "gave", "give", "VBD", 0, "ROOT", "Y", "give.01") + ["V"],
-        base(3, "books", "book", "NNS", 2, "OBJ"),
-    ]
-    text = "\n".join(
-        ["# sent_id = no-predicate"] +
-        ["\t".join(row) for row in plain] +
-        ["", "# sent_id = one-predicate"] +
-        ["\t".join(row) for row in with_predicate] +
-        [""]
-    )
+def test_masc_conll_preserves_empty_pred_field_before_apred_columns():
+    text = "\n".join([
+        "# sent_id = empty-pred-cell",
+        # The empty eleventh field is the non-predicate token's PRED cell.
+        # APRED A0 must remain in the twelfth column, not shift left.
+        "\t".join(["1", "Ruth", "Ruth", "NNP", "_", "Ruth", "Ruth", "NNP",
+                    "2", "SBJ", "", "A0", "_"]),
+        _masc_row(2, "gave", "give", "VBD", 0, "ROOT", "give.01", "V"),
+        _masc_row(3, "books", "book", "NNS", 2, "OBJ", "_", "A1"),
+        "",
+    ])
     rows = masc_conll2008_experiences(
-        text, document_id="masc-variable-width", split="train",
+        text, document_id="masc-empty-pred-cell", split="train",
     )
-    role_rows = [x for x in rows if x.objective == "masc_predicate_role"]
-    attachment_rows = [
-        x for x in rows if x.objective == "masc_dependency_attachment"
-    ]
-    assert len(role_rows) == 1
-    assert role_rows[0].target == {"roleset": "give.01", "role": "A0"}
-    assert attachment_rows
+    roles = [x for x in rows if x.objective == "masc_predicate_role"]
+    assert {x.target["role"] for x in roles} == {"A0", "A1"}
 
+
+def test_masc_conll_supports_multiple_predicate_columns_in_sentence():
+    text = "\n".join([
+        "# sent_id = two-predicates",
+        _masc_row(1, "Ruth", "Ruth", "NNP", 2, "SBJ", "_", "A0") + "\t_",
+        _masc_row(2, "gave", "give", "VBD", 0, "ROOT", "give.01", "V") + "\tA1",
+        _masc_row(3, "books", "book", "NNS", 2, "OBJ", "book.01", "A1") + "\tV",
+        "",
+    ])
+    rows = masc_conll2008_experiences(
+        text, document_id="masc-multi-predicates", split="train",
+    )
+    roles = [x for x in rows if x.objective == "masc_predicate_role"]
+    assert {x.target["roleset"] for x in roles} == {"give.01", "book.01"}
+    assert len(roles) >= 3
 
 def _write_gum_doc(root: Path, doc_id: str):
     tsv = root / "_build" / "src" / "tsv"
