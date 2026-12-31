@@ -37,28 +37,68 @@ SCHEMA = "WISE.EnglishMeaningGraphEvaluation.v1"
 _PENN_POS = {"N": "n", "V": "v", "J": "a", "R": "r"}
 
 
-def _load_masc_archive(path: Path) -> tuple[GoldSentence, ...]:
+def _looks_like_masc_conll_annotation(text: str) -> bool:
+    """Reject archive documentation and format guides before CoNLL parsing."""
+    for line in text.splitlines():
+        value = line.strip()
+        if not value or value.startswith("#"):
+            continue
+        fields = value.split()
+        return len(fields) >= 11 and fields[0].isdigit()
+    return False
+
+
+def _load_masc_archive(path: Path, diagnostics: dict | None = None) -> tuple[GoldSentence, ...]:
     parsed: list[GoldSentence] = []
     failures: list[tuple[str, str]] = []
+    skipped_documentation = 0
+    candidate_files = 0
     with zipfile.ZipFile(path) as archive:
         for item in archive.infolist():
             if item.is_dir():
                 continue
             name = PurePosixPath(item.filename).as_posix()
-            if "__MACOSX/" in name or PurePosixPath(name).name.startswith("._"):
+            basename = PurePosixPath(name).name.casefold()
+            if "__MACOSX/" in name or basename.startswith("._"):
                 continue
             if PurePosixPath(name).suffix.casefold() not in {".conll", ".txt", ".tsv", ".dep"}:
+                continue
+            candidate_files += 1
+            # The official package includes a format guide with a .txt suffix.
+            if any(marker in basename for marker in (
+                "format", "readme", "license", "licence", "documentation", "guide",
+            )):
+                skipped_documentation += 1
                 continue
             raw = archive.read(item)
             try:
                 decoded, _info = _decode_annotation_bytes(raw, name)
+            except AnnotationDecodeError as exc:
+                failures.append((name, f"decode: {exc.detected_encoding}: {exc.reason[:160]}"))
+                continue
+            if not _looks_like_masc_conll_annotation(decoded):
+                skipped_documentation += 1
+                continue
+            try:
                 parsed.extend(parse_masc_conll08(decoded, source_path=name))
-            except (AnnotationDecodeError, ValueError, IndexError) as exc:
+            except (ValueError, IndexError) as exc:
                 failures.append((name, f"{type(exc).__name__}: {str(exc)[:180]}"))
+    if diagnostics is not None:
+        diagnostics.clear()
+        diagnostics.update({
+            "candidate_files": candidate_files,
+            "parsed_sentences": len(parsed),
+            "skipped_documentation_or_non_annotation": skipped_documentation,
+            "failed_annotation_files": len(failures),
+            "failure_categories": tuple(sorted({
+                message.split(":", 1)[0] for _name, message in failures
+            })),
+        })
     if not parsed:
         raise RuntimeError(
-            f"MASC-CONLL archive contained no parseable sentences; "
-            f"candidate_files_with_errors={len(failures)}"
+            f"MASC-CONLL archive contained no parseable annotation sentences; "
+            f"candidate_files={candidate_files}; skipped_non_annotation={skipped_documentation}; "
+            f"failed_annotation_files={len(failures)}"
         )
     return tuple(parsed)
 
@@ -552,27 +592,8 @@ def run(
     wordnet_path: Path,
 ) -> dict:
     started = time.perf_counter()
-    from benchmarks.fetch_human_authored_eval_sources import (
-        _decode_annotation_bytes,
-    )
-    from benchmarks.human_authored_meaning_eval_v1 import parse_masc_conll08
-
-    # MASC archive parsing is intentionally performed from temporary local bytes.
-    with zipfile.ZipFile(masc_archive) as archive:
-        sentences = []
-        for item in archive.infolist():
-            if item.is_dir():
-                continue
-            name = PurePosixPath(item.filename).as_posix()
-            if "__MACOSX/" in name or PurePosixPath(name).name.startswith("._"):
-                continue
-            if PurePosixPath(name).suffix.casefold() not in {".conll", ".txt", ".tsv", ".dep"}:
-                continue
-            decoded, _info = _decode_annotation_bytes(archive.read(item), name)
-            sentences.extend(parse_masc_conll08(decoded, source_path=name))
-    sentences = tuple(sentences)
-    if not sentences:
-        raise ValueError("MASC archive has no parsed predicate-argument sentences")
+    masc_archive_diagnostics: dict = {}
+    sentences = _load_masc_archive(masc_archive, masc_archive_diagnostics)
 
     semcor_splits, semcor_model_stats = _load_semcor_model_splits(semcor_archive)
     ud_sentences = read_conllu(ud_train)
@@ -603,6 +624,7 @@ def run(
             "wordnet_release": graph.version,
             "wordnet_integrity": integrity,
             "masc_sentences": len(sentences),
+            "masc_archive_ingestion": masc_archive_diagnostics,
             "semcor_sense_annotations": semcor_model_stats["annotations"],
             "semcor_usable_examples": semcor_model_stats["usable_examples"],
             "semcor_split": semcor_model_stats["split"],
