@@ -104,91 +104,6 @@ def _forest_predicate_candidates(forest, token_count: int) -> tuple[int, ...]:
     )
 
 
-class GrammarSpanRoleLabeler(DiscoveredSpanRoleLabeler):
-    """Semantic role model trained on WISE chart-parser phrase proposals."""
-
-    schema = "WISE.GrammarSpanRoleLabeler.v1"
-
-    def fit(self, sentences: Sequence[object], parser) -> "GrammarSpanRoleLabeler":
-        if not sentences:
-            raise ValueError("training sentences are required")
-        if any(getattr(row, "split", None) != "train" for row in sentences):
-            raise ValueError("fit accepts training-split sentences only")
-        if any(not getattr(row, "document_id", None) for row in sentences):
-            raise ValueError("every training sentence needs a document_id")
-
-        self.class_counts.clear()
-        self.feature_counts.clear()
-        self.feature_totals.clear()
-        self.vocabulary.clear()
-        self.training_documents = frozenset(str(row.document_id) for row in sentences)
-        self.training_sentences = len(sentences)
-        self.training_candidates = 0
-        self.unaligned_gold_arguments = 0
-        self.conflicting_gold_candidates = 0
-        self.training_predicate_candidates = 0
-        self.training_gold_predicates_found = 0
-        self.training_gold_predicates_missed = 0
-        self.training_span_candidates = 0
-        self.training_gold_spans_outside_candidate_limit = 0
-        self.training_conflicting_spans = 0
-        self.training_parse_failures = 0
-        self.training_complete_parses = 0
-
-        for sentence in sentences:
-            forest = parser.parse(sentence.tokens)
-            self.training_complete_parses += int(forest.complete)
-            self.training_parse_failures += int(not forest.complete)
-            detected = _forest_predicate_candidates(forest, len(sentence.tokens))
-            gold_by_index = {pred.token_index: pred for pred in sentence.predicates}
-            self.training_predicate_candidates += len(detected)
-            self.training_gold_predicates_found += sum(i in gold_by_index for i in detected)
-            self.training_gold_predicates_missed += len(set(gold_by_index) - set(detected))
-
-            for predicate_index in detected:
-                gold_predicate = gold_by_index.get(predicate_index)
-                labels_by_span = defaultdict(set)
-                if gold_predicate is not None:
-                    for argument in gold_predicate.arguments:
-                        if argument.start_token <= predicate_index <= argument.end_token:
-                            self.training_gold_spans_outside_candidate_limit += 1
-                            continue
-                        labels_by_span[(argument.start_token, argument.end_token)].add(argument.role)
-
-                for start, end, candidate in grammar_span_candidates(
-                    sentence, predicate_index, forest
-                ):
-                    labels = labels_by_span.get((start, end), set())
-                    if len(labels) > 1:
-                        self.training_conflicting_spans += 1
-                        continue
-                    label = next(iter(labels)) if labels else NO_ROLE
-                    self._observe(label, candidate_features(candidate))
-                    self.training_span_candidates += 1
-                    self.training_candidates += 1
-
-        if not self.class_counts:
-            raise ValueError("chart parser produced no predicate/span candidates")
-        self.parser_summary = parser.summary()
-        return self
-
-    def summary(self) -> dict:
-        result = super().summary()
-        result.update({
-            "schema": self.schema,
-            "candidate_generation": "WISE_grammar_chart_phrase_spans",
-            "uses_gold_argument_boundaries_for_candidate_generation": False,
-            "uses_gold_argument_heads_for_candidate_generation": False,
-            "uses_gold_dependency_tree_for_candidate_generation": False,
-            "uses_gold_pos_for_predicate_detection": False,
-            "class_prior": "uniform_balanced",
-            "training_class_counts": dict(sorted(self.class_counts.items())),
-            "training_parse_failures": self.training_parse_failures,
-            "training_complete_parses": self.training_complete_parses,
-            "grammar_parser": self.parser_summary,
-        })
-        return result
-
 
 class DiscoveredSpanRoleLabeler(SemanticRoleLabeler):
     """Naive Bayes trained on input-generated spans, not gold argument heads."""
@@ -315,3 +230,90 @@ class DiscoveredSpanRoleLabeler(SemanticRoleLabeler):
             "training_class_counts": dict(sorted(self.class_counts.items())),
         })
         return result
+
+
+class GrammarSpanRoleLabeler(DiscoveredSpanRoleLabeler):
+    """Semantic role model trained on WISE chart-parser phrase proposals."""
+
+    schema = "WISE.GrammarSpanRoleLabeler.v1"
+
+    def fit(self, sentences: Sequence[object], parser) -> "GrammarSpanRoleLabeler":
+        if not sentences:
+            raise ValueError("training sentences are required")
+        if any(getattr(row, "split", None) != "train" for row in sentences):
+            raise ValueError("fit accepts training-split sentences only")
+        if any(not getattr(row, "document_id", None) for row in sentences):
+            raise ValueError("every training sentence needs a document_id")
+
+        self.class_counts.clear()
+        self.feature_counts.clear()
+        self.feature_totals.clear()
+        self.vocabulary.clear()
+        self.training_documents = frozenset(str(row.document_id) for row in sentences)
+        self.training_sentences = len(sentences)
+        self.training_candidates = 0
+        self.unaligned_gold_arguments = 0
+        self.conflicting_gold_candidates = 0
+        self.training_predicate_candidates = 0
+        self.training_gold_predicates_found = 0
+        self.training_gold_predicates_missed = 0
+        self.training_span_candidates = 0
+        self.training_gold_spans_outside_candidate_limit = 0
+        self.training_conflicting_spans = 0
+        self.training_parse_failures = 0
+        self.training_complete_parses = 0
+
+        for sentence in sentences:
+            forest = parser.parse(sentence.tokens)
+            self.training_complete_parses += int(forest.complete)
+            self.training_parse_failures += int(not forest.complete)
+            detected = _forest_predicate_candidates(forest, len(sentence.tokens))
+            gold_by_index = {pred.token_index: pred for pred in sentence.predicates}
+            self.training_predicate_candidates += len(detected)
+            self.training_gold_predicates_found += sum(i in gold_by_index for i in detected)
+            self.training_gold_predicates_missed += len(set(gold_by_index) - set(detected))
+
+            for predicate_index in detected:
+                gold_predicate = gold_by_index.get(predicate_index)
+                labels_by_span = defaultdict(set)
+                if gold_predicate is not None:
+                    for argument in gold_predicate.arguments:
+                        if argument.start_token <= predicate_index <= argument.end_token:
+                            self.training_gold_spans_outside_candidate_limit += 1
+                            continue
+                        labels_by_span[(argument.start_token, argument.end_token)].add(argument.role)
+
+                for start, end, candidate in grammar_span_candidates(
+                    sentence, predicate_index, forest
+                ):
+                    labels = labels_by_span.get((start, end), set())
+                    if len(labels) > 1:
+                        self.training_conflicting_spans += 1
+                        continue
+                    label = next(iter(labels)) if labels else NO_ROLE
+                    self._observe(label, candidate_features(candidate))
+                    self.training_span_candidates += 1
+                    self.training_candidates += 1
+
+        if not self.class_counts:
+            raise ValueError("chart parser produced no predicate/span candidates")
+        self.parser_summary = parser.summary()
+        return self
+
+    def summary(self) -> dict:
+        result = super().summary()
+        result.update({
+            "schema": self.schema,
+            "candidate_generation": "WISE_grammar_chart_phrase_spans",
+            "uses_gold_argument_boundaries_for_candidate_generation": False,
+            "uses_gold_argument_heads_for_candidate_generation": False,
+            "uses_gold_dependency_tree_for_candidate_generation": False,
+            "uses_gold_pos_for_predicate_detection": False,
+            "class_prior": "uniform_balanced",
+            "training_class_counts": dict(sorted(self.class_counts.items())),
+            "training_parse_failures": self.training_parse_failures,
+            "training_complete_parses": self.training_complete_parses,
+            "grammar_parser": self.parser_summary,
+        })
+        return result
+
