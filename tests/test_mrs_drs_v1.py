@@ -104,6 +104,14 @@ def test_mrs_projection_preserves_event_arguments_and_scope_without_fabricating_
     scopes = {item.kind: item for item in mrs.scope_candidates}
     assert {"negation", "modality", "quantifier"} <= set(scopes)
     assert scopes["modality"].parent_scope_id == "op-not"
+    modality_ep = next(item for item in mrs.predications if item.source_ids == ("op-might",))
+    parent_argument = next(item for item in modality_ep.arguments if item.role == "PARENT_SCOPE")
+    parent_variable = next(
+        item for item in mrs.variables
+        if item.variable_id == parent_argument.value
+    )
+    assert parent_variable.source_id == "op-not:label"
+    assert parent_argument.value_type == "handle"
     assert scopes["quantifier"].value == "every"
     assert scopes["quantifier"].target_id == "m-student"
     assert scopes["quantifier"].source == "surface_adjacent_quantifier_candidate"
@@ -257,3 +265,96 @@ def test_projection_serialization_contains_source_and_evidence_provenance():
     assert payload["utterance_id"] == "u-scoped"
     assert payload["predications"]
     assert all("evidence_ids" in item for item in payload["predications"])
+
+
+
+def test_drs_scope_nesting_is_independent_of_operator_tuple_order():
+    from dataclasses import replace
+
+    meaning = _scoped_sentence()
+    reversed_meaning = replace(
+        meaning, scope_operators=tuple(reversed(meaning.scope_operators))
+    )
+    first = compose_document(
+        (meaning, _utterance_after_scope()), document_id="scope-order-a"
+    ).to_drs()
+    second = compose_document(
+        (reversed_meaning, _utterance_after_scope()), document_id="scope-order-b"
+    ).to_drs()
+
+    for drs in (first, second):
+        by_source = {box.source_id: box for box in drs.boxes}
+        parent_box = by_source["op-not"]
+        child_box = by_source["op-might"]
+        assert child_box.parent_box_id == parent_box.box_id
+        event_condition = next(
+            item for item in drs.conditions
+            if item.kind == "event_candidate" and "e-leave" in item.source_ids
+        )
+        assert event_condition.box_id == child_box.box_id
+        student_ref = next(
+            item for item in drs.referents if "m-student" in item.source_ids
+        )
+        assert student_ref.box_id == child_box.box_id
+        later_box = next(
+            item for item in drs.boxes
+            if item.source_utterance_id == "u-after" and item.kind == "main_utterance_candidate"
+        )
+        later_access = next(
+            item for item in drs.accessibility if item.box_id == later_box.box_id
+        )
+        assert student_ref.referent_id not in later_access.accessible_referent_ids
+
+
+def _utterance_after_scope():
+    text = "She waited."
+    return UtteranceMeaning(
+        "u-after", text, mentions=(_mention("m-she", text, "She"),)
+    )
+
+
+def test_drs_places_explicit_scope_under_reported_speech_context():
+    text = 'Ruth said, "Milo might leave."'
+    ruth = _mention("m-ruth", text, "Ruth")
+    milo = _mention("m-milo", text, "Milo")
+    said = _mention(
+        "m-said", text, "said", "predicate", grounding_status="not_required"
+    )
+    leave = _mention(
+        "m-leave", text, "leave", "predicate", grounding_status="not_required"
+    )
+    evidence = (
+        _evidence("ev-milo", text, "mention", "Milo", (text.index("Milo"), text.index("Milo") + 4)),
+        _evidence("ev-leave-quote", text, "predicate", "leave", (text.index("leave"), text.index("leave") + 5)),
+        _evidence("ev-might-quote", text, "scope", "might", (text.index("might"), text.index("might") + 5)),
+    )
+    meaning = UtteranceMeaning(
+        "u-quote-scope", text, mentions=(ruth, milo, said, leave),
+        predicates=(
+            PredicateNode("p-say", "say", mention_id="m-said"),
+            PredicateNode("p-leave", "leave", mention_id="m-leave"),
+        ),
+        events=(
+            EventFrame("e-say", "p-say", ()),
+            EventFrame("e-leave", "p-leave", ()),
+        ),
+        scope_operators=(
+            ScopeOperator(
+                "op-might-quote", "modality", "might", "e-leave",
+                evidence_ids=("ev-might-quote",),
+            ),
+        ),
+        evidence=evidence,
+    )
+    drs = compose_document((meaning,), document_id="drs-quote-scope").to_drs()
+    quote_box = next(
+        item for item in drs.boxes if item.kind == "reported_speech_scope_candidate"
+    )
+    scope_box = next(
+        item for item in drs.boxes if item.source_id == "op-might-quote"
+    )
+    assert scope_box.parent_box_id == quote_box.box_id
+    milo_ref = next(item for item in drs.referents if "m-milo" in item.source_ids)
+    event_ref = next(item for item in drs.referents if "e-leave" in item.source_ids)
+    assert milo_ref.box_id == quote_box.box_id
+    assert event_ref.box_id == scope_box.box_id
