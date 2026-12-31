@@ -1,0 +1,69 @@
+# WISE grammar chart parser v1
+
+**Status:** initial PCFG chart-parser research gate. This branch is stacked on
+`research/compositional-parser-v1`; it is not merged into development.
+
+## What is implemented
+
+- A probabilistic context-free grammar is induced from training-only MASC-CONLL
+  dependency trees.
+- Dependency subtrees are converted into contiguous phrase-span projections.
+  Non-projective/discontinuous subtrees are excluded rather than coerced into
+  false contiguous constituents.
+- Variable-length productions are binarized and parsed with a CKY chart.
+- Lexical POS alternatives are retained; unseen forms receive bounded
+  corpus-prior POS alternatives instead of a forced single tag.
+- Each chart cell retains up to K alternatives per nonterminal. The result
+  exposes both the best derivation and the union of spans across the packed
+  forest, with an explicit truncation flag.
+- Transfer-analysis POS hypotheses can be combined with grammar lexical
+  alternatives through `parse_transfer`.
+
+## Evaluation contract
+
+`benchmarks/evaluate_grammar_chart_parser_v1.py` loads the official
+MASC-CONLL archive, uses its deterministic document split, induces grammar
+only from train documents, and evaluates once on held-out test documents.
+It reports complete-parse coverage, best-derivation span precision/recall/F1,
+and packed-forest oracle span recall. It rejects train/test document overlap.
+The report contains aggregate metrics only.
+
+**Important annotation boundary:** MASC-CONLL provides human-annotated
+dependency trees and PropBank/NomBank argument spans, not independent
+constituency trees. The phrase-span target is therefore a deterministic
+projection of held-out human dependency annotations, not a separately
+annotated constituency benchmark. It measures whether the chart grammar
+recovers dependency-supported phrase groupings; it does not prove complete
+constituency understanding.
+
+The MASC-CONLL source does not contain coreference chains. Coreference
+candidate generation can be developed separately, but it cannot be described
+as human-validated until a document-level corpus with explicit antecedent
+annotations is acquired, split by document, and evaluated independently.
+
+## Current limitations
+
+- The grammar is an induced PCFG over coarse phrase categories, not a complete
+  hand-authored English grammar or a lexicalized CCG/HPSG grammar.
+- POS candidate priors are corpus-derived; unseen-word ambiguity remains broad.
+- Dependency-projected phrase labels are coarse and inherit dependency
+  annotation limitations.
+- The parser currently scores phrase-span recovery. Predicate/argument
+  attachment and coreference need their own metrics and source-aligned gold.
+- Top-K pruning is explicit; oracle coverage must always be reported alongside
+  best-parse metrics so a narrow beam cannot hide alternatives.
+- No test-set errors may be used to update grammar rules or thresholds. Rule
+  changes must be justified using training/development documents, followed by
+  one independent test evaluation.
+
+## Next gates
+
+1. Run the held-out MASC chart benchmark and inspect structural error classes.
+2. Use development-only errors to improve grammar induction, attachment
+   hypotheses and candidate ranking; preserve alternatives and abstention.
+3. Acquire a licensed, human-annotated document-level coreference corpus
+   (for example, GUM) and add quotation/speaker-aware evaluation.
+4. Add predicate-specific dependency attachment evaluation against held-out
+   MASC gold separately from phrase-span evaluation.
+5. Profile inference memory and runtime on long paragraphs after accuracy
+   stabilizes; training and corpus analysis may use more resources.
