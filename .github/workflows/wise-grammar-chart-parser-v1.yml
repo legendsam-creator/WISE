@@ -12,6 +12,7 @@ on:
       - "benchmarks/diagnose_grammar_composition_masc_v1.py"
       - "tests/test_grammar_chart_parser_v1.py"
       - "tests/test_grammar_composition_masc_eval_v1.py"
+      - "tests/test_grammar_composition_v1.py"
       - "wise_n/coreference_candidates_v1.py"
       - "tests/test_coreference_candidates_v1.py"
       - "benchmarks/fetch_human_authored_eval_sources.py"
