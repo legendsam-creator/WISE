@@ -1,0 +1,39 @@
+name: WISE-N v0.3 compositional research tests
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wise-n-v03-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  correctness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      PYTHONHASHSEED: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Run tests (2 GiB per-process virtual-memory limit)
+        run: ulimit -v 2097152; python -m pytest -q
+      - name: Run compositional generalisation benchmark (same process limit)
+        run: ulimit -v 2097152; python -m benchmarks.compositional_benchmark --train-compositions 240 --test 1200 --output results/compositional_report.json
+      - name: Upload benchmark report
+        uses: actions/upload-artifact@v4
+        with:
+          name: wise-n-v03-compositional-report
+          path: results/compositional_report.json
+          if-no-files-found: error

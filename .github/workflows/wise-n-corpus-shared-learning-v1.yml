@@ -1,0 +1,187 @@
+name: WISE real-corpus shared-learning experiment
+
+on:
+  push:
+    branches:
+      - research/shared-learning-comprehension-v1
+    paths:
+      - ".github/workflows/wise-n-corpus-shared-learning-v1.yml"
+      - "wise_n/learning_memory_v1.py"
+      - "wise_n/shared_learning_v1.py"
+      - "wise_n/corpus_learning_v1.py"
+      - "wise_n/word_sense_v16.py"
+      - "wise_n/wordnet_semantics_v15.py"
+      - "benchmarks/semcor_wsd_v16.py"
+      - "benchmarks/gum_document_eval_v1.py"
+      - "benchmarks/run_corpus_shared_learning_v1.py"
+      - "tests/test_corpus_learning_v1.py"
+      - "tests/test_corpus_shared_learning_run_v1.py"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wise-real-corpus-shared-learning-v1-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  corpus-learning:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      PYTHONHASHSEED: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: requirements.txt
+
+      - name: Install WISE dependencies
+        run: |
+          python -m pip install -r requirements.txt
+          python -m pip install PyYAML
+
+      - name: Run corpus adapter and learning-store tests
+        run: |
+          python -m pytest -q \
+            tests/test_shared_learning_v1.py \
+            tests/test_shared_learning_adapters_v1.py \
+            tests/test_meaning_learning_adapter_v1.py \
+            tests/test_corpus_learning_v1.py \
+            tests/test_corpus_shared_learning_run_v1.py
+
+      - name: Fetch pinned SemCor and verify attribution notices
+        run: |
+          set -euo pipefail
+          git init "$RUNNER_TEMP/semcor"
+          git -C "$RUNNER_TEMP/semcor" remote add origin https://github.com/globalwordnet/semcor.git
+          git -C "$RUNNER_TEMP/semcor" fetch --depth=1 origin 8512d600358e22e383a777d22872b42f4487bcaf
+          git -C "$RUNNER_TEMP/semcor" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/semcor" rev-parse HEAD)" = "8512d600358e22e383a777d22872b42f4487bcaf"
+          grep -q "Creative Commons Attribution 4.0" "$RUNNER_TEMP/semcor/LICENSE.md"
+          grep -q "Princeton WordNet" "$RUNNER_TEMP/semcor/LICENSE.md"
+          test "$(find "$RUNNER_TEMP/semcor/data" -name '*.yaml' | wc -l)" -ge 300
+
+      - name: Fetch and checksum Open English WordNet 2026
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/wise-wordnet"
+          curl --fail --location --retry 3 --silent --show-error \
+            "https://github.com/globalwordnet/english-wordnet/releases/download/2026-edition/english-wordnet-2026.xml.gz" \
+            -o "$RUNNER_TEMP/wise-wordnet/english-wordnet-2026.xml.gz"
+          echo "4be64823834af267cb311995bcd46fca7a64f1c7d5b5f21c3fd747f78b861c5c  $RUNNER_TEMP/wise-wordnet/english-wordnet-2026.xml.gz" \
+            | sha256sum --check --strict
+
+      - name: Fetch pinned UD English EWT train and development files
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ud-ewt"
+          BASE="https://raw.githubusercontent.com/UniversalDependencies/UD_English-EWT/491be069d36e378f67c29f183699eea88308ea42"
+          for SPLIT in train dev test; do
+            curl --fail --location --retry 3 --silent --show-error \
+              "$BASE/en_ewt-ud-$SPLIT.conllu" \
+              -o "$RUNNER_TEMP/ud-ewt/en_ewt-ud-$SPLIT.conllu"
+            test "$(stat -c%s "$RUNNER_TEMP/ud-ewt/en_ewt-ud-$SPLIT.conllu")" -gt 100000
+            sha256sum "$RUNNER_TEMP/ud-ewt/en_ewt-ud-$SPLIT.conllu"
+          done
+
+      - name: Fetch pinned MASC-CONLL release asset and verify digest
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/masc"
+          curl --fail --location --retry 3 --silent --show-error \
+            "https://github.com/nancyide/anc-website/releases/download/datasets-2026-09-25/masc-conll.zip" \
+            -o "$RUNNER_TEMP/masc/masc-conll.zip"
+          echo "e688db4e825edb0438f50d3c00b07ccf5b16e72065650cb9f13bb26c1decf5cd  $RUNNER_TEMP/masc/masc-conll.zip" \
+            | sha256sum --check --strict
+
+      - name: Fetch pinned GUM V12.2.0 WebAnno, TEI and eRST layers
+        run: |
+          set -euo pipefail
+          git clone --filter=blob:none --no-checkout --depth 1 --branch V12.2.0 \
+            https://github.com/amir-zeldes/gum.git "$RUNNER_TEMP/gum"
+          cd "$RUNNER_TEMP/gum"
+          git sparse-checkout init --cone
+          git sparse-checkout set _build/src/tsv _build/src/xml _build/src/rst
+          git checkout --detach 1d999e5a0327ecb83015007774f6a9be23ecbc41
+          test "$(git rev-parse HEAD)" = "1d999e5a0327ecb83015007774f6a9be23ecbc41"
+          test -f splits.md
+          test -d _build/src/tsv
+          test -d _build/src/xml
+          test -d _build/src/rst
+
+      - name: Diagnose MASC-CONLL archive structure without printing corpus text
+        run: |
+          python - <<'PY'
+          import collections
+          import os
+          import zipfile
+          from pathlib import Path
+          archive_path = Path(os.environ["RUNNER_TEMP"]) / "masc/masc-conll.zip"
+          with zipfile.ZipFile(archive_path) as archive:
+              files = sorted(
+                  name for name in archive.namelist()
+                  if not name.endswith("/") and name.casefold().endswith(".conll")
+                  and "__MACOSX/" not in name and not Path(name).name.startswith("._")
+              )
+              print({"conll_file_count": len(files), "first_paths": files[:20]})
+              total_widths = collections.Counter()
+              for name in files:
+                  raw = archive.read(name)
+                  widths = collections.Counter()
+                  tab_widths = collections.Counter()
+                  nonempty_by_column = collections.Counter()
+                  numeric_first = collections.Counter()
+                  nonempty = 0
+                  for line in raw.decode("iso-8859-1").splitlines():
+                      if not line.strip() or line.lstrip().startswith("#"):
+                          continue
+                      fields = line.split()
+                      tab_fields = line.rstrip("\r\n").split("\t")
+                      widths[len(fields)] += 1
+                      tab_widths[len(tab_fields)] += 1
+                      numeric_first[str(tab_fields[0].isdigit())] += 1
+                      for index, field in enumerate(tab_fields):
+                          if field.strip():
+                              nonempty_by_column[index] += 1
+                      nonempty += 1
+                  total_widths.update(widths)
+                  print({
+                      "path": name,
+                      "bytes": len(raw),
+                      "nonempty_rows": nonempty,
+                      "whitespace_field_widths": dict(sorted(widths.items())),
+                      "tab_field_widths": dict(sorted(tab_widths.items())),
+                      "nonempty_tab_columns": dict(sorted(nonempty_by_column.items())),
+                      "first_field_numeric": dict(numeric_first),
+                  })
+              print({"archive_field_widths": dict(sorted(total_widths.items()))})
+          PY
+
+      - name: Import train and development corpora, fit shared learners, and compare on development
+        run: |
+          set -euo pipefail
+          mkdir -p results
+          python -m benchmarks.run_corpus_shared_learning_v1 \
+            --semcor-root "$RUNNER_TEMP/semcor/data" \
+            --wordnet "$RUNNER_TEMP/wise-wordnet/english-wordnet-2026.xml.gz" \
+            --ud-train "$RUNNER_TEMP/ud-ewt/en_ewt-ud-train.conllu" \
+            --ud-dev "$RUNNER_TEMP/ud-ewt/en_ewt-ud-dev.conllu" \
+            --ud-test "$RUNNER_TEMP/ud-ewt/en_ewt-ud-test.conllu" \
+            --masc-conll-archive "$RUNNER_TEMP/masc/masc-conll.zip" \
+            --gum-root "$RUNNER_TEMP/gum" \
+            --output results/wise_real_corpus_shared_learning_v1.json
+
+      - name: Upload aggregate corpus coverage and development metrics only
+        uses: actions/upload-artifact@v4
+        with:
+          name: wise-real-corpus-shared-learning-v1
+          path: results/wise_real_corpus_shared_learning_v1.json
+          if-no-files-found: error
+          retention-days: 90
