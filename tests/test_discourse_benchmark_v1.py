@@ -194,6 +194,9 @@ def test_missed_clause_diagnostics_include_morphology_spans_nominal_heads_and_bo
     )
 
     assert result["false_negative"] == 1
+    assert result["by_relation"]["acl"]["false_negative"] == 1
+    assert result["by_relation"]["acl"]["recall"] == 0.0
+    assert result["by_relation"]["acl"]["f1"] == 0.0
     example = result["missed_error_examples"][0]
     assert example["matrix_event_token_diagnostic"]["morphology"] == (
         "Mood=Ind|Tense=Past|VerbForm=Fin"
