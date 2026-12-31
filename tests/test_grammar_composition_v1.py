@@ -283,3 +283,49 @@ def test_chart_attachments_remain_ambiguous_and_evidence_backed():
                for item in result.meaning.unresolved)
     assert all(item.claim_status == "hypothesized" for item in result.meaning.relations)
     assert result.executable is False
+
+
+
+def test_controller_candidates_must_share_the_same_complete_parse_path():
+    text = "Researchers plan to leave."
+    words = [
+        ("Researchers", "NOUN", "researcher"), ("plan", "VERB", "plan"),
+        ("to", "PART", "to"), ("leave", "VERB", "leave"),
+        (".", "PUNCT", "."),
+    ]
+    analysis = _analysis(text, words)
+    meaning = _meaning(
+        text, (("m-researchers", "Researchers"),),
+        (("p-plan", "plan", "plan"), ("p-leave", "leave", "leave")),
+    )
+
+    plan_a = _alt("plan-a", "VERB", 1, 2, 1)
+    mark_a = _alt("to-a", "PARTP|mark", 2, 3, 2)
+    leave_a = _alt("leave-a", "VERB", 3, 4, 3)
+    xcomp_a = _alt("xcomp-a", "S|xcomp", 2, 4, 3, mark_a, leave_a)
+    root_a = _alt("root-a", "START", 0, 5, 1, plan_a, xcomp_a)
+
+    subject_b = _alt("subject-b", "NP|nsubj", 0, 1, 0)
+    plan_b = _alt("plan-b", "VERB", 1, 2, 1)
+    root_b = _alt("root-b", "START", 0, 5, 1, subject_b, plan_b)
+    forest = PackedForest(
+        schema="WISE.GrammarChartParser.v1",
+        tokens=tuple(word[0] for word in words),
+        alternatives=(
+            root_a, plan_a, mark_a, leave_a, xcomp_a,
+            root_b, subject_b, plan_b,
+        ),
+        roots=("root-a", "root-b"),
+        complete=True,
+        truncated=False,
+    )
+
+    result = compose_grammar_meaning(meaning, analysis, forest)
+    assert any(
+        item.relation_type == "open_complement_candidate"
+        for item in result.meaning.relations
+    )
+    assert not any(
+        item.relation_type == "control_or_raising_subject_candidate"
+        for item in result.meaning.relations
+    )
