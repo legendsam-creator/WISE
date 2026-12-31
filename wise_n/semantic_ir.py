@@ -225,6 +225,10 @@ def validate_task(task: dict[str, Any]) -> None:
     if schema == COMPOSITIONAL_MEANING_PREDICTION_SCHEMA:
         _nonempty(task.get("expression"), "meaning.expression")
         _nonempty(task.get("normalized_expression"), "meaning.normalized_expression")
+        if task.get("inflectional_lemma") is not None:
+            _nonempty(task.get("inflectional_lemma"), "meaning.inflectional_lemma")
+        if task.get("inflectional_rule") is not None:
+            _nonempty(task.get("inflectional_rule"), "meaning.inflectional_rule")
         status = task.get("status")
         if status not in {
             "selected", "ambiguous", "abstained", "unscored",
@@ -265,6 +269,7 @@ def validate_task(task: dict[str, Any]) -> None:
             support = _confidence(candidate.get("support_probability"), "support_probability")
             posterior = _confidence(candidate.get("posterior_probability"), "posterior_probability")
             margin = _confidence(candidate.get("margin"), "candidate.margin")
+            _confidence(candidate.get("morphology_confidence", 0.0), "candidate.morphology_confidence")
             if posterior > previous + 1e-12:
                 raise ValueError("meaning candidates must be ordered by descending posterior")
             previous = posterior
@@ -275,6 +280,12 @@ def validate_task(task: dict[str, Any]) -> None:
             morphemes = candidate.get("morphemes", [])
             if not isinstance(morphemes, list) or any(not isinstance(item, str) or not item for item in morphemes):
                 raise ValueError("candidate.morphemes must be a list of non-empty strings")
+            if candidate["kind"] == "morphological_composition" and (
+                candidate.get("operation") is None or len(morphemes) < 2
+            ):
+                raise ValueError("morphological candidates need an operation and morpheme sequence")
+            if candidate["kind"] == "lexical_sense" and candidate.get("operation") is not None:
+                raise ValueError("lexical-sense candidates cannot contain a derivational operation")
             # The explicit support/posterior fields remain separate. Neither is
             # silently renamed calibrated_confidence.
         if ranked:
