@@ -178,6 +178,10 @@ def _event_scope(
 
     preceding_aux = [token for token in prior if token.upos == "AUX"]
     auxiliary_lemmas = [token.lemma.casefold() for token in preceding_aux]
+    auxiliary_surfaces = [
+        source_text[int(token.start):int(token.end)].casefold()
+        for token in preceding_aux
+    ]
     head_morphology = str(getattr(head, "morphology", "unspecified")).casefold()
     head_surface = source_text[int(head.start):int(head.end)].casefold()
     modal_lemma = modal_token.lemma.casefold() if modal_token is not None else ""
@@ -185,8 +189,9 @@ def _event_scope(
     if modal_lemma in {"will", "shall"}:
         tense = "future"
     elif head_morphology == "past" or any(
-        value in {"was", "were", "did", "had"} for value in auxiliary_lemmas
-    ) or (head.upos == "AUX" and head.lemma.casefold() in {"was", "were", "did", "had"}):
+        value in {"was", "were", "did", "had"}
+        for value in auxiliary_lemmas + auxiliary_surfaces
+    ) or (head.upos == "AUX" and head_surface in {"was", "were", "did", "had"}):
         tense = "past"
     elif head_morphology in {"present", "third_person_singular"} or any(
         value in {"am", "is", "are", "do", "does", "has", "have"}
