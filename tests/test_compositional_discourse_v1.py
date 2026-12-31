@@ -38,7 +38,7 @@ def _tokens(text: str):
             else "VERB" if low in verbs or low.endswith(("ed", "ing"))
             else "SCONJ" if low in subordinators
             else "CCONJ" if low in coordinators
-            else "ADP" if low in {"to", "as", "in", "with", "by", "for", "from", "without", "despite"}
+            else "ADP" if low in {"to", "as", "in", "on", "with", "by", "for", "from", "without", "despite"}
             else "DET" if low in {"a", "an", "the"}
             else "PRON" if low in {"he", "she", "it", "they", "we", "i", "you", "who", "which", "them"}
             else "ADJ" if low in {"desirable", "likely", "ready", "decreased"}
