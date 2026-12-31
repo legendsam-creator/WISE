@@ -12,7 +12,9 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Callable, Iterable
 
-from wise_n.document_meaning_v1 import compose_document
+from wise_n.document_meaning_v1 import (
+    CANDIDATE_RANKER_FEATURES, compose_document,
+)
 from wise_n.english_meaning_graph_v2 import build_utterance_meaning_v2
 from wise_n.linguistic_transfer_v17 import EnglishLinguisticTransfer
 
@@ -106,24 +108,41 @@ def _prf(predicted: set[tuple], gold: set[tuple]) -> dict:
 
 
 def _model_candidate_links(text: str, analyzer: EnglishLinguisticTransfer,
-                           identifier: str) -> dict:
+                           identifier: str, *, candidate_budget: int = 7,
+                           candidate_ranker: dict | None = None) -> dict:
     meaning = build_utterance_meaning_v2(
         text, analyzer, utterance_id=f"gap-{identifier}"
     )
     document = compose_document(
-        (meaning,), document_id=f"gap-{identifier}"
+        (meaning,), document_id=f"gap-{identifier}",
+        candidate_budget=candidate_budget, candidate_ranker=candidate_ranker,
     )
     mentions = {item.mention_id: item for item in meaning.mentions}
-    output = []
+    evidence_by_id = {item.evidence_id: item.value for item in document.evidence}
+    output, feature_rows = [], []
     for link in document.discourse_references:
         source = mentions[link.source_mention_id]
         target = mentions[link.target_mention_id]
         output.append((
             source.start, source.end, target.start, target.end, link.rank, link.relation
         ))
+        evidence_value = evidence_by_id[link.evidence_ids[0]]
+        marker = "rank_features="
+        if marker in evidence_value:
+            encoded = evidence_value.split(marker, 1)[1].split(";", 1)[0]
+            features = {}
+            for item in encoded.split(","):
+                name, value = item.split(":", 1)
+                features[name] = float(value)
+            if set(features) != set(CANDIDATE_RANKER_FEATURES):
+                raise ValueError("document candidate feature schema mismatch")
+            feature_rows.append((
+                source.start, source.end, target.start, target.end, features,
+            ))
     return {
         "mention_spans": tuple((item.start, item.end) for item in meaning.mentions),
         "links": tuple(output),
+        "link_features": tuple(feature_rows),
     }
 
 
@@ -327,15 +346,32 @@ def main() -> None:
     parser.add_argument("--compact-model", type=Path, required=True)
     parser.add_argument("--split", choices=("validation", "development", "test"), required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--candidate-budget", type=int, default=7)
+    parser.add_argument("--candidate-ranker", type=Path)
     args = parser.parse_args()
 
+    if not 1 <= args.candidate_budget <= 512:
+        parser.error("--candidate-budget must be between 1 and 512")
     records = read_gap_tsv(args.gap_tsv, args.split)
     payload = json.loads(args.compact_model.read_text(encoding="utf-8"))
     analyzer = EnglishLinguisticTransfer.from_compact_dict(payload)
+    ranker = (
+        json.loads(args.candidate_ranker.read_text(encoding="utf-8"))
+        if args.candidate_ranker else None
+    )
     report = evaluate(
         records,
-        lambda text, identifier: _model_candidate_links(text, analyzer, identifier),
+        lambda text, identifier: _model_candidate_links(
+            text, analyzer, identifier,
+            candidate_budget=args.candidate_budget,
+            candidate_ranker=ranker,
+        ),
     )
+    report["candidate_policy"] = {
+        "candidate_budget": args.candidate_budget,
+        "candidate_ranker": "compact_supervised_ranker" if ranker else "baseline_heuristic",
+        "ranker_training_examples": ranker.get("training_examples", 0) if ranker else 0,
+    }
     report["dataset"] = {
         "name": "GAP Coreference Dataset",
         "source_repository": "google-research-datasets/gap-coreference",
