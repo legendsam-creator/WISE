@@ -255,7 +255,7 @@ def inspect_archive(path: str) -> dict:
             if item["category"] != "sentence_index_or_context_list":
                 continue
             match = re.fullmatch(
-                r"(round\\d+(?:\\.\\d+)?)-(.+)-sentences\\.txt",
+                r"(round\d+(?:\.\d+)?)-(.+)-sentences\.txt",
                 PurePosixPath(item["path"]).name,
                 re.I,
             )
