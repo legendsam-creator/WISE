@@ -176,9 +176,13 @@ def _source_anchor_structure(raw: bytes) -> dict:
         if immediate_parent is not None and _local_name(immediate_parent.tag) == "f":
             # Nested value structures belong to their containing occurrence FS.
             continue
+        # MASC Full_set WordNet source anchors can be nested below the
+        # outer occurrence FS. Mirror the parser's recursive feature reader
+        # for these provenance fields, but never inspect annotation payloads
+        # as separate source records.
         direct = {}
-        for child in list(fs):
-            if _local_name(child.tag) != "f":
+        for child in fs.iter():
+            if child is fs or _local_name(child.tag) != "f":
                 continue
             feature = child.attrib.get("name") or child.attrib.get("key") or ""
             if feature:
