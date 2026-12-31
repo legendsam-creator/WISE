@@ -181,6 +181,7 @@ class GrammarChartParser:
         self.lexical_weight = float(lexical_weight)
         self.grammar_weight = float(grammar_weight)
         self.counts = Counter()
+        self.search_diagnostics = Counter()
         self.lhs_counts = Counter()
         self.lexicon = defaultdict(Counter)
         self.pos_counts = Counter()
@@ -353,6 +354,8 @@ class GrammarChartParser:
         seen = defaultdict(set)
         created_item_count = 0
         next_id = 0
+        current_phase = "lexical"
+        phase_diagnostics = Counter()
         top_k_pruned = False
         budget_exhausted = False
 
@@ -370,14 +373,19 @@ class GrammarChartParser:
             )
             if signature in seen[cell_key]:
                 return False
+            phase_diagnostics[(current_phase, "unique_candidates")] += 1
             if (self.max_chart_items is not None
                     and created_item_count >= self.max_chart_items):
                 budget_exhausted = True
+                phase_diagnostics[(current_phase, "budget_blocked")] += 1
                 return False
             if self.top_k is not None and len(cell) >= self.top_k:
                 top_k_pruned = True
+                phase_diagnostics[(current_phase, "top_k_pruned")] += 1
                 if item.score <= cell[-1].score:
+                    phase_diagnostics[(current_phase, "top_k_rejected")] += 1
                     return False
+                phase_diagnostics[(current_phase, "top_k_replaced")] += 1
                 cell.pop()
             cell.append(item)
             seen[cell_key].add(signature)
@@ -387,6 +395,8 @@ class GrammarChartParser:
             return True
 
         def unary_close(start, end):
+            nonlocal current_phase
+            current_phase = "unary"
             changed, rounds = True, 0
             while changed and rounds < 32 and not budget_exhausted:
                 changed, rounds = False, rounds + 1
@@ -406,6 +416,7 @@ class GrammarChartParser:
                                 return
 
         for i, word in enumerate(words):
+            current_phase = "lexical"
             candidates = (tuple(pos_candidates[i]) if pos_candidates is not None
                           else self.pos_candidates(word))
             for tag, prob in candidates:
@@ -422,6 +433,7 @@ class GrammarChartParser:
 
         n = len(words)
         if not budget_exhausted:
+            current_phase = "binary"
             for width in range(2, n + 1):
                 if budget_exhausted:
                     break
@@ -475,6 +487,7 @@ class GrammarChartParser:
         # Complete parses require a learned START production. This prevents
         # arbitrary full-span phrase categories from competing as sentence roots.
         if n and not budget_exhausted:
+            current_phase = "start"
             full_span = chart[(0, n)]
             for child_symbol, rule in self.start_by_symbol.items():
                 for child in tuple(full_span.get(child_symbol, ())):
@@ -528,6 +541,13 @@ class GrammarChartParser:
         retained.sort(key=lambda a: (
             a.start, a.end, a.symbol, -a.score, a.alternative_id
         ))
+        self.search_diagnostics.update({
+            f"{phase}.{metric}": count
+            for (phase, metric), count in phase_diagnostics.items()
+        })
+        self.search_diagnostics["sentences"] += 1
+        self.search_diagnostics["budget_exhausted_sentences"] += int(budget_exhausted)
+        self.search_diagnostics["top_k_pruned_sentences"] += int(top_k_pruned)
         return PackedForest(
             self.schema, words, tuple(retained),
             tuple(item.alternative_id for item in retained_roots),
@@ -560,6 +580,7 @@ class GrammarChartParser:
             "single_root_training_sentences": self.start_total,
             "rootless_training_sentences": self.rootless_training_sentences,
             "multi_root_training_sentences": self.multi_root_training_sentences,
+            "search_diagnostics": dict(sorted(self.search_diagnostics.items())),
         }
 
 
