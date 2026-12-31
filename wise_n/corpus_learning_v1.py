@@ -546,11 +546,13 @@ def gum_coreference_experiences(
                           "human_gold": True, "source_mention_id": source_id,
                           "target_mention_id": target_id},
             ))
-    bridge_by_source: dict[str, dict[str, str]] = defaultdict(dict)
+    bridge_by_source: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
     for source_id, target_id, relation in bridge_edges:
         if source_id not in mentions or target_id not in mentions:
             raise ValueError("GUM bridging edge references an unknown mention")
-        bridge_by_source[source_id][target_id] = relation
+        bridge_by_source[source_id][target_id].update(
+            value.strip() for value in relation.split(";") if value.strip()
+        )
     ordered_ids = [mention_id for mention_id, _ in ordered]
     mention_position = {mention_id: index for index, mention_id in enumerate(ordered_ids)}
     for source_id, source_record in ordered:
@@ -561,21 +563,13 @@ def gum_coreference_experiences(
             target_id for target_id in prior_ids
             if target_id not in positive_targets
         ]
-        if split == "train":
-            # Retain hard negatives around positive links; sample negative-only
-            # source mentions deterministically so they do not swamp typed links.
-            if positive_targets:
-                negative_budget = min(max_negative_antecedents, 2)
-            else:
-                keep_source = int(hashlib.sha256(
-                    f"{document_id}:{source_id}:bridge-negative".encode("utf-8")
-                ).hexdigest()[:2], 16) % 4 == 0
-                negative_budget = 1 if keep_source else 0
-        else:
-            negative_budget = max_negative_antecedents
-        negative_ids = negative_ids[-negative_budget:] if negative_budget else []
+        # Identical deterministic candidate policy in train and development.
+        # This prevents the classifier's positive/negative prior being distorted
+        # by split-specific negative downsampling.
+        negative_ids = negative_ids[-max_negative_antecedents:]
         candidates = [
-            (target_id, relation) for target_id, relation in positive_targets.items()
+            (target_id, ";".join(sorted(relations)))
+            for target_id, relations in positive_targets.items()
         ]
         candidates.extend((target_id, "__NO_BRIDGE__") for target_id in negative_ids)
         for target_id, relation in candidates:
@@ -861,9 +855,115 @@ class CoreferenceLinkAdapter(SparseCategoricalCorpusAdapter):
 
 
 class BridgingRelationAdapter(SparseCategoricalCorpusAdapter):
+    """Two-stage bridging learner with independent multi-label relation heads."""
+
     def __init__(self, **kwargs):
         super().__init__(name="document-bridging-relation-v1",
                          objective="bridging_relation", **kwargs)
+
+    @staticmethod
+    def _relations(item: LearningExperience) -> set[str]:
+        raw = str(item.target.get("relation", ""))
+        if raw in {"", "__NO_BRIDGE__"}:
+            return set()
+        return {value.strip() for value in raw.split(";") if value.strip()}
+
+    def fit(self, examples: tuple[LearningExperience, ...]) -> dict[str, Any]:
+        link_examples = tuple(
+            replace(item, target={"has_bridge": bool(self._relations(item))})
+            for item in examples
+        )
+        positive_examples = tuple(item for item in examples if self._relations(item))
+        relation_names = sorted({
+            relation for item in positive_examples for relation in self._relations(item)
+        })
+        relation_models = {}
+        for relation in relation_names:
+            projected = tuple(
+                replace(item, target={"present": relation in self._relations(item)})
+                for item in positive_examples
+            )
+            relation_models[relation] = SparseCategoricalCorpusAdapter.fit(self, projected)
+        return {
+            "link_model": SparseCategoricalCorpusAdapter.fit(self, link_examples),
+            "relation_models": relation_models,
+            "relation_names": relation_names,
+            "representation": "binary_link_plus_independent_typed_relations_v1",
+        }
+
+    def predict(self, model: dict[str, Any], inputs: Mapping[str, Any]) -> Any | None:
+        link = SparseCategoricalCorpusAdapter.predict(self, model["link_model"], inputs)
+        if link is None:
+            return None
+        if not link["has_bridge"]:
+            return {"relation": "__NO_BRIDGE__"}
+        predicted_relations = []
+        for relation in model["relation_names"]:
+            prediction = SparseCategoricalCorpusAdapter.predict(
+                self, model["relation_models"][relation], inputs,
+            )
+            if prediction is not None and prediction["present"]:
+                predicted_relations.append(relation)
+        if not predicted_relations:
+            return None
+        return {"relation": ";".join(sorted(predicted_relations))}
+
+    def validation_diagnostics(
+        self, model: Mapping[str, Any],
+        examples: tuple[LearningExperience, ...],
+    ) -> dict[str, Any]:
+        gold_positive = predicted_positive = true_positive = 0
+        per_relation = {}
+        answered = correct = 0
+        for item in examples:
+            gold_relations = self._relations(item)
+            gold_positive += bool(gold_relations)
+            prediction = self.predict(model, item.inputs)
+            if prediction is not None:
+                answered += 1
+                correct += canonical_json(prediction) == canonical_json(item.target)
+                predicted_relations = self._relations(
+                    replace(item, target=prediction)
+                )
+                predicted_positive += bool(predicted_relations)
+                true_positive += bool(gold_relations and predicted_relations)
+            for relation in self._relations(item):
+                stats = per_relation.setdefault(relation, {"gold": 0, "predicted": 0, "true_positive": 0})
+                stats["gold"] += 1
+                if prediction is not None and relation in self._relations(
+                    replace(item, target=prediction)
+                ):
+                    stats["predicted"] += 1
+                    stats["true_positive"] += 1
+        return {
+            "representation": model["representation"],
+            "typed_relation_classes": len(model["relation_names"]),
+            "typed_relation_metrics": {
+                relation: {
+                    **stats,
+                    "recall": stats["true_positive"] / stats["gold"] if stats["gold"] else 0.0,
+                    "precision": stats["true_positive"] / stats["predicted"] if stats["predicted"] else 0.0,
+                }
+                for relation, stats in sorted(per_relation.items())
+            },
+            "positive_link_precision": true_positive / predicted_positive if predicted_positive else 0.0,
+            "positive_link_recall": true_positive / gold_positive if gold_positive else 0.0,
+            "positive_link_gold": gold_positive,
+            "positive_link_predicted": predicted_positive,
+            "examples": len(examples), "answered": answered, "correct": correct,
+            "accuracy": correct / len(examples) if examples else 0.0,
+            "coverage": answered / len(examples) if examples else 0.0,
+            "selective_accuracy": correct / answered if answered else 0.0,
+            "link_min_support_documents": self.min_support_documents,
+            "link_min_confidence": self.min_confidence,
+            "link_min_margin": self.min_margin,
+            "source_text_exported": False,
+            "feature_values_exported": False,
+        }
+
+    @staticmethod
+    def fingerprint(model: dict[str, Any]) -> dict[str, Any]:
+        return model
 
 
 class DiscourseRelationAdapter(SparseCategoricalCorpusAdapter):
