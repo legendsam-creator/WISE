@@ -869,13 +869,13 @@ def test_coordination_does_not_cross_into_a_when_clause_from_an_including_supple
     # Contrast from GUM_academic_exposure-7: the nearest annotated events in
     # this reduced graph are "including" and "stops", but "and" is inside the
     # when-clause rather than coordinating those two predicates.
-    text = "The scenario includes situations, including when one studies and then stops taking classes."
+    text = "Such a scenario may be found in different situations, including when one studies a language in a classroom and then stops taking classes."
     meaning = _meaning(
         "u-gum-including-when-coordination",
         text,
         unresolved_mentions=(("m-scenario-including", "scenario"), ("m-classes-stops", "classes")),
         event_specs=(
-            ("e-including-supplement", "include", "includes", (("m-scenario-including", "nsubj"),), "asserted"),
+            ("e-including-supplement", "include", "including", (("m-scenario-including", "nsubj"),), "asserted"),
             ("e-stops-in-when", "stop", "stops", (("m-classes-stops", "obj"),), "asserted"),
         ),
     )
@@ -905,7 +905,12 @@ def test_coordination_does_not_link_matrix_verb_to_participle_inside_or_noun_lis
              (("m-l2s", "nsubj"), ("m-children", "obl")), "asserted"),
         ),
     )
-    document = compose_document([meaning], token_sequences=[_tokens(text)])
+    tokens = tuple(
+        replace(token, upos="VERB")
+        if token.surface.casefold() == "consider" else token
+        for token in _tokens(text)
+    )
+    document = compose_document([meaning], token_sequences=[tokens])
 
     assert not any(
         item.relation == "coordinate_clause_candidate"
