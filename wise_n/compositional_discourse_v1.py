@@ -694,6 +694,26 @@ def _clause_links(
                 or abs(int(right[1].index) - int(token.index)) > 3
             ):
                 continue
+            between_left = [
+                item for item in rows
+                if min(int(left[1].index), int(token.index))
+                < int(item.index) < max(int(left[1].index), int(token.index))
+            ]
+            between_right = [
+                item for item in rows
+                if min(int(right[1].index), int(token.index))
+                < int(item.index) < max(int(right[1].index), int(token.index))
+            ]
+            allowed_gap_pos = {"ADV", "AUX", "PART", "PUNCT"}
+            if any(
+                str(getattr(item, "upos", "")).upper() not in allowed_gap_pos
+                or (
+                    str(getattr(item, "upos", "")).upper() == "PUNCT"
+                    and _surface(item, meaning.text) in _HARD_BOUNDARIES
+                )
+                for item in (*between_left, *between_right)
+            ):
+                continue
             evidence_by_id = {item.evidence_id: item for item in meaning.evidence}
 
             def subject_evidence(event_id: str) -> list[tuple[str, bool]]:
