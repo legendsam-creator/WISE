@@ -349,3 +349,64 @@ def test_document_candidate_ranker_rejects_invalid_weight_payload():
                 "weights": {"bias": 1.0},
             },
         )
+
+
+def test_document_uses_surface_subject_evidence_when_parser_role_is_missing():
+    text = "Before she spoke, Mary left."
+    mentions = (
+        _mention("m-she", "she", 7, 10),
+        _mention("m-spoke", "spoke", 11, 16, "predicate"),
+        _mention("m-mary", "Mary", 18, 22),
+        _mention("m-left", "left", 23, 27, "predicate"),
+    )
+    predicates = (
+        PredicateNode("p-speak", "speak", mention_id="m-spoke"),
+        PredicateNode("p-leave", "leave", mention_id="m-left"),
+    )
+    events = (
+        EventFrame("e-speak", "p-speak", ()),
+        EventFrame("e-leave", "p-leave", ()),
+    )
+    meaning = _utterance("u1", text, mentions, predicates, events)
+    document = compose_document((meaning,))
+
+    link = next(
+        item for item in document.discourse_references
+        if item.source_mention_id == "m-she"
+    )
+    assert link.target_mention_id == "m-mary"
+    evidence = {item.evidence_id: item.value for item in document.evidence}
+    assert "target_role=surface_subject_candidate" in evidence[link.evidence_ids[0]]
+    assert link.status == "candidate"
+    assert document.executable is False
+
+
+def test_document_can_preserve_predicate_name_as_entity_candidate_with_later_subject_evidence():
+    first_text = "Hope spoke."
+    first = _utterance(
+        "u1", first_text,
+        (
+            _mention("m-hope", "Hope", 0, 4, "predicate"),
+            _mention("m-spoke", "spoke", 5, 10, "predicate"),
+        ),
+        (
+            PredicateNode("p-hope", "hope", mention_id="m-hope"),
+            PredicateNode("p-spoke", "speak", mention_id="m-spoke"),
+        ),
+        (
+            EventFrame("e-hope", "p-hope", ()),
+            EventFrame("e-spoke", "p-spoke", ()),
+        ),
+    )
+    second = _utterance(
+        "u2", "She left.",
+        (_mention("m-she", "She", 0, 3),),
+    )
+    document = compose_document((first, second))
+
+    links = [
+        item for item in document.discourse_references
+        if item.source_mention_id == "m-she"
+    ]
+    assert any(item.target_mention_id == "m-hope" for item in links)
+    assert all(item.status == "candidate" for item in links)
