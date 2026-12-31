@@ -8,6 +8,7 @@ written to the report.
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import resource
 import time
@@ -130,7 +131,17 @@ def evaluate(semcor_root: Path, wordnet_path: Path, ud_train_path: Path) -> dict
     test = splits["test"]
     forbidden = {item.document_id for item in (*dev, *test)}
 
+    # Run the older v1.6 sparse baseline before allocating the v1.9 LSE model,
+    # UD syntax inventory and expanded semantic-feature caches. The v1.6
+    # feature counters are intentionally memory-heavy; keeping them out of the
+    # LSE peak preserves the existing 2 GiB benchmark budget.
+    phase_started = time.perf_counter()
+    baseline = _baseline_metrics(test, graph, train)
+    baseline_seconds = time.perf_counter() - phase_started
+    gc.collect()
+
     # Learn inflectional and dependency-construction inventories from pinned UD EWT.
+    print("[wise-v19] loading pinned UD EWT syntax/morphology inventory", flush=True)
     ud_sentences = read_conllu(ud_train_path)
     if not ud_sentences:
         raise ValueError("pinned UD EWT training split is empty")
@@ -138,6 +149,7 @@ def evaluate(semcor_root: Path, wordnet_path: Path, ud_train_path: Path) -> dict
     syntax = SyntacticConstructionMemory().fit_sentences(ud_sentences)
     derivational = DerivationalAffixLearner(min_support=2).fit(graph)
 
+    print("[wise-v19] fitting document-separated LSE meaning model", flush=True)
     phase_started = time.perf_counter()
     meaning_model, meaning_training = fit_meaning_evidence_model(
         train,
@@ -147,6 +159,7 @@ def evaluate(semcor_root: Path, wordnet_path: Path, ud_train_path: Path) -> dict
     meaning_training_seconds = time.perf_counter() - phase_started
     training_lemma_pos = frozenset(item.lemma_key for item in train)
 
+    print("[wise-v19] evaluating development split and selecting operating thresholds", flush=True)
     dev_report = evaluate_meaning_examples(
         dev,
         graph,
@@ -155,6 +168,7 @@ def evaluate(semcor_root: Path, wordnet_path: Path, ud_train_path: Path) -> dict
         training_lemma_pos=training_lemma_pos,
     )
     selected_threshold = _select_threshold(dev_report)
+    print("[wise-v19] evaluating frozen test split", flush=True)
     test_report = evaluate_meaning_examples(
         test,
         graph,
@@ -163,10 +177,6 @@ def evaluate(semcor_root: Path, wordnet_path: Path, ud_train_path: Path) -> dict
         minimum_margin=selected_threshold["minimum_margin"],
         training_lemma_pos=training_lemma_pos,
     )
-
-    phase_started = time.perf_counter()
-    baseline = _baseline_metrics(test, graph, train)
-    baseline_seconds = time.perf_counter() - phase_started
 
     train_documents = {item.document_id for item in train}
     dev_documents = {item.document_id for item in dev}
