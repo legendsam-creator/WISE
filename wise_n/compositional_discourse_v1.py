@@ -37,6 +37,11 @@ _BARE_COMPLEMENT_TAKERS = frozenset({
     "announce", "state", "write", "believe", "think", "know", "hope",
     "expect", "hear", "remember", "forget", "insist", "admit", "deny",
 })
+_GERUND_COMPLEMENT_TAKERS = frozenset({
+    "begin", "start", "continue", "stop", "keep", "finish", "avoid",
+    "enjoy", "consider", "practice", "resume", "quit", "admit", "deny",
+    "recommend", "suggest", "like", "love", "prefer", "spend", "waste",
+})
 _COMPLEMENT_TAKERS = _BARE_COMPLEMENT_TAKERS | frozenset({
     "suggest", "show", "indicate", "demonstrate", "reveal", "prove",
     "imply", "ensure", "confirm", "predict", "conclude", "estimate",
@@ -572,6 +577,28 @@ def _clause_links(
                 return True
         return False
 
+    def event_has_subject_between(event_id: str, start: int, end: int) -> bool:
+        event = event_by_id.get(event_id)
+        if event is None:
+            return False
+        return any(
+            mention is not None and start <= mention.start < end
+            for mention in (
+                mention_by_id.get(participant.mention_id)
+                for participant in event.participants
+                if (participant.grammatical_role or "").split(":", 1)[0]
+                in {"nsubj", "csubj"}
+            )
+        )
+
+    def event_subject_ids(event_id: str) -> set[str]:
+        event = event_by_id.get(event_id)
+        return {
+            participant.mention_id for participant in (event.participants if event else ())
+            if (participant.grammatical_role or "").split(":", 1)[0]
+            in {"nsubj", "csubj"}
+        }
+
     for position, token in enumerate(rows):
         marker = _surface(token, meaning.text).casefold()
         upos = str(getattr(token, "upos", "")).upper()
@@ -641,11 +668,11 @@ def _clause_links(
         left = _nearest_event(token, event_tokens, left=True)
         right = _nearest_event(token, event_tokens, left=False)
 
-        # Overt relative clauses attach to the event governing the antecedent
-        # nominal, not merely the closest predicate before the relative marker.
-        # This handles object, oblique and subject antecedents without
-        # requiring the upstream adapter to represent "who/which" as an
-        # explicit event participant.
+        # Relative clauses attach to the event that actually carries the
+        # antecedent mention. The governing predicate may precede or follow
+        # the relative clause ("students who arrived were examined").
+        # Do not require the upstream adapter to duplicate the antecedent as
+        # an argument of the embedded predicate.
         relative_antecedent_id = None
         if relation == "relative_clause_candidate" and right is not None:
             antecedents = [
@@ -661,17 +688,24 @@ def _clause_links(
                     event = event_by_id.get(event_id)
                     if event is None or event_id == right[0]:
                         continue
-                    if int(event_token.start) >= int(antecedent.start):
-                        continue
-                    if any(
+                    if not any(
                         participant.mention_id == antecedent.mention_id
                         for participant in event.participants
                     ):
-                        antecedent_events.append((int(antecedent.end), int(event_token.index), event_id, event_token, antecedent.mention_id))
+                        continue
+                    antecedent_events.append((
+                        int(token.start) - int(antecedent.end),
+                        abs(int(event_token.start) - int(antecedent.start)),
+                        int(event_token.index),
+                        event_id,
+                        event_token,
+                        antecedent.mention_id,
+                    ))
             if antecedent_events:
-                _end, _index, matrix_id, matrix_token, relative_antecedent_id = max(
-                    antecedent_events, key=lambda item: (item[0], item[1])
-                )
+                (
+                    _marker_distance, _predicate_distance, _index,
+                    matrix_id, matrix_token, relative_antecedent_id,
+                ) = min(antecedent_events, key=lambda item: item[:3])
                 left = (matrix_id, matrix_token)
         if relation == "complement_clause_candidate" and right is not None:
             if event_has_subject_after(right[0], token) is False:
@@ -697,8 +731,9 @@ def _clause_links(
                 relation = "embedded_polar_question_candidate"
         if left is None or right is None:
             # Fronted adverbial and relative clauses can precede the matrix
-            # predicate. The first following event is subordinate; the second
-            # is the matrix event in these bounded surface patterns.
+            # predicate. For prepositional clauses, use an overt matrix subject
+            # after the subordinate predicate or after its closing comma;
+            # do not assume the next event is necessarily the matrix event.
             if relation == "relative_clause_candidate" or marker in _CONDITIONAL | _CAUSAL | _CONCESSIVE | _TEMPORAL:
                 following = sorted(
                     [
@@ -711,6 +746,47 @@ def _clause_links(
                 if len(following) >= 2:
                     target, source = following[0], following[1]
                     left, right = source, target
+            elif relation == "adverbial_clause_candidate":
+                following = sorted(
+                    [
+                        (event_id, event_token)
+                        for event_id, event_token in event_tokens.items()
+                        if int(event_token.index) > int(token.index)
+                    ],
+                    key=lambda item: int(item[1].index),
+                )
+                if len(following) >= 2:
+                    target = following[0]
+                    source = None
+                    commas = [
+                        item for item in rows
+                        if int(item.start) >= int(target[1].end)
+                        and _surface(item, meaning.text) == ","
+                    ]
+                    if commas:
+                        comma = min(commas, key=lambda item: int(item.start))
+                        source = next(
+                            (
+                                candidate for candidate in following[1:]
+                                if int(candidate[1].start) > int(comma.end)
+                                and event_has_subject_between(
+                                    candidate[0], int(comma.end), int(candidate[1].start)
+                                )
+                            ),
+                            None,
+                        )
+                    if source is None:
+                        source = next(
+                            (
+                                candidate for candidate in following[1:]
+                                if event_has_subject_between(
+                                    candidate[0], int(target[1].end), int(candidate[1].start)
+                                )
+                            ),
+                            None,
+                        )
+                    if source is not None:
+                        left, right = source, target
         if left is None or right is None:
             continue
 
@@ -729,7 +805,11 @@ def _clause_links(
             target_surface = _surface(right[1], meaning.text).casefold()
             gerund_or_participle = (
                 str(getattr(right[1], "upos", "")).upper() == "VERB"
-                and target_surface.endswith(("ing", "ed", "en"))
+                and (
+                    target_surface.endswith(("ing", "ed", "en"))
+                    or "part" in str(getattr(right[1], "morphology", "")).casefold()
+                    or "gerund" in str(getattr(right[1], "morphology", "")).casefold()
+                )
             )
             local_subject = any(
                 mention.mention_type != "predicate"
@@ -737,15 +817,46 @@ def _clause_links(
                 and mention.surface.casefold() not in _PRONOUNS
                 for mention in meaning.mentions
             )
-            def subject_ids(event_id: str) -> set[str]:
-                event = event_by_id.get(event_id)
-                return {
-                    participant.mention_id for participant in (event.participants if event else ())
-                    if (participant.grammatical_role or "").split(":", 1)[0]
-                    in {"nsubj", "csubj"}
-                }
-            inherited_subject = bool(subject_ids(left[0]).intersection(subject_ids(right[0])))
-            if not gerund_or_participle or not (local_subject or inherited_subject):
+            local_subject_token = any(
+                int(token.end) <= int(item.start) < int(right[1].start)
+                and str(getattr(item, "upos", "")).upper() in {"NOUN", "PROPN", "PRON"}
+                and _surface(item, meaning.text).casefold() not in {"who", "whom", "whose", "which", "that"}
+                for item in rows
+            )
+            purpose_infinitive = (
+                marker == "in"
+                and any(
+                    _surface(item, meaning.text).casefold() == "order"
+                    and int(item.start) >= int(token.end)
+                    and int(item.end) < int(right[1].start)
+                    for item in rows
+                )
+                and any(
+                    _surface(item, meaning.text).casefold() == "to"
+                    and int(item.start) >= int(token.end)
+                    and int(item.end) < int(right[1].start)
+                    for item in rows
+                )
+            )
+            inherited_subject = bool(
+                event_subject_ids(left[0]).intersection(event_subject_ids(right[0]))
+            )
+            controlled_matrix_subject = (
+                int(left[1].index) > int(right[1].index)
+                and event_has_subject_between(
+                    left[0], int(right[1].end), int(left[1].start)
+                )
+            )
+            postposed_controlled_gerund = (
+                marker in {"by", "without"}
+                and int(left[1].index) < int(token.index) < int(right[1].index)
+                and bool(event_subject_ids(left[0]))
+                and not event_subject_ids(right[0])
+            )
+            if not (gerund_or_participle or purpose_infinitive) or not (
+                local_subject or local_subject_token or inherited_subject
+                or controlled_matrix_subject or postposed_controlled_gerund
+            ):
                 continue
             confidence = min(confidence, 0.46)
 
@@ -777,9 +888,16 @@ def _clause_links(
                 )
             )
             marker_is_argument = event_uses_relative_marker(right[0], token) is True
-            if not (has_antecedent_gap or marker_is_argument):
+            matrix_anchors_antecedent = bool(
+                antecedent is not None
+                and any(
+                    participant.mention_id == antecedent.mention_id
+                    for participant in (event_by_id.get(left[0]).participants if event_by_id.get(left[0]) else ())
+                )
+            )
+            if not (has_antecedent_gap or marker_is_argument or matrix_anchors_antecedent):
                 continue
-            confidence = min(confidence, 0.58)
+            confidence = min(confidence, 0.56 if matrix_anchors_antecedent else 0.58)
         elif relation not in {
             "coordinate_clause_candidate",
             "infinitival_complement_candidate",
@@ -863,6 +981,147 @@ def _clause_links(
             relation=relation,
             marker=marker,
             confidence=confidence,
+            evidence_ids=(evidence,),
+        ))
+
+    # Reduced relative clauses have no overt relative marker ("students
+    # arriving early", "studies designed to investigate"). Keep these as
+    # low-confidence hypotheses only when a nearby antecedent is carried by a
+    # separate matrix event, the embedded event has no competing subject, and
+    # no adposition/coordination/complement marker intervenes.
+    for target_id, target_token in sorted(
+        event_tokens.items(), key=lambda item: int(item[1].index)
+    ):
+        target_event = event_by_id.get(target_id)
+        target_surface = _surface(target_token, meaning.text).casefold()
+        target_morphology = str(getattr(target_token, "morphology", "")).casefold()
+        is_participial = (
+            str(getattr(target_token, "upos", "")).upper() == "VERB"
+            and (
+                target_surface.endswith(("ing", "ed", "en"))
+                or "part" in target_morphology
+                or "gerund" in target_morphology
+            )
+        )
+        if not is_participial or target_event is None:
+            continue
+        target_subjects = event_subject_ids(target_id)
+        antecedents = [
+            mention for mention in meaning.mentions
+            if mention.mention_type != "predicate"
+            and mention.end <= int(target_token.start)
+            and int(target_token.start) - mention.end <= 35
+            and mention.surface.casefold().strip(".,!?;:()[]{}\\\"'“”‘’") not in _PRONOUNS
+        ]
+        if not antecedents:
+            continue
+        antecedent_options = []
+        for antecedent in antecedents:
+            intervening = [
+                item for item in rows
+                if int(item.start) >= int(antecedent.end)
+                and int(item.end) <= int(target_token.start)
+            ]
+            if any(
+                _surface(item, meaning.text).casefold() in {
+                    ",", ".", "!", "?", ";", ":", "who", "whom", "whose",
+                    "which", "that",
+                }
+                or str(getattr(item, "upos", "")).upper()
+                in {"ADP", "CCONJ", "SCONJ"}
+                for item in intervening
+            ):
+                continue
+            if any(
+                str(getattr(item, "upos", "")).upper()
+                not in {"DET", "ADJ", "ADV", "NUM"}
+                for item in intervening
+            ):
+                continue
+            if target_subjects and target_subjects != {antecedent.mention_id}:
+                continue
+            for matrix_id, matrix_token in event_tokens.items():
+                matrix_event = event_by_id.get(matrix_id)
+                if matrix_id == target_id or matrix_event is None:
+                    continue
+                if not any(
+                    participant.mention_id == antecedent.mention_id
+                    for participant in matrix_event.participants
+                ):
+                    continue
+                matrix_predicate = next(
+                    (
+                        item for item in meaning.predicates
+                        if item.predicate_id == matrix_event.predicate_id
+                    ),
+                    None,
+                )
+                if (
+                    matrix_predicate is not None
+                    and matrix_predicate.lemma.casefold() in _GERUND_COMPLEMENT_TAKERS
+                ):
+                    continue
+                lo, hi = sorted((int(matrix_token.index), int(target_token.index)))
+                between_events = [
+                    item for item in rows
+                    if lo < int(item.index) < hi
+                ]
+                if any(
+                    str(getattr(item, "upos", "")).upper() == "PUNCT"
+                    and _surface(item, meaning.text) in _HARD_BOUNDARIES
+                    for item in between_events
+                ):
+                    continue
+                antecedent_options.append((
+                    int(target_token.start) - int(antecedent.end),
+                    abs(int(matrix_token.start) - int(antecedent.start)),
+                    int(matrix_token.index),
+                    matrix_id,
+                    matrix_token,
+                    antecedent.mention_id,
+                ))
+        if not antecedent_options:
+            continue
+        (
+            _antecedent_gap, _predicate_gap, _matrix_index,
+            matrix_id, matrix_token, antecedent_id,
+        ) = min(antecedent_options, key=lambda item: item[:3])
+        if any(
+            item.source_event_id == matrix_id
+            and item.target_event_id == target_id
+            and item.relation == "relative_clause_candidate"
+            for item in links
+        ):
+            continue
+        evidence = add_evidence(MeaningEvidence(
+            evidence_id=_stable_id(
+                "evidence-reduced-relative",
+                meaning.utterance_id,
+                matrix_id,
+                target_id,
+                antecedent_id,
+            ),
+            kind="reduced_relative_clause_hypothesis",
+            value=target_surface,
+            source="wise_document_clause_composer",
+            confidence=0.42,
+            start=int(target_token.start),
+            end=int(target_token.end),
+            source_ref=f"utterance:{meaning.utterance_id}",
+        ))
+        links.append(ClauseLink(
+            link_id=_stable_id(
+                "clause-link-reduced-relative",
+                meaning.utterance_id,
+                matrix_id,
+                target_id,
+                antecedent_id,
+            ),
+            source_event_id=matrix_id,
+            target_event_id=target_id,
+            relation="relative_clause_candidate",
+            marker="",
+            confidence=0.42,
             evidence_ids=(evidence,),
         ))
 
