@@ -92,6 +92,8 @@ def _stable_id(kind: str, *parts: object) -> str:
 
 def _base_relation(value: str) -> str:
     raw = str(value or "").strip().casefold()
+    if raw in {"nsubj:pass", "csubj:pass", "obl:agent"}:
+        return raw
     base = raw.split(":", 1)[0]
     aliases = {
         "sbj": "nsubj",
@@ -129,6 +131,25 @@ def _upos_from_penn(tag: str) -> str:
     if value.startswith("RB"):
         return "ADV"
     return "X"
+
+
+def _is_passive_predicate(token: TransferToken, tokens: Sequence[TransferToken]) -> bool:
+    """Recognize a passive participle only when supported by a be/get auxiliary."""
+    if token.upos != "VERB":
+        return False
+    participle = token.morphology == "participle" or token.surface.casefold().endswith(
+        ("ed", "en")
+    )
+    if not participle:
+        return False
+    for prior in tokens[max(0, token.index - 4):token.index]:
+        if prior.upos == "PUNCT":
+            return False
+        if normalize_lemma(prior.lemma) in {
+            "be", "am", "is", "are", "was", "were", "been", "being", "get", "gets", "got"
+        }:
+            return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -209,6 +230,20 @@ class PredicateRoleFrameLearner:
                         argument.grammatical_relation
                         or sentence.dependency_relations[head_index]
                     )
+                    predicate_pos = str(sentence.pos[predicate.token_index]).upper()
+                    preceding = [
+                        normalize_lemma(value)
+                        for value in sentence.tokens[max(0, predicate.token_index - 4):predicate.token_index]
+                    ]
+                    gold_passive = (
+                        predicate_pos.startswith("VBN")
+                        and any(value in {
+                            "be", "am", "is", "are", "was", "were", "been", "being",
+                            "get", "gets", "got",
+                        } for value in preceding)
+                    )
+                    if gold_passive and _base_relation(relation) == "nsubj":
+                        relation = "nsubj:pass"
                     self.observe(
                         lemma=predicate.lemma,
                         roleset=predicate.roleset,
@@ -785,10 +820,16 @@ def build_utterance_meaning_v2(
                 source_ref=f"predicate_token:{head_index};participant_token:{argument.child_index}",
                 confidence=None,
             )
+            effective_relation = argument.relation
+            if (
+                effective_relation == "nsubj"
+                and _is_passive_predicate(lexical_predicate_token, tokens)
+            ):
+                effective_relation = "nsubj:pass"
             assignments.append(RoleAssignment(
                 mention_id=participant_mention_id,
                 semantic_role="unresolved",
-                grammatical_role=argument.relation,
+                grammatical_role=effective_relation,
                 confidence=None,
                 evidence_ids=(argument_evidence_id,),
             ))
@@ -843,7 +884,12 @@ def build_utterance_meaning_v2(
             for argument in arguments:
                 child = token_by_index[argument.child_index]
                 for candidate in role_frames.candidates(
-                    predicate_token.lemma, argument.relation, child.upos
+                    predicate_token.lemma,
+                    "nsubj:pass" if (
+                        argument.relation == "nsubj"
+                        and _is_passive_predicate(predicate_token, tokens)
+                    ) else argument.relation,
+                    child.upos
                 )[:max_role_candidates_per_argument]:
                     mention_id = mention_by_token[argument.child_index]
                     role_evidence_id = add_evidence(
@@ -883,8 +929,14 @@ def build_utterance_meaning_v2(
             }
             for argument in arguments:
                 child = token_by_index[argument.child_index]
+                effective_relation = (
+                    "nsubj:pass" if (
+                        argument.relation == "nsubj"
+                        and _is_passive_predicate(predicate_token, tokens)
+                    ) else argument.relation
+                )
                 allowed = set(_SYNTAX_ROLE_ALLOWLIST.get(
-                    argument.relation, frozenset()
+                    effective_relation, frozenset()
                 ))
                 if argument.relation in {"obl", "obl:agent"}:
                     allowed.update(_MARKER_ROLE_ALLOWLIST.get(
@@ -920,7 +972,7 @@ def build_utterance_meaning_v2(
                         "wordnet_semantic_role_candidate",
                         f"role={role};verb_sense={verb_sense_id};"
                         f"participant_sense={noun_sense_id};lineage_depth={depth};"
-                        f"wordnet_edge={source_id};grammatical_relation={argument.relation}",
+                        f"wordnet_edge={source_id};grammatical_relation={effective_relation}",
                         f"OpenEnglishWordNet:{graph.version}",
                         token=child,
                         source_ref=source_id,
