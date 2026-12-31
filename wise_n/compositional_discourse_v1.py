@@ -825,7 +825,9 @@ def _clause_links(
                 if not shared_head_subject and role not in {"obj", "obl", "nmod"}:
                     continue
                 following_subjects = [
-                    item for item in subject_mentions if item.start >= antecedent.end
+                    item for item in subject_mentions
+                    if item.start >= antecedent.end
+                    and item.end <= int(embedded_token.start)
                 ]
                 if not shared_head_subject and not following_subjects:
                     continue
@@ -843,7 +845,7 @@ def _clause_links(
                     str(getattr(item, "upos", "")).upper() in {"CCONJ", "SCONJ"}
                     or (
                         str(getattr(item, "upos", "")).upper() == "PUNCT"
-                        and _surface(item, meaning.text) in _HARD_BOUNDARIES
+                        and _surface(item, meaning.text) in (_HARD_BOUNDARIES | {","})
                     )
                     for item in between
                 ):
