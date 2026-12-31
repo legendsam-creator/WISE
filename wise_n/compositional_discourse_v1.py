@@ -1,0 +1,743 @@
+"""Compact clause composition, discourse reference, and speech-act analysis.
+
+The document layer joins independently validated UtteranceMeaning.v1 graphs.
+It records evidence-backed *candidates* rather than treating ambiguous clause
+attachments or pronoun antecedents as facts. Nothing in this module is
+executable or grants permission to act.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from dataclasses import asdict, dataclass
+from typing import Iterable, Sequence
+
+from .utterance_meaning_v1 import (
+    MeaningEvidence,
+    UtteranceMeaning,
+)
+from .utterance_meaning_adapter_v1 import adapt_prepared_sentences
+
+COMPOSITIONAL_DISCOURSE_SCHEMA = "WISE.CompositionalDiscourse.v1"
+
+_CONDITIONAL = frozenset({"if", "unless", "provided", "assuming", "suppose", "supposing"})
+_CAUSAL = frozenset({"because", "since", "as"})
+_CONCESSIVE = frozenset({"although", "though", "whereas", "even"})
+_TEMPORAL = frozenset({"when", "while", "before", "after", "until", "once", "whenever"})
+_COMPLEMENT = frozenset({"that", "whether", "if"})
+_REPORTING = frozenset({
+    "say", "tell", "ask", "claim", "report", "reply", "explain", "argue",
+    "announce", "state", "write", "believe", "think", "know", "hope", "expect",
+    "hear", "see", "notice", "realize", "remember", "forget", "want", "need",
+})
+_PRONOUNS = frozenset({
+    "he", "him", "his", "himself", "she", "her", "hers", "herself",
+    "it", "its", "itself", "they", "them", "their", "theirs", "themselves",
+    "this", "that", "these", "those", "who", "whom", "whose", "which",
+    "i", "me", "my", "mine", "we", "us", "our", "ours", "you", "your", "yours",
+})
+_FIRST_SECOND_PERSON = frozenset({
+    "i", "me", "my", "mine", "we", "us", "our", "ours",
+    "you", "your", "yours",
+})
+_PERSON_PRONOUNS = frozenset({"he", "him", "his", "himself", "she", "her", "hers", "herself", "who", "whom", "whose"})
+_NONPERSON_PRONOUNS = frozenset({"it", "its", "itself", "which"})
+_PLURAL_PRONOUNS = frozenset({"they", "them", "their", "theirs", "themselves", "these", "those"})
+_REFLEXIVE_PRONOUNS = frozenset({"himself", "herself", "itself", "themselves"})
+_WH_WORDS = frozenset({"who", "whom", "whose", "what", "which", "when", "where", "why", "how"})
+_AUX_QUESTION_START = frozenset({
+    "am", "is", "are", "was", "were", "do", "does", "did", "have", "has",
+    "had", "can", "could", "may", "might", "must", "shall", "should", "will", "would",
+})
+_QUOTE_PAIRS = (("\"", "\""), ("“", "”"), ("‘", "’'))
+_HARD_BOUNDARIES = frozenset({".", "!", "?", ";", ":"})
+
+
+def _stable_id(kind: str, *parts: object) -> str:
+    payload = json.dumps(
+        [kind, *parts], ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+    return f"{kind}-{hashlib.sha256(payload).hexdigest()[:20]}"
+
+
+def _surface(token: object, text: str) -> str:
+    start, end = int(getattr(token, "start")), int(getattr(token, "end"))
+    return text[start:end]
+
+
+def _token_rows(tokens: Iterable[object]) -> list[object]:
+    return sorted(tuple(tokens), key=lambda item: (int(item.start), int(item.index)))
+
+
+def _event_token_map(meaning: UtteranceMeaning, tokens: Sequence[object]) -> dict[str, object]:
+    """Map base events to their predicate token by exact source-span overlap."""
+    by_id = {item.mention_id: item for item in meaning.mentions}
+    predicate_by_id = {item.predicate_id: item for item in meaning.predicates}
+    grouped = {event_id for group in meaning.interpretation_groups for event_id in group.event_ids}
+    result: dict[str, object] = {}
+    for event in meaning.events:
+        if event.event_id in grouped:
+            continue
+        predicate = predicate_by_id.get(event.predicate_id)
+        mention = by_id.get(predicate.mention_id) if predicate and predicate.mention_id else None
+        if mention is None:
+            continue
+        matches = [
+            token for token in tokens
+            if int(token.start) < mention.end and int(token.end) > mention.start
+        ]
+        if matches:
+            result[event.event_id] = min(
+                matches,
+                key=lambda token: (
+                    abs(int(token.start) - mention.start) + abs(int(token.end) - mention.end),
+                    int(token.index),
+                ),
+            )
+    return result
+
+
+@dataclass(frozen=True)
+class ClauseLink:
+    """A candidate relation between a matrix event and an embedded event."""
+
+    link_id: str
+    source_event_id: str
+    target_event_id: str
+    relation: str
+    marker: str
+    status: str = "hypothesized"
+    confidence: float = 0.60
+    evidence_ids: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class CoreferenceCandidate:
+    """One possible antecedent for an anaphoric mention."""
+
+    source_mention_id: str
+    target_mention_id: str
+    status: str
+    confidence: float
+    reason: str
+    evidence_ids: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class SpeechActFrame:
+    """Illocutionary force and epistemic status for a source or quoted span."""
+
+    frame_id: str
+    utterance_id: str
+    act_type: str
+    scope: str
+    claim_status: str
+    start: int
+    end: int
+    speaker_mention_id: str | None = None
+    event_ids: tuple[str, ...] = ()
+    confidence: float = 0.70
+    evidence_ids: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class DocumentMeaning:
+    """A bounded discourse graph over several utterance meaning graphs."""
+
+    document_id: str
+    utterances: tuple[UtteranceMeaning, ...]
+    clause_links: tuple[ClauseLink, ...] = ()
+    coreference_candidates: tuple[CoreferenceCandidate, ...] = ()
+    speech_acts: tuple[SpeechActFrame, ...] = ()
+    evidence: tuple[MeaningEvidence, ...] = ()
+    schema: str = COMPOSITIONAL_DISCOURSE_SCHEMA
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.document_id, str) or not self.document_id.strip():
+            raise ValueError("document_id must be a non-empty string")
+        if self.schema != COMPOSITIONAL_DISCOURSE_SCHEMA:
+            raise ValueError("unsupported compositional discourse schema")
+        object.__setattr__(self, "utterances", tuple(self.utterances))
+        object.__setattr__(self, "clause_links", tuple(self.clause_links))
+        object.__setattr__(self, "coreference_candidates", tuple(self.coreference_candidates))
+        object.__setattr__(self, "speech_acts", tuple(self.speech_acts))
+        object.__setattr__(self, "evidence", tuple(self.evidence))
+        utterance_ids = {item.utterance_id for item in self.utterances}
+        if len(utterance_ids) != len(self.utterances):
+            raise ValueError("document utterance IDs must be unique")
+        event_ids = {event.event_id for item in self.utterances for event in item.events}
+        mention_ids = {mention.mention_id for item in self.utterances for mention in item.mentions}
+        if len(event_ids) != sum(len(item.events) for item in self.utterances):
+            raise ValueError("document event IDs must be globally unique")
+        if len(mention_ids) != sum(len(item.mentions) for item in self.utterances):
+            raise ValueError("document mention IDs must be globally unique")
+        for link in self.clause_links:
+            if link.source_event_id not in event_ids or link.target_event_id not in event_ids:
+                raise ValueError("clause link references an unknown event")
+            if link.source_event_id == link.target_event_id:
+                raise ValueError("clause link cannot connect an event to itself")
+        for candidate in self.coreference_candidates:
+            if candidate.source_mention_id not in mention_ids or candidate.target_mention_id not in mention_ids:
+                raise ValueError("coreference candidate references an unknown mention")
+            if candidate.source_mention_id == candidate.target_mention_id:
+                raise ValueError("coreference candidate cannot point to itself")
+        for frame in self.speech_acts:
+            if frame.utterance_id not in utterance_ids:
+                raise ValueError("speech act references an unknown utterance")
+            if not 0 <= frame.start <= frame.end <= len(
+                next(item.text for item in self.utterances if item.utterance_id == frame.utterance_id)
+            ):
+                raise ValueError("speech-act span is outside its utterance")
+            if frame.speaker_mention_id is not None and frame.speaker_mention_id not in mention_ids:
+                raise ValueError("speech-act speaker references an unknown mention")
+
+    @property
+    def executable(self) -> bool:
+        return False
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+def _entity_categories(meaning: UtteranceMeaning, mention_id: str) -> set[str]:
+    mention = next(item for item in meaning.mentions if item.mention_id == mention_id)
+    if mention.entity_id is None:
+        return set()
+    entity = next((item for item in meaning.entities if item.entity_id == mention.entity_id), None)
+    if entity is None:
+        return set()
+    return {item.casefold() for item in entity.categories}
+
+
+def _is_plural_mention(mention: object, categories: set[str]) -> bool:
+    if categories.intersection({"entity_type:group", "entity_type:organisation", "entity_type:organization", "entity_type:collection"}):
+        return True
+    label = str(getattr(mention, "surface", "")).casefold()
+    return label.endswith("s") and not label.endswith(("ss", "us", "is"))
+
+
+def _compatible_antecedent(
+    pronoun: str,
+    antecedent: object,
+    categories: set[str],
+) -> tuple[bool, float, str]:
+    person = any(value in categories for value in {
+        "entity_type:person", "entity_type:human", "entity_type:people",
+    })
+    collective = any(value in categories for value in {
+        "entity_type:group", "entity_type:organisation", "entity_type:organization",
+        "entity_type:company", "entity_type:team", "entity_type:collection",
+    })
+    if pronoun in _PERSON_PRONOUNS:
+        if not person:
+            return False, 0.0, "person_pronoun_requires_person_evidence"
+        gender = "gender:male" if pronoun in {"he", "him", "his", "himself"} else (
+            "gender:female" if pronoun in {"she", "her", "hers", "herself"} else None
+        )
+        if gender and gender not in categories:
+            return True, 0.0, "person_type_matches_but_gender_is_unverified"
+        return True, 0.17, "person_category_match"
+    if pronoun in _NONPERSON_PRONOUNS:
+        if person:
+            return False, 0.0, "it_pronoun_not_linked_to_person_without_context"
+        return True, 0.14, "non_person_candidate"
+    if pronoun in _PLURAL_PRONOUNS:
+        if collective or _is_plural_mention(antecedent, categories):
+            return True, 0.17, "plural_or_collective_candidate"
+        if person:
+            return True, 0.04, "person_candidate_number_unverified"
+        return False, 0.0, "plural_pronoun_requires_plural_or_collective_candidate"
+    if pronoun in {"this", "that", "these", "those", "which"}:
+        if pronoun in {"these", "those"} and not (
+            collective or _is_plural_mention(antecedent, categories)
+        ):
+            return False, 0.0, "plural_demonstrative_requires_plural_candidate"
+        return True, 0.10, "demonstrative_reference_candidate"
+    if pronoun in {"who", "whom", "whose"}:
+        return person, 0.16 if person else 0.0, "relative_person_candidate"
+    if pronoun in _REFLEXIVE_PRONOUNS:
+        return True, 0.16, "reflexive_candidate_requires_local_binding_check"
+    return False, 0.0, "not_a_resolvable_third_person_reference"
+
+
+def _candidate_coreference(
+    utterances: Sequence[UtteranceMeaning],
+) -> tuple[CoreferenceCandidate, ...]:
+    rows: list[tuple[int, int, object, UtteranceMeaning]] = []
+    mention_owner: dict[str, UtteranceMeaning] = {}
+    for sentence_index, meaning in enumerate(utterances):
+        for mention in meaning.mentions:
+            rows.append((sentence_index, mention.start, mention, meaning))
+            mention_owner[mention.mention_id] = meaning
+    rows.sort(key=lambda item: (item[0], item[1], item[2].end, item[2].mention_id))
+    candidates: list[CoreferenceCandidate] = []
+    for source_position, (sentence_index, _start, pronoun_mention, source_meaning) in enumerate(rows):
+        pronoun = pronoun_mention.surface.casefold().strip(".,!?;:()[]{}\"'“”‘’")
+        if pronoun not in _PRONOUNS or pronoun in _FIRST_SECOND_PERSON:
+            continue
+        eligible = []
+        for prior_index, (prior_sentence, _prior_start, antecedent, antecedent_meaning) in enumerate(rows[:source_position]):
+            if antecedent.mention_type == "predicate":
+                continue
+            antecedent_surface = antecedent.surface.casefold().strip(".,!?;:()[]{}\"'“”‘’")
+            if antecedent_surface in _PRONOUNS:
+                continue
+            distance = sentence_index - prior_sentence
+            if distance > 3:
+                continue
+            if pronoun in _REFLEXIVE_PRONOUNS and distance != 0:
+                continue
+            if antecedent.grounding_status != "grounded" or antecedent.entity_id is None:
+                continue
+            categories = _entity_categories(antecedent_meaning, antecedent.mention_id)
+            compatible, type_bonus, reason = _compatible_antecedent(
+                pronoun, antecedent, categories
+            )
+            if not compatible:
+                continue
+            # The base score is intentionally modest. Type compatibility and
+            # grammatical prominence help, but recency alone never decides.
+            recency_bonus = 0.08 if distance == 0 else (0.045 / distance)
+            subject_bonus = 0.0
+            for event in antecedent_meaning.events:
+                if any(
+                    item.mention_id == antecedent.mention_id
+                    and item.grammatical_role in {"nsubj", "nsubj:pass", "csubj"}
+                    for item in event.participants
+                ):
+                    subject_bonus = 0.10
+                    break
+            score = min(0.95, 0.55 + recency_bonus + subject_bonus + type_bonus)
+            eligible.append((score, antecedent, antecedent_meaning, reason, distance))
+        if not eligible:
+            continue
+        eligible.sort(key=lambda item: (-item[0], -item[1].start, item[1].mention_id))
+        best_score = eligible[0][0]
+        near = [item for item in eligible if best_score - item[0] < 0.18]
+        best = eligible[0]
+        categories = _entity_categories(best[2], best[1].mention_id)
+        gender_verified = (
+            ("gender:male" in categories and pronoun in {"he", "him", "his", "himself"})
+            or ("gender:female" in categories and pronoun in {"she", "her", "hers", "herself"})
+        )
+        safe_single_resolution = (
+            len(eligible) == 1
+            and best_score >= 0.78
+            and (
+                pronoun in _NONPERSON_PRONOUNS
+                or pronoun in {"this", "that"}
+                or gender_verified
+            )
+        )
+        status = "selected" if safe_single_resolution else (
+            "ambiguous" if len(near) > 1 else "candidate"
+        )
+        for score, antecedent, _owner, reason, distance in eligible[:4]:
+            if status == "ambiguous" and best_score - score >= 0.18:
+                continue
+            candidates.append(CoreferenceCandidate(
+                source_mention_id=pronoun_mention.mention_id,
+                target_mention_id=antecedent.mention_id,
+                status=status,
+                confidence=round(score, 4),
+                reason=(
+                    "unique_typed_antecedent" if status == "selected"
+                    else f"{reason};sentence_distance={distance}"
+                ),
+                evidence_ids=tuple(sorted(set(pronoun_mention.evidence_ids) | set(antecedent.evidence_ids))),
+            ))
+    return tuple(sorted(
+        candidates,
+        key=lambda item: (item.source_mention_id, item.status, -item.confidence, item.target_mention_id),
+    ))
+
+
+def _nearest_event(
+    token: object,
+    event_tokens: dict[str, object],
+    *,
+    left: bool,
+) -> tuple[str, object] | None:
+    token_index = int(token.index)
+    matches = [
+        (event_id, event_token)
+        for event_id, event_token in event_tokens.items()
+        if (int(event_token.index) < token_index if left else int(event_token.index) > token_index)
+    ]
+    if not matches:
+        return None
+    return min(
+        matches,
+        key=lambda item: abs(int(item[1].index) - token_index),
+    )
+
+
+def _clause_links(
+    meaning: UtteranceMeaning,
+    tokens: Sequence[object],
+    event_tokens: dict[str, object],
+    add_evidence,
+) -> list[ClauseLink]:
+    links: list[ClauseLink] = []
+    rows = _token_rows(tokens)
+    for position, token in enumerate(rows):
+        marker = _surface(token, meaning.text).casefold()
+        upos = str(getattr(token, "upos", "")).upper()
+        relation = None
+        confidence = 0.60
+        if marker in _CONDITIONAL:
+            relation = "conditional_clause_candidate"
+            confidence = 0.68
+        elif marker in _CAUSAL:
+            relation = "causal_clause_candidate"
+        elif marker in _CONCESSIVE:
+            relation = "concessive_clause_candidate"
+        elif marker in _TEMPORAL:
+            relation = "temporal_clause_candidate"
+        elif marker in _COMPLEMENT and upos in {"SCONJ", "PRON", "DET"}:
+            relation = "complement_clause_candidate"
+        elif marker in {"and", "but", "or", "nor", "yet"} and upos == "CCONJ":
+            relation = "coordinate_clause_candidate"
+        elif marker == "to" and upos == "ADP" and position + 1 < len(rows):
+            next_token = rows[position + 1]
+            if str(getattr(next_token, "upos", "")).upper() == "VERB":
+                relation = "infinitival_complement_candidate"
+        if relation is None:
+            continue
+
+        left = _nearest_event(token, event_tokens, left=True)
+        right = _nearest_event(token, event_tokens, left=False)
+        if left is None or right is None:
+            # Fronted adverbial clauses reverse surface order: subordinate first,
+            # then matrix clause. The two nearest following events are only
+            # linked when a comma or clause marker separates them.
+            if marker in _CONDITIONAL | _CAUSAL | _CONCESSIVE | _TEMPORAL:
+                following = sorted(
+                    [
+                        (event_id, event_token)
+                        for event_id, event_token in event_tokens.items()
+                        if int(event_token.index) > int(token.index)
+                    ],
+                    key=lambda item: int(item[1].index),
+                )
+                if len(following) >= 2:
+                    target, source = following[0], following[1]
+                    left, right = source, target
+        if left is None or right is None:
+            continue
+
+        # Do not create an attachment across a hard punctuation boundary.
+        lo, hi = sorted((int(left[1].index), int(right[1].index)))
+        between = rows[
+            next((i for i, item in enumerate(rows) if int(item.index) == lo), 0):
+            next((i for i, item in enumerate(rows) if int(item.index) == hi), len(rows))
+        ]
+        if any(
+            str(getattr(item, "upos", "")).upper() == "PUNCT"
+            and _surface(item, meaning.text) in _HARD_BOUNDARIES
+            for item in between
+        ):
+            continue
+        source_event, target_event = left[0], right[0]
+        if relation in {"conditional_clause_candidate", "causal_clause_candidate", "concessive_clause_candidate", "temporal_clause_candidate"}:
+            # In fronted order, subordinate is first and matrix second.
+            if int(left[1].index) < int(token.index):
+                source_event, target_event = left[0], right[0]
+        evidence = add_evidence(MeaningEvidence(
+            evidence_id=_stable_id("evidence-clause-marker", meaning.utterance_id, token.index, marker, relation),
+            kind="clause_connector",
+            value=marker,
+            source="wise_document_clause_composer",
+            confidence=confidence,
+            start=int(token.start),
+            end=int(token.end),
+            source_ref=f"utterance:{meaning.utterance_id}",
+        ))
+        links.append(ClauseLink(
+            link_id=_stable_id("clause-link", meaning.utterance_id, source_event, target_event, relation, token.index),
+            source_event_id=source_event,
+            target_event_id=target_event,
+            relation=relation,
+            marker=marker,
+            confidence=confidence,
+            evidence_ids=(evidence,),
+        ))
+
+    # Complement-taking predicates can embed a clause without an overt
+    # complementizer ("She said he left"). Keep this as a weaker hypothesis.
+    ordered_events = sorted(
+        event_tokens.items(), key=lambda item: int(item[1].index)
+    )
+    predicate_by_event = {event.event_id: event.predicate_id for event in meaning.events}
+    predicate_lookup = {item.predicate_id: item for item in meaning.predicates}
+    for (left_id, left_token), (right_id, right_token) in zip(ordered_events, ordered_events[1:]):
+        lemma = predicate_lookup[predicate_by_event[left_id]].lemma.casefold()
+        if lemma not in _REPORTING:
+            continue
+        between = [
+            item for item in rows
+            if int(left_token.index) < int(item.index) < int(right_token.index)
+        ]
+        if any(_surface(item, meaning.text) in _HARD_BOUNDARIES for item in between):
+            continue
+        if any(item.relation == "complement_clause_candidate" and item.source_event_id == left_id and item.target_event_id == right_id for item in links):
+            continue
+        target_event = next(item for item in meaning.events if item.event_id == right_id)
+        if not target_event.participants:
+            continue
+        evidence = add_evidence(MeaningEvidence(
+            evidence_id=_stable_id("evidence-bare-complement", meaning.utterance_id, left_id, right_id),
+            kind="bare_clause_complement_hypothesis",
+            value=lemma,
+            source="wise_document_clause_composer",
+            confidence=0.55,
+            start=int(left_token.start),
+            end=int(right_token.end),
+            source_ref=f"utterance:{meaning.utterance_id}",
+        ))
+        links.append(ClauseLink(
+            link_id=_stable_id("clause-link-bare", meaning.utterance_id, left_id, right_id),
+            source_event_id=left_id,
+            target_event_id=right_id,
+            relation="bare_complement_clause_candidate",
+            marker="",
+            confidence=0.55,
+            evidence_ids=(evidence,),
+        ))
+    return links
+
+
+def _quote_spans(text: str) -> list[tuple[int, int]]:
+    spans: list[tuple[int, int]] = []
+    for opening, closing in _QUOTE_PAIRS:
+        if opening == closing:
+            cursor = 0
+            while True:
+                start = text.find(opening, cursor)
+                if start < 0:
+                    break
+                end = text.find(closing, start + 1)
+                if end < 0:
+                    break
+                if end > start + 1:
+                    spans.append((start + 1, end))
+                cursor = end + 1
+        else:
+            cursor = 0
+            while True:
+                start = text.find(opening, cursor)
+                if start < 0:
+                    break
+                end = text.find(closing, start + 1)
+                if end < 0:
+                    break
+                if end > start + 1:
+                    spans.append((start + 1, end))
+                cursor = end + 1
+    return sorted(set(spans))
+
+
+def _classify_text_act(text: str, tokens: Sequence[object]) -> tuple[str, float]:
+    stripped = text.strip()
+    if not stripped:
+        return "unknown", 0.40
+    if stripped.endswith("?"):
+        return "question", 0.96
+    rows = _token_rows(tokens)
+    first = rows[0] if rows else None
+    first_word = _surface(first, text).casefold() if first is not None else ""
+    if first_word in _WH_WORDS or first_word in _AUX_QUESTION_START:
+        if first_word in _WH_WORDS or len(rows) >= 2:
+            return "question", 0.72
+    if stripped.endswith("!") and first_word not in {"stop"}:
+        if first is not None and str(getattr(first, "upos", "")).upper() == "VERB":
+            return "command", 0.76
+        return "exclamation", 0.76
+    if first_word == "please" and len(rows) > 1:
+        return "command", 0.82
+    if first is not None and str(getattr(first, "upos", "")).upper() == "VERB":
+        has_subject = any(
+            item.grammatical_role in {"nsubj", "nsubj:pass", "csubj"}
+            for event in () for item in event.participants
+        )
+        # The upstream transfer representation does not expose a full
+        # imperative mood tag. Initial bare verbs are therefore commands only
+        # as moderate-confidence candidates.
+        return "command", 0.62 if not has_subject else 0.50
+    return "statement", 0.78
+
+
+def _speech_acts(
+    meaning: UtteranceMeaning,
+    tokens: Sequence[object],
+    event_tokens: dict[str, object],
+    add_evidence,
+) -> list[SpeechActFrame]:
+    text = meaning.text
+    quote_spans = _quote_spans(text)
+    outer_act, outer_confidence = _classify_text_act(text, tokens)
+    lower = text.casefold()
+    conditional = any(
+        re.search(r"\b" + re.escape(word) + r"\b", lower)
+        for word in _CONDITIONAL
+    )
+    claim_status = "hypothesized" if conditional or any(
+        event.claim_status == "hypothesized" for event in meaning.events
+    ) else "asserted"
+    outer_evidence = []
+    if text.strip():
+        start = len(text) - len(text.lstrip())
+        end = len(text.rstrip())
+        outer_evidence_id = add_evidence(MeaningEvidence(
+            evidence_id=_stable_id("evidence-speech-act", meaning.utterance_id, outer_act, start, end),
+            kind="speech_act_cue",
+            value=outer_act,
+            source="wise_document_speech_act_classifier",
+            confidence=outer_confidence,
+            start=start,
+            end=end,
+            source_ref=f"utterance:{meaning.utterance_id}",
+        ))
+        outer_evidence.append(outer_evidence_id)
+    frames = [SpeechActFrame(
+        frame_id=_stable_id("speech-act", meaning.utterance_id, "outer", outer_act),
+        utterance_id=meaning.utterance_id,
+        act_type=outer_act,
+        scope="outer",
+        claim_status=claim_status,
+        start=0,
+        end=len(text),
+        event_ids=tuple(sorted(event_tokens)),
+        confidence=outer_confidence,
+        evidence_ids=tuple(outer_evidence),
+    )]
+
+    by_event = {event.event_id: event for event in meaning.events}
+    predicate_by_id = {item.predicate_id: item for item in meaning.predicates}
+    mention_by_id = {item.mention_id: item for item in meaning.mentions}
+    for quote_index, (start, end) in enumerate(quote_spans):
+        quote_text = text[start:end]
+        quote_tokens = [
+            token for token in tokens
+            if int(token.start) >= start and int(token.end) <= end
+        ]
+        quote_act, quote_confidence = _classify_text_act(quote_text, quote_tokens)
+        contained_events = tuple(sorted(
+            event_id for event_id, token in event_tokens.items()
+            if int(token.start) >= start and int(token.end) <= end
+        ))
+        reporting_events = [
+            event for event in meaning.events
+            if predicate_by_id[event.predicate_id].lemma.casefold() in _REPORTING
+        ]
+        speaker_id = None
+        if reporting_events:
+            reporting = min(
+                reporting_events,
+                key=lambda event: min(
+                    (abs(int(event_tokens[event.event_id].start) - start) for _ in [0]),
+                    default=10**9,
+                ) if event.event_id in event_tokens else 10**9,
+            )
+            speaker_id = next((
+                item.mention_id for item in reporting.participants
+                if item.grammatical_role in {"nsubj", "nsubj:pass"}
+            ), None)
+        evidence_id = add_evidence(MeaningEvidence(
+            evidence_id=_stable_id("evidence-quotation", meaning.utterance_id, quote_index, start, end),
+            kind="quoted_content_span",
+            value=quote_text,
+            source="wise_document_quote_detector",
+            confidence=0.96,
+            start=start,
+            end=end,
+            source_ref=f"utterance:{meaning.utterance_id}",
+        ))
+        frames.append(SpeechActFrame(
+            frame_id=_stable_id("speech-act", meaning.utterance_id, "quoted", quote_index, quote_act),
+            utterance_id=meaning.utterance_id,
+            act_type=quote_act,
+            scope="quoted",
+            claim_status="reported",
+            start=start,
+            end=end,
+            speaker_mention_id=speaker_id,
+            event_ids=contained_events,
+            confidence=quote_confidence,
+            evidence_ids=(evidence_id,),
+        ))
+    return frames
+
+
+def compose_document(
+    utterances: Sequence[UtteranceMeaning],
+    *,
+    token_sequences: Sequence[Sequence[object]] | None = None,
+    document_id: str | None = None,
+) -> DocumentMeaning:
+    """Compose sentence meaning graphs into a bounded, evidence-carrying document graph."""
+    utterances = tuple(utterances)
+    if not utterances:
+        raise ValueError("at least one utterance meaning is required")
+    if any(not isinstance(item, UtteranceMeaning) for item in utterances):
+        raise TypeError("all utterances must be validated UtteranceMeaning objects")
+    if token_sequences is None:
+        token_sequences = tuple(() for _ in utterances)
+    if len(token_sequences) != len(utterances):
+        raise ValueError("token_sequences must align one-to-one with utterances")
+    document_id = document_id or utterances[0].utterance_id
+    evidence: dict[str, MeaningEvidence] = {}
+    clause_links: list[ClauseLink] = []
+    speech_acts: list[SpeechActFrame] = []
+
+    def add_evidence(item: MeaningEvidence) -> str:
+        previous = evidence.get(item.evidence_id)
+        if previous is not None and previous != item:
+            raise ValueError("document evidence ID collision")
+        evidence[item.evidence_id] = item
+        return item.evidence_id
+
+    for meaning, tokens in zip(utterances, token_sequences):
+        event_tokens = _event_token_map(meaning, tokens)
+        clause_links.extend(_clause_links(meaning, tokens, event_tokens, add_evidence))
+        speech_acts.extend(_speech_acts(meaning, tokens, event_tokens, add_evidence))
+    coreference = _candidate_coreference(utterances)
+    return DocumentMeaning(
+        document_id=document_id,
+        utterances=utterances,
+        clause_links=tuple(sorted(
+            clause_links,
+            key=lambda item: (item.source_event_id, item.target_event_id, item.relation, item.link_id),
+        )),
+        coreference_candidates=coreference,
+        speech_acts=tuple(sorted(
+            speech_acts,
+            key=lambda item: (item.utterance_id, item.start, item.scope, item.frame_id),
+        )),
+        evidence=tuple(sorted(evidence.values(), key=lambda item: item.evidence_id)),
+    )
+
+
+def analyse_prepared_document(
+    prepared_sentences: Sequence[object],
+    *,
+    minimum_argument_confidence: float = 0.42,
+) -> DocumentMeaning:
+    """Adapt and compose several prepared sentences from one source document."""
+    prepared_sentences = tuple(prepared_sentences)
+    if not prepared_sentences:
+        raise ValueError("at least one prepared sentence is required")
+    document_ids = {str(item.record.document_id) for item in prepared_sentences}
+    if len(document_ids) != 1:
+        raise ValueError("all prepared sentences must belong to the same document")
+    utterances = adapt_prepared_sentences(
+        prepared_sentences,
+        minimum_argument_confidence=minimum_argument_confidence,
+    )
+    tokens = tuple(item.analysis.tokens for item in prepared_sentences)
+    return compose_document(
+        utterances,
+        token_sequences=tokens,
+        document_id=next(iter(document_ids)),
+    )
