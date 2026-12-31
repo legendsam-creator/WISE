@@ -125,6 +125,7 @@ class GoldClauseEdge:
     child_token: int
     relation: str
     marker: str
+    subtype: str = ""
 
 
 @dataclass
@@ -548,7 +549,9 @@ def _gold_clause_edges(sentence: GumSentence) -> tuple[GoldClauseEdge, ...]:
         children_by_head[token.head].append(token)
     edges = []
     for child in sentence.tokens:
-        base = child.deprel.split(":", 1)[0]
+        relation_parts = child.deprel.split(":", 1)
+        base = relation_parts[0]
+        subtype = relation_parts[1] if len(relation_parts) > 1 else ""
         if base not in _CLAUSE_LABELS or child.upos not in {"VERB", "AUX"}:
             continue
         parent = by_id.get(child.head)
@@ -585,6 +588,7 @@ def _gold_clause_edges(sentence: GumSentence) -> tuple[GoldClauseEdge, ...]:
             child_token=child.token_id,
             relation=base,
             marker=marker,
+            subtype=subtype,
         ))
     return tuple(edges)
 
@@ -991,6 +995,7 @@ def _evaluate_clause_links(
         }
         eligible = set()
         gold_marker_by_edge: dict[tuple[int, int, str], str] = {}
+        gold_subtype_by_edge: dict[tuple[int, int, str], str] = {}
         for edge in gold_edges:
             head = gold_tokens[edge.head_token]
             child = gold_tokens[edge.child_token]
@@ -1001,7 +1006,8 @@ def _evaluate_clause_links(
             eligible.add(edge_key)
             marker_key = edge.marker or "<implicit>"
             gold_marker_by_edge[edge_key] = marker_key
-            gold_connectors[f"{edge.relation}:{marker_key}"] += 1
+            gold_subtype_by_edge[edge_key] = edge.subtype or "<base>"
+            gold_connectors[f"{edge.relation}:{edge.subtype or '<base>'}:{marker_key}"] += 1
         gold_total += len(eligible)
         gold_by_relation.update(edge[2] for edge in eligible)
 
@@ -1072,7 +1078,7 @@ def _evaluate_clause_links(
         "gold_edges_by_relation": dict(gold_by_relation),
         "predicted_edges_by_relation": dict(predicted_by_relation),
         "error_counts": dict(error_pairs.most_common(20)),
-        "gold_connectors_by_relation": dict(sorted(gold_connectors.items())),
+        "gold_connectors_by_relation_and_subtype": dict(sorted(gold_connectors.items())),
         "predicted_connectors_by_relation": dict(sorted(predicted_connectors.items())),
         "missed_connectors": dict(missed_connectors.most_common(40)),
         "false_positive_connectors": dict(false_positive_connectors.most_common(40)),
