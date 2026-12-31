@@ -12,10 +12,6 @@ from typing import Iterable, Sequence
 
 POS = frozenset("NOUN PROPN PRON VERB AUX ADJ ADV ADP DET CCONJ SCONJ NUM PART INTJ PUNCT X".split())
 CLAUSAL = frozenset({"ccomp", "xcomp", "csubj", "advcl", "acl"})
-# MASC-CONLL is annotated in the legacy CoNLL-2008 relation scheme. SUB is
-# its explicit subordinate-clause relation; retain the source label in the
-# feature suffix rather than pretending it is a UD ccomp/advcl subtype.
-CONLL08_CLAUSAL_RELATIONS = frozenset({"sub"})
 START_SYMBOL = "START"
 PHRASE_CATEGORIES = {
     "NOUN": "NP", "PROPN": "NP", "PRON": "NP",
@@ -55,7 +51,7 @@ def phrase_category(tag: str, relation: str) -> str:
     normalized = upos(tag)
     rel = (relation or "dep").casefold()
     rel_base = rel.split(":", 1)[0]
-    if rel_base in CLAUSAL or rel_base in CONLL08_CLAUSAL_RELATIONS or rel == "parataxis":
+    if rel_base in CLAUSAL or rel == "parataxis":
         base = "S"
     else:
         base = PHRASE_CATEGORIES.get(normalized, "XP")
