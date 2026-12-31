@@ -11,6 +11,7 @@ import hashlib
 import json
 import re
 from dataclasses import asdict, dataclass
+from math import isfinite
 from typing import Iterable, Sequence
 
 from .utterance_meaning_v1 import (
@@ -111,6 +112,17 @@ class ClauseLink:
     confidence: float = 0.60
     evidence_ids: tuple[str, ...] = ()
 
+    def __post_init__(self) -> None:
+        if not all(isinstance(value, str) and value.strip() for value in (
+            self.link_id, self.source_event_id, self.target_event_id, self.relation,
+        )):
+            raise ValueError("clause-link identifiers and relation must be non-empty")
+        if self.status not in {"hypothesized", "candidate", "selected", "unresolved"}:
+            raise ValueError("unsupported clause-link status")
+        if isinstance(self.confidence, bool) or not isinstance(self.confidence, (int, float)) or not isfinite(float(self.confidence)) or not 0.0 <= float(self.confidence) <= 1.0:
+            raise ValueError("clause-link confidence must be finite and between 0 and 1")
+        object.__setattr__(self, "evidence_ids", tuple(self.evidence_ids))
+
 
 @dataclass(frozen=True)
 class CoreferenceCandidate:
@@ -122,6 +134,13 @@ class CoreferenceCandidate:
     confidence: float
     reason: str
     evidence_ids: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.status not in {"selected", "ambiguous", "candidate", "unresolved"}:
+            raise ValueError("unsupported coreference status")
+        if isinstance(self.confidence, bool) or not isinstance(self.confidence, (int, float)) or not isfinite(float(self.confidence)) or not 0.0 <= float(self.confidence) <= 1.0:
+            raise ValueError("coreference confidence must be finite and between 0 and 1")
+        object.__setattr__(self, "evidence_ids", tuple(self.evidence_ids))
 
 
 @dataclass(frozen=True)
@@ -139,6 +158,18 @@ class SpeechActFrame:
     event_ids: tuple[str, ...] = ()
     confidence: float = 0.70
     evidence_ids: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.act_type not in {"statement", "question", "command", "exclamation", "unknown"}:
+            raise ValueError("unsupported speech-act type")
+        if self.scope not in {"outer", "quoted"}:
+            raise ValueError("unsupported speech-act scope")
+        if self.claim_status not in {"asserted", "hypothesized", "reported", "unknown"}:
+            raise ValueError("unsupported speech-act claim status")
+        if isinstance(self.confidence, bool) or not isinstance(self.confidence, (int, float)) or not isfinite(float(self.confidence)) or not 0.0 <= float(self.confidence) <= 1.0:
+            raise ValueError("speech-act confidence must be finite and between 0 and 1")
+        object.__setattr__(self, "event_ids", tuple(self.event_ids))
+        object.__setattr__(self, "evidence_ids", tuple(self.evidence_ids))
 
 
 @dataclass(frozen=True)
@@ -182,9 +213,22 @@ class DocumentMeaning:
                 raise ValueError("coreference candidate references an unknown mention")
             if candidate.source_mention_id == candidate.target_mention_id:
                 raise ValueError("coreference candidate cannot point to itself")
+        all_evidence_ids = {item.evidence_id for item in self.evidence} | {
+            item.evidence_id for utterance in self.utterances for item in utterance.evidence
+        }
+        for link in self.clause_links:
+            if set(link.evidence_ids) - all_evidence_ids:
+                raise ValueError("clause link references missing evidence")
+        for candidate in self.coreference_candidates:
+            if set(candidate.evidence_ids) - all_evidence_ids:
+                raise ValueError("coreference candidate references missing evidence")
         for frame in self.speech_acts:
             if frame.utterance_id not in utterance_ids:
                 raise ValueError("speech act references an unknown utterance")
+            if set(frame.evidence_ids) - all_evidence_ids:
+                raise ValueError("speech act references missing evidence")
+            if set(frame.event_ids) - event_ids:
+                raise ValueError("speech act references an unknown event")
             if not 0 <= frame.start <= frame.end <= len(
                 next(item.text for item in self.utterances if item.utterance_id == frame.utterance_id)
             ):
@@ -424,10 +468,10 @@ def _clause_links(
             if left_predicate is not None and left_predicate.lemma.casefold() in _REPORTING:
                 relation = "embedded_polar_question_candidate"
         if left is None or right is None:
-            # Fronted adverbial clauses reverse surface order: subordinate first,
-            # then matrix clause. The two nearest following events are only
-            # linked when a comma or clause marker separates them.
-            if marker in _CONDITIONAL | _CAUSAL | _CONCESSIVE | _TEMPORAL:
+            # Fronted adverbial and relative clauses can precede the matrix
+            # predicate. The first following event is subordinate; the second
+            # is the matrix event in these bounded surface patterns.
+            if relation == "relative_clause_candidate" or marker in _CONDITIONAL | _CAUSAL | _CONCESSIVE | _TEMPORAL:
                 following = sorted(
                     [
                         (event_id, event_token)
@@ -496,7 +540,9 @@ def _clause_links(
         ]
         if any(_surface(item, meaning.text) in _HARD_BOUNDARIES for item in between):
             continue
-        if any(item.relation == "complement_clause_candidate" and item.source_event_id == left_id and item.target_event_id == right_id for item in links):
+        if any(item.source_event_id == left_id and item.target_event_id == right_id for item in links):
+            continue
+        if any(str(getattr(item, "upos", "")).upper() in {"CCONJ", "SCONJ"} for item in between):
             continue
         target_event = next(item for item in meaning.events if item.event_id == right_id)
         if not target_event.participants:
