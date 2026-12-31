@@ -180,6 +180,39 @@ def test_masc_role_classifier_uses_context_to_resolve_legacy_frame_ambiguity():
     assert diagnostics["contextual_classifier"]["correct"] == 1
 
 
+def test_masc_roleset_selection_is_conditioned_on_predicate_lemma():
+    training = []
+    for index in range(4):
+        training.append(row(
+            f"walk-{index}", "masc_predicate_role", "train", f"walk-doc-{index}",
+            {"lemma": "walk", "grammatical_relation": "nsubj",
+             "participant_upos": "NOUN", "features": ["context=shared"]},
+            {"roleset": "walk.01", "role": "ARG0"},
+        ))
+    for index in range(2):
+        training.append(row(
+            f"talk-{index}", "masc_predicate_role", "train", f"talk-doc-{index}",
+            {"lemma": "talk", "grammatical_relation": "nsubj",
+             "participant_upos": "NOUN", "features": ["context=shared"]},
+            {"roleset": "talk.01", "role": "ARG0"},
+        ))
+
+    adapter = MASCPropBankRoleLearningAdapter()
+    model = adapter.fit(tuple(training))
+    talk_inputs = {
+        "lemma": "talk", "grammatical_relation": "nsubj",
+        "participant_upos": "NOUN", "features": ["context=shared"],
+    }
+    assert adapter.predict(model, talk_inputs) == {
+        "roleset": "talk.01", "role": "ARG0",
+    }
+    assert adapter.predict(model, {
+        **talk_inputs, "lemma": "unseen",
+    }) is None
+    assert model["rolesets_by_lemma"]["talk"] == ("talk.01",)
+    assert model["rolesets_by_lemma"]["walk"] == ("walk.01",)
+
+
 def test_sparse_categorical_uses_feature_mass_not_example_count_as_denominator():
     training = (
         row("nb-a1", "diagnostic", "train", "doc-a",

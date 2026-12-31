@@ -1,3 +1,0 @@
-# Evaluation-only reader for pinned MASSIVE Parquet files.
-# This dependency is not part of the WISE runtime or inference path.
-pyarrow==19.0.1

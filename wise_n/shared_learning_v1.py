@@ -288,8 +288,13 @@ class MASCPropBankRoleLearningAdapter(PredicateRoleLearningAdapter):
             self._project(examples, "roleset")
         )
         by_roleset: dict[str, list[LearningExperience]] = {}
+        by_lemma: dict[str, list[LearningExperience]] = {}
         for item in examples:
-            by_roleset.setdefault(str(item.target["roleset"]), []).append(item)
+            roleset = str(item.target["roleset"])
+            lemma = str(item.inputs.get("lemma", "")).strip().casefold()
+            by_roleset.setdefault(roleset, []).append(item)
+            if lemma:
+                by_lemma.setdefault(lemma, []).append(item)
         role_models = {
             roleset: SparseCategoricalCorpusAdapter(
                 name=self.name + "-role-" + roleset,
@@ -300,19 +305,39 @@ class MASCPropBankRoleLearningAdapter(PredicateRoleLearningAdapter):
             ).fit(self._project(tuple(rows), "role"))
             for roleset, rows in sorted(by_roleset.items())
         }
+        # A roleset belongs to a predicate lemma. Keep the global classifier
+        # as a baseline, but never let it assign a frame from another lemma.
+        roleset_models_by_lemma = {
+            lemma: SparseCategoricalCorpusAdapter(
+                name=self.name + "-roleset-" + lemma,
+                objective=self.objective,
+                min_support_documents=self.min_support_documents,
+                min_confidence=self.min_confidence,
+                min_margin=self.min_margin,
+            ).fit(self._project(tuple(rows), "roleset"))
+            for lemma, rows in sorted(by_lemma.items())
+        }
         return {
             "frame_model": frame_model,
             "joint_model": joint_model,
             "roleset_model": roleset_model,
+            "roleset_models_by_lemma": roleset_models_by_lemma,
+            "rolesets_by_lemma": {
+                lemma: tuple(sorted({str(item.target["roleset"]) for item in rows}))
+                for lemma, rows in sorted(by_lemma.items())
+            },
             "role_models": role_models,
             "training_examples": len(examples),
             "training_documents": len({item.document_id for item in examples}),
             "representation": "roleset_then_role_v1",
         }
 
-    def predict(self, model: Mapping[str, Any], inputs: Mapping[str, Any]) -> dict | None:
+    def _predict_with_roleset_model(
+        self, model: Mapping[str, Any], inputs: Mapping[str, Any],
+        roleset_model: Mapping[str, Any],
+    ) -> dict | None:
         roleset_prediction = SparseCategoricalCorpusAdapter.predict(
-            self.roleset_classifier, model["roleset_model"], inputs,
+            self.roleset_classifier, dict(roleset_model), inputs,
         )
         if roleset_prediction is None:
             return None
@@ -326,6 +351,13 @@ class MASCPropBankRoleLearningAdapter(PredicateRoleLearningAdapter):
         if role_prediction is None:
             return None
         return {"roleset": roleset, "role": str(role_prediction["role"])}
+
+    def predict(self, model: Mapping[str, Any], inputs: Mapping[str, Any]) -> dict | None:
+        lemma = str(inputs.get("lemma", "")).strip().casefold()
+        roleset_model = model.get("roleset_models_by_lemma", {}).get(lemma)
+        if roleset_model is None:
+            return None
+        return self._predict_with_roleset_model(model, inputs, roleset_model)
 
     def fingerprint(self, model: Mapping[str, Any]) -> dict[str, Any]:
         return {
@@ -351,7 +383,13 @@ class MASCPropBankRoleLearningAdapter(PredicateRoleLearningAdapter):
         joint_answered = joint_correct = 0
         vocabulary = set(model["roleset_model"].get("vocabulary", ()))
         feature_occurrences = seen_feature_occurrences = 0
+        global_roleset_answered = global_roleset_correct = 0
+        seen_predicate_lemma_examples = 0
+        roleset_models_by_lemma = model.get("roleset_models_by_lemma", {})
         for item in examples:
+            lemma = str(item.inputs.get("lemma", "")).strip().casefold()
+            if lemma in roleset_models_by_lemma:
+                seen_predicate_lemma_examples += 1
             candidates = model["frame_model"].candidates(
                 str(item.inputs["lemma"]),
                 str(item.inputs["grammatical_relation"]),
@@ -372,6 +410,14 @@ class MASCPropBankRoleLearningAdapter(PredicateRoleLearningAdapter):
             if prediction is not None:
                 hierarchical_answered += 1
                 hierarchical_correct += canonical_json(prediction) == canonical_json(item.target)
+            global_prediction = self._predict_with_roleset_model(
+                model, item.inputs, model["roleset_model"],
+            )
+            if global_prediction is not None:
+                global_roleset_answered += 1
+                global_roleset_correct += (
+                    canonical_json(global_prediction) == canonical_json(item.target)
+                )
             joint = SparseCategoricalCorpusAdapter.predict(
                 self.classifier, model["joint_model"], item.inputs,
             )
@@ -428,6 +474,13 @@ class MASCPropBankRoleLearningAdapter(PredicateRoleLearningAdapter):
                 "training_joint_roleset_role_classes": len(joint_labels),
                 "training_roleset_classes": len(roleset_labels),
                 "training_role_classes": len(role_values),
+                "training_predicate_lemmas": len(roleset_models_by_lemma),
+                "development_examples_with_seen_predicate_lemma": seen_predicate_lemma_examples,
+                "development_examples_with_unseen_predicate_lemma": total - seen_predicate_lemma_examples,
+                "predicate_lemma_coverage": seen_predicate_lemma_examples / total if total else 0.0,
+                "lemma_conditioned_roleset_inventory_size": sum(
+                    len(values) for values in model.get("rolesets_by_lemma", {}).values()
+                ),
                 "training_roleset_support_documents": roleset_hist,
                 "training_joint_class_support_documents": joint_hist,
                 "development_examples_by_joint_class_support": dev_joint_support,
@@ -437,6 +490,18 @@ class MASCPropBankRoleLearningAdapter(PredicateRoleLearningAdapter):
                 "accuracy": hierarchical_correct / total if total else 0.0,
                 "coverage": hierarchical_answered / total if total else 0.0,
                 "selective_accuracy": hierarchical_correct / hierarchical_answered if hierarchical_answered else 0.0,
+                "global_roleset_baseline": {
+                    "examples": total,
+                    "answered": global_roleset_answered,
+                    "correct": global_roleset_correct,
+                    "accuracy": global_roleset_correct / total if total else 0.0,
+                    "coverage": global_roleset_answered / total if total else 0.0,
+                    "selective_accuracy": (
+                        global_roleset_correct / global_roleset_answered
+                        if global_roleset_answered else 0.0
+                    ),
+                    "selection_scope": "global_roleset_inventory",
+                },
                 "joint_baseline": {
                     "examples": total,
                     "answered": joint_answered, "correct": joint_correct,
