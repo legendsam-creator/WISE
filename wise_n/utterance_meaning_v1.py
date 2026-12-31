@@ -177,11 +177,12 @@ class MeaningMention:
         if (self.head_start is None) != (self.head_end is None):
             raise ValueError("mention head_start and head_end must either both be set or both be absent")
         if self.head_start is not None and self.head_end is not None:
-            _span(self.head_start, self.head_end, " " * max(self.end, self.head_end), "mention head span")
-            if not (
-                self.start <= self.head_start < self.head_end <= self.end
+            if (
+                not isinstance(self.head_start, int) or isinstance(self.head_start, bool)
+                or not isinstance(self.head_end, int) or isinstance(self.head_end, bool)
+                or not self.start <= self.head_start < self.head_end <= self.end
             ):
-                raise ValueError("mention head span must be a non-empty span inside the mention")
+                raise ValueError("mention head span must be a non-empty integer span inside the mention")
         object.__setattr__(self, "candidates", tuple(self.candidates))
         object.__setattr__(self, "evidence_ids", _strings(self.evidence_ids, "mention.evidence_id"))
 
