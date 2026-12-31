@@ -315,15 +315,25 @@ class GrammarChartParser:
         self.fitted = bool(self.rules) and bool(self.start_rules)
         return self
 
-    def pos_candidates(self, word: str, limit: int = 4):
+    def pos_candidates(self, word: str, limit: int | None = None):
+        """Return every learned POS candidate unless an explicit limit is supplied.
+
+        Research is exhaustive by default: lexical ambiguity must not be
+        truncated before the chart search begins. A measured deployment profile
+        may pass an explicit limit after evaluating its accuracy/memory tradeoff.
+        """
         counts = self.lexicon.get(word.casefold())
         if counts:
             total = sum(counts.values())
-            return tuple((tag, count/total) for tag,count in
-                         sorted(counts.items(), key=lambda x:(-x[1],x[0]))[:limit])
-        total = sum(self.pos_counts.values()) or 1
-        return tuple((tag,count/total) for tag,count in
-                     sorted(self.pos_counts.items(), key=lambda x:(-x[1],x[0]))[:limit])
+            ordered = sorted(counts.items(), key=lambda x:(-x[1],x[0]))
+        else:
+            total = sum(self.pos_counts.values()) or 1
+            ordered = sorted(self.pos_counts.items(), key=lambda x:(-x[1],x[0]))
+        if limit is not None:
+            if limit < 1:
+                raise ValueError("POS candidate limit must be positive")
+            ordered = ordered[:limit]
+        return tuple((tag, count / total) for tag, count in ordered)
 
     def parse_transfer(self, analysis) -> PackedForest:
         """Parse transfer tokens while retaining grammar-supported POS alternatives."""
@@ -334,8 +344,12 @@ class GrammarChartParser:
                 prior = max(0.08, float(token.pos_confidence))
                 candidates[token.upos] = max(candidates.get(token.upos, 0.0), prior)
             total = sum(candidates.values()) or 1.0
-            rows.append(tuple((tag, score / total) for tag, score in
-                              sorted(candidates.items(), key=lambda item:(-item[1],item[0]))[:6]))
+            rows.append(tuple(
+                (tag, score / total)
+                for tag, score in sorted(
+                    candidates.items(), key=lambda item:(-item[1],item[0])
+                )
+            ))
         return self.parse([token.surface for token in analysis.tokens], pos_candidates=rows)
 
     def parse(self, tokens: Sequence[str], pos_candidates=None) -> PackedForest:
@@ -552,6 +566,7 @@ class GrammarChartParser:
             "grammar_weight": self.grammar_weight,
             "function_marked_grammatical_relations": True,
             "lexical_head_propagation": True,
+            "lexical_pos_candidates_unpruned_by_default": True,
             "start_symbol": START_SYMBOL,
             "start_rule_count": len(self.start_rules),
             "start_rule_probabilities": {
