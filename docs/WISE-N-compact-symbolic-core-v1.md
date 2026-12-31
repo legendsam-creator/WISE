@@ -1,0 +1,106 @@
+# WISE-N compact symbolic core v1
+
+**Status:** experimental integration on `research/wise-compact-symbolic-core-v1`.
+This branch is separate from the morphology/context experiment. It is not
+merged into `development` or `main`.
+
+## Purpose
+
+Build reusable reasoning ability from a compact set of typed relations and
+rules rather than a neural language model or a retained training corpus.
+
+The integrated path is:
+
+`WISE PreparedSentence → UtteranceMeaning.v1 → supported facts → bounded rule closure → provenance-carrying conclusions`
+
+The core reuses four independently developed components:
+
+- `utterance_meaning_v1.py` represents entities, mentions, predicates, event
+  frames, semantic relations, scope, discourse links, competing readings,
+  source evidence and unresolved spans.
+- `utterance_meaning_adapter_v1.py` converts WISE's existing prepared
+  linguistic analysis into the meaning graph. It does not read gold relation
+  labels from the source record, and grammatical roles remain distinct from
+  semantic roles.
+- `rules_engine.py` evaluates a small Datalog-style rule language with
+  stratified negation, indexed facts, proof records and explicit resource
+  budgets.
+- `utterance_rulebook_v1.py` admits only policy-approved asserted/inferred
+  facts, runs English relation rules, and reconstructs evidence/source
+  provenance for derived conclusions.
+
+`compact_symbolic_reasoner_v1.py` provides one entry point for these parts.
+
+## What it can infer
+
+The starter English rule pack covers selected, typed relations:
+
+- subclass and instance inheritance;
+- transitive part/whole composition and inverse direction;
+- symmetry for coreference, synonymy and antonymy (not transitivity);
+- temporal before/after inversion and transitive precedence;
+- transitive entailment;
+- participant membership and explicit recording of grammatical or
+  independently selected semantic roles.
+
+The rulebook deliberately does **not** assume that causation is transitive,
+that a grammatical subject is necessarily an agent, or that every WordNet
+edge is valid for the current sentence. Unknown or unsupported relations remain
+candidate evidence instead of being promoted to conclusions.
+
+## Runtime and memory policy
+
+The default symbolic inference limits are:
+
+| Limit | Default |
+|---|---:|
+| Derived + input facts | 8,000 |
+| Rule matches per inference | 20,000 |
+
+The engine also has explicit plan-state limits if action planning is called.
+The symbolic core uses the Python standard library; the syntax adapter consumes
+an existing WISE `PreparedSentence`. No neural weights, vector database,
+SemCor training set or expanded example memory are required by the rule
+reasoner. These fact/match ceilings limit internal reasoning work; they are
+not a hard operating-system RSS limit. The test workflow measures actual
+process memory separately.
+
+## Use
+
+```python
+from wise_n.compact_symbolic_reasoner_v1 import CompactSymbolicReasoner
+
+# prepared is produced by WISE's existing linguistic preparation pipeline.
+analysis = CompactSymbolicReasoner().analyse_prepared_sentence(prepared)
+print(analysis.reasoning.derived_facts)
+print(analysis.reasoning.unresolved_mention_ids)
+```
+
+For an already validated graph, call `reason_meaning(meaning)` directly.
+
+Every derived conclusion carries its proof, originating relation IDs and
+underlying evidence IDs. The input graph is not mutated. Unsupported,
+hypothesized and ambiguous claims are retained as candidate/unresolved
+evidence, not silently converted into known facts.
+
+## Important boundary
+
+This is **not unrestricted English understanding or general intelligence**.
+The symbolic core reasons over a meaning graph; it does not itself tokenize or
+parse arbitrary raw English. It relies on WISE's current upstream linguistic
+pipeline to produce a `PreparedSentence`, and current rule coverage is limited
+to the rule pack. New language constructions and concepts need evidence-backed
+adapters/rules and independent held-out evaluation.
+
+`UtteranceMeaning.v1` and `UtteranceReasoningResult` are non-executable
+representations. They do not create TaskIR, authorize an action or bypass the
+existing independent execution verifier. No changes are made to
+`WorldTaskExecutor` or the existing verification contract.
+
+## Validation
+
+The focused suite covers rule parsing/inference, meaning-graph validation,
+syntax adaptation, evidence-preserving projection, typed relation closure,
+contradiction detection, bounded resource settings and the new combined
+reasoner entry point. Results must be taken from the linked CI run; the
+previous branch's results are not evidence for this integration branch.
