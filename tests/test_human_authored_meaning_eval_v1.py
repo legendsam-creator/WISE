@@ -1,7 +1,10 @@
 import json
 import pytest
 
-from wise_n.utterance_rulebook_v1 import meaning_to_rule_facts
+from wise_n.utterance_rulebook_v1 import (
+    UtteranceRuleReasoner,
+    meaning_to_rule_facts,
+)
 from benchmarks.english_meaning_graph_eval_v1 import _load_masc_archive
 
 from benchmarks.human_authored_meaning_eval_v1 import (
