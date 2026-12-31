@@ -17,6 +17,7 @@ on:
       - "docs/WISE-N-english-graph-construction-v2.md"
       - "benchmarks/english_meaning_graph_eval_v1.py"
       - "benchmarks/document_meaning_eval_v1.py"
+      - "benchmarks/gum_document_eval_v1.py"
       - "benchmarks/english_2gib_runtime_smoke_v1.py"
       - "docs/WISE-N-2GIB-device-profile-v1.md"
       - "docs/WISE-N-document-meaning-composition-v1.md"
@@ -25,6 +26,7 @@ on:
       - "tests/test_english_meaning_graph_v2.py"
       - "tests/test_document_meaning_v1.py"
       - "tests/test_document_meaning_eval_v1.py"
+      - "tests/test_gum_document_eval_v1.py"
       - "tests/test_utterance_rulebook_v1.py"
       - "tests/test_utterance_meaning_v1.py"
       - "tests/test_human_authored_meaning_eval_v1.py"
@@ -45,6 +47,7 @@ on:
       - "benchmarks/semcor_wsd_v16.py"
       - "benchmarks/english_meaning_graph_eval_v1.py"
       - "benchmarks/document_meaning_eval_v1.py"
+      - "benchmarks/gum_document_eval_v1.py"
       - "benchmarks/english_2gib_runtime_smoke_v1.py"
       - "docs/WISE-N-2GIB-device-profile-v1.md"
       - "docs/WISE-N-document-meaning-composition-v1.md"
@@ -53,6 +56,7 @@ on:
       - "tests/test_english_meaning_graph_v2.py"
       - "tests/test_document_meaning_v1.py"
       - "tests/test_document_meaning_eval_v1.py"
+      - "tests/test_gum_document_eval_v1.py"
       - "tests/test_utterance_rulebook_v1.py"
       - "tests/test_utterance_meaning_v1.py"
       - "tests/test_human_authored_meaning_eval_v1.py"
@@ -90,7 +94,8 @@ jobs:
             tests/test_english_meaning_graph_v2.py \
             tests/test_human_authored_meaning_eval_v1.py \
             tests/test_document_meaning_v1.py \
-            tests/test_document_meaning_eval_v1.py
+            tests/test_document_meaning_eval_v1.py \
+            tests/test_gum_document_eval_v1.py
 
       - name: Fetch transient human-annotated MASC and SemCor sources
         run: |
@@ -149,6 +154,24 @@ jobs:
             --role-frame-model results/wise_predicate_role_frames_v1.json \
             --linguistic-model results/wise_linguistic_transfer_v1.json
 
+      - name: Fetch pinned GUM test-only annotation layers
+        run: |
+          git clone --filter=blob:none --no-checkout --depth 1 --branch V12.2.0 \
+            https://github.com/amir-zeldes/gum.git "$RUNNER_TEMP/gum"
+          cd "$RUNNER_TEMP/gum"
+          git sparse-checkout init --cone
+          git sparse-checkout set _build/src/tsv _build/src/xml
+          git checkout --detach 1d999e5a0327ecb83015007774f6a9be23ecbc41
+          test "$(git rev-parse HEAD)" = "1d999e5a0327ecb83015007774f6a9be23ecbc41"
+
+      - name: Evaluate held-out GUM coreference, paragraph and speech-act annotations
+        run: |
+          python -m benchmarks.gum_document_eval_v1 \
+            --gum-root "$RUNNER_TEMP/gum" \
+            --compact-model results/wise_linguistic_transfer_v1.json \
+            --output results/wise_gum_document_eval_v1.json \
+            --temporary-jsonl "$RUNNER_TEMP/gum-document-test-only.jsonl"
+
       - name: Upload aggregate reports only
         uses: actions/upload-artifact@v4
         with:
@@ -158,4 +181,5 @@ jobs:
             results/wise_english_meaning_graph_v1.json
             results/wise_predicate_role_frames_v1.json
             results/wise_linguistic_transfer_v1.json
+            results/wise_gum_document_eval_v1.json
           if-no-files-found: error
