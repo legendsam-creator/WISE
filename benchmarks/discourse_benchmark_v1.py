@@ -1036,7 +1036,11 @@ def _map_event_tokens(meaning, tokens) -> dict[str, tuple[int, int]]:
         ]
         if verbal:
             overlapping = verbal
-        elif not overlapping:
+        else:
+            # The clause benchmark scores event-to-event arcs; do not align a
+            # nominal/adjectival copular complement as a verbal endpoint.
+            overlapping = []
+        if not overlapping:
             lemma = str(predicate.lemma or "").casefold()
             candidates = [
                 token for token in tokens
