@@ -1292,6 +1292,10 @@ def evaluate_split(
     coref_counts = Counter()
     act_counts = Counter()
     clause_counts = Counter()
+    clause_gold_by_relation: Counter[str] = Counter()
+    clause_predicted_by_relation: Counter[str] = Counter()
+    clause_error_counts: Counter[str] = Counter()
+    clause_ignored_gold: Counter[str] = Counter()
     quote_counts = Counter()
     for report in document_reports:
         coref = report["coreference"]
@@ -1314,6 +1318,12 @@ def evaluate_split(
                      "gold_event_to_event_clause_edges", "predicted_clause_edges",
                      "unalignable_predicted_edges"):
             clause_counts[name] += int(report["clauses"].get(name, 0))
+        clause_gold_by_relation.update(report["clauses"].get("gold_edges_by_relation", {}))
+        clause_predicted_by_relation.update(report["clauses"].get("predicted_edges_by_relation", {}))
+        clause_error_counts.update(report["clauses"].get("error_counts", {}))
+        clause_ignored_gold.update(
+            report["clauses"].get("unsupported_or_unalignable_gold_edges_by_relation", {})
+        )
         for name in ("open_boundaries", "close_boundaries"):
             for metric_name in ("true_positive", "false_positive", "false_negative"):
                 quote_counts[f"{name}.{metric_name}"] += int(
@@ -1434,6 +1444,10 @@ def evaluate_split(
         "gold_event_to_event_clause_edges": clause_counts["gold_event_to_event_clause_edges"],
         "predicted_clause_edges": clause_counts["predicted_clause_edges"],
         "unalignable_predicted_edges": clause_counts["unalignable_predicted_edges"],
+        "gold_edges_by_relation": dict(sorted(clause_gold_by_relation.items())),
+        "predicted_edges_by_relation": dict(sorted(clause_predicted_by_relation.items())),
+        "error_counts": dict(clause_error_counts.most_common(30)),
+        "unsupported_or_unalignable_gold_edges_by_relation": dict(sorted(clause_ignored_gold.items())),
         "scope": "event-headed clause arcs; gold acl:relcl and non-event-headed clauses are reported separately per document",
     })
     acts_eligible = act_counts["eligible_sentences"]
