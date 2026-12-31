@@ -1153,6 +1153,7 @@ def _evaluate_clause_links(
     gold_child_event_aligned = 0
     gold_pair_event_aligned = 0
     gold_clause_edge_count = 0
+    alignment_by_relation: dict[str, Counter[str]] = defaultdict(Counter)
     event_alignment_examples: list[dict] = []
     error_examples: list[dict] = []
     missed_error_examples: list[dict] = []
@@ -1205,6 +1206,11 @@ def _evaluate_clause_links(
             gold_head_event_aligned += int(head_present)
             gold_child_event_aligned += int(child_present)
             gold_pair_event_aligned += int(head_present and child_present)
+            alignment = alignment_by_relation[edge.relation]
+            alignment["gold_edges"] += 1
+            alignment["matrix_aligned"] += int(head_present)
+            alignment["embedded_aligned"] += int(child_present)
+            alignment["both_aligned"] += int(head_present and child_present)
             if len(event_alignment_examples) < 24 and not (head_present and child_present):
                 head_token = gold_tokens[edge.head_token]
                 child_token = gold_tokens[edge.child_token]
@@ -1370,6 +1376,15 @@ def _evaluate_clause_links(
             fn_by_relation[relation],
         )
         for relation in relation_labels
+    }
+    result["event_alignment_by_relation"] = {
+        relation: {
+            **dict(counts),
+            "both_aligned_coverage": round(
+                counts["both_aligned"] / counts["gold_edges"], 4
+            ) if counts["gold_edges"] else 0.0,
+        }
+        for relation, counts in sorted(alignment_by_relation.items())
     }
     result.update({
         "gold_event_to_event_clause_edges": gold_total,
