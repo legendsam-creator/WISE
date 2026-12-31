@@ -22,7 +22,7 @@ def _tokens(text: str):
         "approved", "approve", "proceed", "proceeds", "spoke", "speak",
     }
     auxiliaries = {"can", "could", "will", "would", "did", "do", "does", "is", "are", "was"}
-    subordinators = {"that", "if", "because", "although", "when", "while", "whether"}
+    subordinators = {"that", "if", "because", "although", "when", "while", "whether", "since", "before", "after", "until"}
     coordinators = {"and", "but", "or"}
     rows = []
     for index, match in enumerate(re.finditer(r"[A-Za-z]+|[^\w\s]", text)):
@@ -288,3 +288,85 @@ def test_composition_rejects_token_stream_count_mismatch():
         assert "align one-to-one" in str(error)
     else:
         raise AssertionError("expected token stream mismatch to fail")
+
+
+
+def test_untyped_long_distance_antecedent_is_candidate_not_selected():
+    first = _meaning(
+        "u-device",
+        "The device arrived.",
+        unresolved_mentions=(("m-device", "device"),),
+        event_specs=(("e-arrive-device", "arrive", "arrived", (("m-device", "nsubj"),), "asserted"),),
+    )
+    intervening = [
+        _meaning(f"u-middle-{index}", f"An unrelated statement {index}.")
+        for index in range(1, 6)
+    ]
+    final = _meaning(
+        "u-device-pronoun",
+        "It failed.",
+        unresolved_mentions=(("m-it-long", "It"),),
+        event_specs=(("e-fail", "fail", "failed", (("m-it-long", "nsubj"),), "asserted"),),
+    )
+
+    document = compose_document([first, *intervening, final])
+    candidates = [
+        item for item in document.coreference_candidates
+        if item.source_mention_id == "m-it-long"
+    ]
+
+    assert any(item.target_mention_id == "m-device" for item in candidates)
+    assert all(item.status != "selected" for item in candidates)
+    assert document.executable is False
+
+
+def test_prepositional_since_is_not_misread_as_a_causal_clause():
+    text = "He worked since 2020."
+    meaning = _meaning(
+        "u-since-preposition",
+        text,
+        event_specs=(("e-worked", "work", "worked", (), "asserted"),),
+    )
+    tokens = list(_tokens(text))
+    since = next(item for item in tokens if item.surface == "since")
+    tokens[tokens.index(since)] = TransferToken(
+        since.index, since.surface, since.lemma, "ADP",
+        since.start, since.end, since.morphology,
+        since.lemma_confidence, since.pos_confidence,
+    )
+
+    document = compose_document([meaning], token_sequences=[tokens])
+    assert document.clause_links == ()
+
+
+def test_subordinating_since_remains_a_causal_clause_candidate():
+    text = "He worked since she arrived."
+    meaning = _meaning(
+        "u-since-clause",
+        text,
+        event_specs=(
+            ("e-worked2", "work", "worked", (), "asserted"),
+            ("e-arrived2", "arrive", "arrived", (), "asserted"),
+        ),
+    )
+    document = compose_document([meaning], token_sequences=[_tokens(text)])
+
+    assert any(item.relation == "causal_clause_candidate" and item.marker == "since"
+               for item in document.clause_links)
+
+
+def test_coordination_between_noun_phrases_is_not_a_clause_link():
+    text = "Mary and Bob laughed and ran."
+    meaning = _meaning(
+        "u-coordination",
+        text,
+        unresolved_mentions=(("m-mary", "Mary"), ("m-bob", "Bob")),
+        event_specs=(
+            ("e-laugh", "laugh", "laughed", (("m-bob", "nsubj"),), "asserted"),
+            ("e-run", "run", "ran", (("m-bob", "nsubj"),), "asserted"),
+        ),
+    )
+    document = compose_document([meaning], token_sequences=[_tokens(text)])
+
+    links = [item for item in document.clause_links if item.relation == "coordinate_clause_candidate"]
+    assert len(links) == 1
