@@ -561,6 +561,10 @@ def compose_document(utterances: Sequence[UtteranceMeaning], *,
         ):
             raise ValueError("candidate-ranker blend must be between zero and 0.5")
         ranker_blend = float(ranker_blend)
+    ranker_label = (
+        "baseline_heuristic" if ranker_weights is None
+        else f"{CANDIDATE_RANKER_SCHEMA};blend={ranker_blend:.2f}"
+    )
     items = tuple(utterances)
     if not items:
         raise ValueError("document composition requires at least one utterance")
