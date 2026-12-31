@@ -848,7 +848,10 @@ def _clause_links(
 
         participant_evidence_kind = None
         participant_evidence_value = ""
-        if relation == "infinitival_complement_candidate":
+        if relation in {
+            "infinitival_complement_candidate",
+            "adverbial_infinitive_candidate",
+        }:
             target_upos = str(getattr(right[1], "upos", "")).upper()
             target_morphology = str(getattr(right[1], "morphology", "")).casefold()
             target_surface = _surface(right[1], meaning.text).casefold()
@@ -871,6 +874,21 @@ def _clause_links(
                 has_participial_form and not has_auxiliary_support
             ):
                 continue
+            if relation == "adverbial_infinitive_candidate":
+                matrix_event = event_by_id.get(left[0])
+                target_event = event_by_id.get(right[0])
+                matrix_roles = {
+                    (item.grammatical_role or "").split(":", 1)[0]
+                    for item in (matrix_event.participants if matrix_event else ())
+                }
+                target_roles = {
+                    (item.grammatical_role or "").split(":", 1)[0]
+                    for item in (target_event.participants if target_event else ())
+                }
+                if "nsubj" not in matrix_roles or not target_roles.intersection({"obj", "iobj"}):
+                    continue
+                participant_evidence_kind = "passive_matrix_purpose_infinitive"
+                participant_evidence_value = "matrix-subject-and-embedded-object"
 
         if marker == "as" and upos == "ADP":
             if not event_has_clause_initial_subject_after(right[0], token):
@@ -999,6 +1017,7 @@ def _clause_links(
         elif relation not in {
             "coordinate_clause_candidate",
             "infinitival_complement_candidate",
+            "adverbial_infinitive_candidate",
         }:
             # A causal/temporal/complement clause should have a subject after
             # its connector. This rejects nominal phrases such as "because of
