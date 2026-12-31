@@ -338,7 +338,7 @@ class GrammarChartParser:
                                 new_id("a"), rule.lhs, start, end,
                                 child.score + self.grammar_weight * math.log(max(rule.probability, 1e-12)),
                                 rule.rule_id, left_id=child.alternative_id,
-                                left=child,
+                                left=child, head_index=child.head_index,
                             )
                             changed = add(item) or changed
                             if budget_exhausted:
@@ -459,7 +459,9 @@ class GrammarChartParser:
                 "top_k":self.top_k,"max_tokens":self.max_tokens,
                 "max_chart_items":self.max_chart_items,
                 "lexical_weight":self.lexical_weight,
-                "grammar_weight":self.grammar_weight}
+                "grammar_weight":self.grammar_weight,
+                "function_marked_grammatical_relations":True,
+                "lexical_head_propagation":True}
 
 
 def projected_gold_spans(sentence) -> frozenset[tuple[int,int,str]]:
