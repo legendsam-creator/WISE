@@ -472,7 +472,14 @@ def evaluate_masc(
         evidence_totals["graphs_audited"] += 1
         evidence_totals["evidence_records"] += audit.input_evidence_count
         evidence_totals["evidence_referenced"] += audit.referenced_evidence_count
-        evidence_totals["truth_bearing_facts"] += audit.truth_bearing_fact_count
+        evidence_totals["truth_bearing_input_facts"] += audit.truth_bearing_fact_count
+        evidence_totals["derived_facts"] += audit.derived_fact_count
+        evidence_totals["derived_facts_without_evidence"] += (
+            audit.derived_facts_without_evidence_count
+        )
+        evidence_totals["derived_evidence_references"] += len(
+            audit.derived_evidence_ids
+        )
         evidence_totals["candidate_claims"] += audit.candidate_claim_count
         evidence_totals["orphan_evidence_ids"] += len(audit.orphan_evidence_ids)
         evidence_totals["graphs_with_orphan_evidence"] += int(
@@ -543,6 +550,9 @@ def evaluate_masc(
             "evidence_reference_coverage": (
                 evidence_totals["evidence_referenced"] / evidence_totals["evidence_records"]
                 if evidence_totals["evidence_records"] else 0.0
+            ),
+            "derived_fact_evidence_coverage": (
+                1.0 if evidence_totals["derived_facts_without_evidence"] == 0 else 0.0
             ),
             "all_graphs_non_executable": evidence_totals["executable_results"] == 0,
             "runtime_semantic_roles_accepted": evidence_totals["accepted_semantic_roles"],
