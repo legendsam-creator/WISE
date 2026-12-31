@@ -248,18 +248,18 @@ push-triggered tuning.
 
 ## Validation
 
-Latest validation on commit `a4aef7d5ee1725230587f87509bf66f2a1e27dca`:
+Latest validation on commit `3c26101942452d1f7cedd47ad81fa1fd0383afde`:
 
-- [Discourse benchmark run #59](https://github.com/legendsam-creator/WISE/actions/runs/52939040684) completed successfully. The full GUM development split covered 30 documents and 1,575 sentences.
-- [Symbolic core run #97](https://github.com/legendsam-creator/WISE/actions/runs/52939040680) completed successfully: 102 focused symbolic tests passed in 5.45 seconds under a 512 MiB virtual-memory cap, and 373 repository regression tests passed in 17.04 seconds under a 2 GiB virtual-memory cap.
+- [Discourse benchmark run #100](https://github.com/legendsam-creator/WISE/actions/runs/52945533463) completed successfully on the full GUM development split (30 documents, 1,575 sentences).
+- [Symbolic core run #138](https://github.com/legendsam-creator/WISE/actions/runs/52945533508) completed successfully: 104 focused symbolic tests passed in 5.08 seconds under a 512 MiB virtual-memory cap, and 375 repository regression tests passed in 15.47 seconds under a 2 GiB virtual-memory cap.
 
 Development-split metrics:
 
 | Task | Metric | Score |
 |---|---|---:|
-| Event-headed clause attachment | Precision | 0.3073 |
-| Event-headed clause attachment | Recall | 0.1616 |
-| Event-headed clause attachment | F1 | 0.2119 |
+| Event-headed clause attachment | Precision | 0.3016 |
+| Event-headed clause attachment | Recall | 0.1648 |
+| Event-headed clause attachment | F1 | 0.2132 |
 | Pronoun antecedent candidates | Candidate recall | 0.4642 |
 | Pronoun antecedent candidates | Top-1 precision | 0.2880 |
 | Automatic pronoun selection | Selected links | 2 |
@@ -268,8 +268,8 @@ Development-split metrics:
 | Quotation opening boundary | F1 | 0.6429 |
 | Quotation closing boundary | F1 | 0.5952 |
 
-The clause F1 is up from the earlier development baseline of 0.2034, primarily because the updated coordination and bare-complement gates reduce false attachments. Recall remains low: 1,307 eligible event-headed clause edges were missed, including 218 implicit relative-clause edges. The coreference result remains a low-coverage candidate resolver: only two links were selected across the scored pronoun set. Two correct selections are not evidence of broad or reliable reference resolution.
+The current clause F1 of 0.2132 is only marginally above the earlier 0.2119 development result and remains a weak score. Recall remains low: 1,302 eligible event-headed clause edges were missed, including 220 implicit relative-clause edges. The recent relative-marker and prepositional-adverbial rules are still hypotheses under development; the benchmark does not justify freezing them. The coreference result remains a low-coverage candidate resolver: only two links were selected across the scored pronoun set. Two correct selections are not evidence of broad or reliable reference resolution.
 
-Coreference scores use oracle GUM mention boundaries, so they are conditional on mention detection. The resolver's entity types are WISE train-fitted predictions, not gold test labels. Clause scoring covers only event-headed UD edges that can be aligned to WISE event frames; it is not a full constituent-tree or complete dependency-parsing score. These are development results, not final held-out test results. The official GUM test split has not been run and remains untouched until development rules are frozen.
+Coreference scores use oracle GUM mention boundaries, so they are conditional on mention detection. The resolver's entity types are WISE train-fitted predictions, not gold test labels. Clause scoring covers only event-headed UD edges that can be aligned to WISE event frames; it is not a full constituent-tree or complete dependency-parsing score. These are development results, not final held-out test results. The official GUM test split has not been run and remains untouched. Do not run it until clause and adverbial rules are frozen against development errors and the development regression gates are met.
 
 These are process virtual-address-space caps, not measured peak RSS or physical-RAM measurements. They are reproducible CI ceilings, not a guarantee for all host configurations. The existing morphology/context branch's SemCor benchmark is not a dependency of these fast symbolic tests. No score from synthetic or rule-fixture tests should be interpreted as a general English-understanding accuracy estimate.
