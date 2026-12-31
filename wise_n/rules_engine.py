@@ -353,13 +353,13 @@ class Rulebook:
             for lit in (rule.head, *rule.body):
                 self._register(lit)
             safe(rule.body, rule.head.variables(), rule)
-        derived = {r.head.pred for r in self.rules}
+        derived = {r.head.pred.lstrip("-") for r in self.rules}
         for action in self.actions:
             for lit in (*action.when, *action.add, *action.delete):
                 self._register(lit)
             effects = (*action.add, *action.delete)
             safe(action.when, action.head.variables().union(*[e.variables() for e in effects]), action.head)
-            clash = [e.pred for e in effects if e.pred in derived]
+            clash = [e.pred for e in effects if e.pred.lstrip("-") in derived]
             if clash:
                 raise RuleError(f"{action.head.pred} changes derived predicate(s) {clash}")
             added = {(item.pred, item.args) for item in action.add}
