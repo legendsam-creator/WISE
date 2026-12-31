@@ -203,6 +203,10 @@ def evaluate_validation(
     root_subtype_correct = 0
     root_subtype_candidate_hits = 0
     root_subtype_error_examples = []
+    root_subtype_candidate_rank_counts = Counter()
+    root_head_candidate_rank_counts = Counter()
+    root_exact_candidate_rank_counts = Counter()
+    root_exact_candidate_score_gaps = []
     root_pos_confusion = defaultdict(Counter)
     top_predicted_root_pos_counts = Counter()
     root_false_positives_by_predicted_category = Counter()
@@ -274,6 +278,7 @@ def evaluate_validation(
         root_categories = []
         root_head_pos_tags = []
         root_head_indexes = []
+        root_scores = []
         for root_item in root_items:
             child = root_item.left or by_id.get(root_item.left_id or "")
             if child is not None:
@@ -281,6 +286,7 @@ def evaluate_validation(
                 root_categories.append(base_category(child.symbol))
                 root_head_pos_tags.append(child.pos_tag or "<unknown>")
                 root_head_indexes.append(child.head_index)
+                root_scores.append(float(root_item.score))
         if root_head_pos_tags:
             top_predicted_root_pos_counts[root_head_pos_tags[0]] += 1
         if root_categories:
@@ -337,13 +343,49 @@ def evaluate_validation(
                     "category": category_symbol,
                     "root_subtype": root_subtype,
                     "pos_tag": root_pos,
+                    "rank": rank,
+                    "score": round(score, 6),
                 }
-                for category_symbol, root_subtype, root_pos, head_index in zip(
+                for rank, (category_symbol, root_subtype, root_pos, head_index, score)
+                in enumerate(zip(
                     root_categories, root_category_symbols,
-                    root_head_pos_tags, root_head_indexes
-                )
+                    root_head_pos_tags, root_head_indexes, root_scores
+                ), start=1)
                 if head_index == gold_root
             ]
+            subtype_ranks = [
+                rank for rank, candidate_subtype in enumerate(
+                    root_category_symbols, start=1
+                )
+                if candidate_subtype == gold_root_subtype
+            ]
+            head_ranks = [
+                rank for rank, head_index in enumerate(root_head_indexes, start=1)
+                if head_index == gold_root
+            ]
+            exact_ranks = [
+                rank for rank, (candidate_subtype, head_index) in enumerate(
+                    zip(root_category_symbols, root_head_indexes), start=1
+                )
+                if candidate_subtype == gold_root_subtype
+                and head_index == gold_root
+            ]
+            subtype_rank = subtype_ranks[0] if subtype_ranks else None
+            head_rank = head_ranks[0] if head_ranks else None
+            exact_rank = exact_ranks[0] if exact_ranks else None
+            root_subtype_candidate_rank_counts[
+                str(subtype_rank) if subtype_rank is not None else "not_found"
+            ] += 1
+            root_head_candidate_rank_counts[
+                str(head_rank) if head_rank is not None else "not_found"
+            ] += 1
+            root_exact_candidate_rank_counts[
+                str(exact_rank) if exact_rank is not None else "not_found"
+            ] += 1
+            exact_candidate_score_gap = None
+            if exact_rank is not None and root_scores:
+                exact_candidate_score_gap = root_scores[0] - root_scores[exact_rank - 1]
+                root_exact_candidate_score_gaps.append(exact_candidate_score_gap)
             gold_category_at_gold_head = any(
                 candidate["category"] == gold_root_category
                 for candidate in gold_head_candidates
@@ -383,6 +425,14 @@ def evaluate_validation(
                         predicted_root_head_index == gold_root
                     ),
                     "gold_root_subtype_training_count": gold_root_subtype_training_count,
+                    "gold_root_subtype_rank": subtype_rank,
+                    "gold_root_head_rank": head_rank,
+                    "gold_exact_root_rank": exact_rank,
+                    "gold_exact_root_score_gap": (
+                        round(exact_candidate_score_gap, 6)
+                        if exact_candidate_score_gap is not None else None
+                    ),
+                    "root_candidates_with_gold_head": gold_head_candidates,
                 })
             # Include every unique gold root in the confusion matrix. Incomplete
             # parses are explicit misses, not silently removed from accuracy.
@@ -578,6 +628,24 @@ def evaluate_validation(
             "root_subtype_candidate_recall": (
                 root_subtype_candidate_hits / root_gold_sentences
                 if root_gold_sentences else 0.0
+            ),
+            "root_subtype_candidate_rank_counts": dict(sorted(
+                root_subtype_candidate_rank_counts.items()
+            )),
+            "gold_head_candidate_rank_counts": dict(sorted(
+                root_head_candidate_rank_counts.items()
+            )),
+            "gold_exact_root_candidate_hits": sum(
+                count for rank, count in root_exact_candidate_rank_counts.items()
+                if rank != "not_found"
+            ),
+            "gold_exact_root_candidate_rank_counts": dict(sorted(
+                root_exact_candidate_rank_counts.items()
+            )),
+            "mean_top_minus_gold_exact_root_score_gap": (
+                sum(root_exact_candidate_score_gaps)
+                / len(root_exact_candidate_score_gaps)
+                if root_exact_candidate_score_gaps else None
             ),
             "root_subtype_confusion": {
                 gold: dict(sorted(predicted.items()))

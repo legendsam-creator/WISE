@@ -168,6 +168,81 @@ def test_root_subtype_confusion_uses_typed_root_symbols():
     }
 
 
+def test_root_candidate_diagnostics_rank_gold_head_and_exact_subtype():
+    sentence = _validation_sentence()[0]
+    gold_child = Alternative(
+        alternative_id="gold-root-child",
+        symbol="S|ROOT_VERB",
+        start=0,
+        end=3,
+        score=-1.0,
+        rule_id="gold-root-child-rule",
+        pos_tag="VERB",
+        head_index=1,
+    )
+    winning_child = Alternative(
+        alternative_id="winning-root-child",
+        symbol="FRAG_PP|ROOT_ADP",
+        start=0,
+        end=3,
+        score=0.0,
+        rule_id="winning-root-child-rule",
+        pos_tag="ADP",
+        head_index=0,
+    )
+    gold_start = Alternative(
+        alternative_id="gold-start",
+        symbol="START",
+        start=0,
+        end=3,
+        score=-1.0,
+        rule_id="gold-start-rule",
+        left_id=gold_child.alternative_id,
+        left=gold_child,
+        pos_tag="VERB",
+        head_index=1,
+    )
+    winning_start = Alternative(
+        alternative_id="winning-start",
+        symbol="START",
+        start=0,
+        end=3,
+        score=0.0,
+        rule_id="winning-start-rule",
+        left_id=winning_child.alternative_id,
+        left=winning_child,
+        pos_tag="ADP",
+        head_index=0,
+    )
+    forest = PackedForest(
+        schema="WISE.GrammarChartParser.v1",
+        tokens=sentence.tokens,
+        alternatives=(
+            winning_start, winning_child, gold_start, gold_child,
+        ),
+        roots=("winning-start", "gold-start"),
+        complete=True,
+        truncated=False,
+    )
+    report = evaluate_validation(
+        FakeParser(forest),
+        [sentence],
+        training_documents={"train-doc"},
+        include_constructions=False,
+    )
+    root = report["root_and_span_diagnostics"]["validation_root_category"]
+    error = root["root_subtype_error_examples"][0]
+
+    assert root["root_subtype_candidate_rank_counts"] == {"2": 1}
+    assert root["gold_head_candidate_rank_counts"] == {"2": 1}
+    assert root["gold_exact_root_candidate_hits"] == 1
+    assert root["gold_exact_root_candidate_rank_counts"] == {"2": 1}
+    assert root["mean_top_minus_gold_exact_root_score_gap"] == pytest.approx(1.0)
+    assert error["gold_exact_root_rank"] == 2
+    assert error["gold_exact_root_score_gap"] == pytest.approx(1.0)
+    assert error["root_candidates_with_gold_head"][0]["rank"] == 2
+
+
 def test_root_category_only_mode_skips_unrelated_attachment_scoring():
     sentence, forest = _validation_sentence()
     report = evaluate_validation(
