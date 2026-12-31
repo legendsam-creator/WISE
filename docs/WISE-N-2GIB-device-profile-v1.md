@@ -43,9 +43,10 @@ round-tripping, zero accepted semantic roles, and zero executable results.
 The 2 GiB requirement applies to the complete finished WISE operational
 process and its loaded assets, including document composition, the compact
 candidate ranker, lexical/syntactic inference state, request buffers, and
-background components that ship in the same process. The current 512 MiB smoke
-verifies only the lightweight meaning-graph path; it does not yet prove the
-complete WISE application or all Windows background services fit under 2 GiB.
+background components that ship in the same process. The current 512 MiB smoke loads the packaged compact document ranker and
+exercises repeated document composition, but it still verifies only the
+lightweight meaning-graph/document path; it does not prove the complete WISE
+application or all Windows background services fit under 2 GiB.
 Actual acceptance requires an integrated cold-start and sustained-workload
 smoke on the 2 GiB Windows device. Training and development remain unrestricted
 by this device budget. The full research corpus benchmark remains cloud-only.
