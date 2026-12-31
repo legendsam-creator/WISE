@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from benchmarks.discourse_benchmark_v1 import (
+    GoldMention,
+    _entity_antecedents,
     _entity_events,
     _gold_clause_edges,
     parse_gum_conllu,
@@ -90,3 +92,35 @@ def test_gum_reader_reports_unaligned_text_offsets_instead_of_inventing_spans():
     assert mention.surface == "word"
     assert mention.start_char == 2
     assert mention.end_char == 6
+
+
+
+def test_prior_antecedent_order_uses_document_position_not_sentence_local_token_id():
+    antecedent = GoldMention(
+        mention_id="m-antecedent",
+        entity_id="entity-1",
+        entity_type="person",
+        link_type="coref",
+        sentence_id="DOC-1",
+        sentence_index=0,
+        start_token=12,
+        end_token=12,
+        start_char=0,
+        end_char=5,
+        surface="Alice",
+    )
+    anaphor = GoldMention(
+        mention_id="m-anaphor",
+        entity_id="entity-1",
+        entity_type="person",
+        link_type="ana",
+        sentence_id="DOC-2",
+        sentence_index=1,
+        start_token=2,
+        end_token=2,
+        start_char=4,
+        end_char=7,
+        surface="she",
+    )
+
+    assert _entity_antecedents(anaphor, [antecedent, anaphor]) == {"m-antecedent"}
