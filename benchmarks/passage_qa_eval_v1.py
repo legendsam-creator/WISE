@@ -198,14 +198,15 @@ def score_predictions(records: Iterable[dict], predictions: dict[str, PassageAns
                     counts["exact_correct"] += 1
                     counts["correct_decisions"] += 1
             else:
+                if not question["answerable"]:
+                    false_answers_by_question_type[question["question_type"]] += 1
+                    false_answers_by_status[prediction.status] += 1
+                else:
+                    wrong_answers_by_question_type[question["question_type"]] += 1
                 for counts in groups:
                     counts["wrong_answer"] += 1
                     if not question["answerable"]:
-                        false_answers_by_question_type[question["question_type"]] += 1
-                        false_answers_by_status[prediction.status] += 1
                         counts["false_answer_on_unanswerable"] += 1
-                    else:
-                        wrong_answers_by_question_type[question["question_type"]] += 1
     return {
         "schema": SCHEMA,
         "split": next(iter(records))["split"] if isinstance(records, tuple) else "provided",
