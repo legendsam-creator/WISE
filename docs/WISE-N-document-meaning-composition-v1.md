@@ -68,11 +68,17 @@ from coreference scoring.
 
 The shared document representation ranks at most seven hypotheses. It may
 reserve up to two slots for same-sentence cataphora candidates when an overt
-clause boundary and target subject-role evidence are present. Remaining slots
-preserve up to five local anaphora candidates and salient earlier-paragraph
-focus. Grammatical prominence, recency and grounding evidence contribute to a
-heuristic priority score; it is not a calibrated probability. No candidate is
-automatically selected, and unresolved references remain unresolved. Do not
+clause boundary and target subject evidence are present. Subject evidence can
+come from an explicit grammatical participant role or a narrow surface pattern
+where the candidate mention precedes a predicate with no intervening content
+noun and at most four auxiliary, negation, or short-adverb tokens. A
+predicate-typed mention is eligible as a possible entity only when this
+independent subject evidence exists. These are candidate-only dual readings,
+not a reassignment of the token's predicate interpretation. Remaining slots
+preserve local anaphora and salient earlier-paragraph focus. Grammatical
+prominence, recency and grounding evidence contribute to a heuristic priority
+score; it is not a calibrated probability. No candidate is automatically
+selected, and unresolved references remain unresolved. Do not
 treat unit fixtures or MASC predicate/dependency labels as coreference labels.
 
 ## Human-annotated evaluation sources
@@ -169,13 +175,16 @@ The baseline candidate generator now exposes a bounded offline diagnostic mode
 seven links retained by device inference. This larger budget is for corpus
 analysis and training only; it is not used by the finished runtime.
 
-A compact symbolic ranker is fitted on GAP development labels only. It uses
-explicit, inspectable features: recency, target grammatical-role evidence,
-paragraph locality/distance, grounding status, prior/future direction, and
-overt clause-boundary evidence. The ranker is a small regularized linear
-scoring rule, not a neural network. It can only reorder candidate links that
-the grammar/evidence layer already generated; it cannot create a mention,
-bypass cataphora evidence gates, select an antecedent, or authorize execution.
+A compact symbolic ranker is fitted on GAP development labels only using
+pairwise preferences between each annotated positive and negative candidate.
+It uses explicit, inspectable features: recency, target grammatical-role
+evidence, paragraph locality/distance, grounding status, prior/future
+direction, and overt clause-boundary evidence. The ranker is a small
+regularized linear scoring rule, not a neural network. Its learned score is
+blended with the existing evidence-based priority rather than replacing it.
+It can only reorder candidate links that the grammar/evidence layer already
+generated; it cannot create a mention, bypass cataphora evidence gates, select
+an antecedent, or authorize execution.
 Validation is kept separate for model selection. The official GAP test split
 must remain closed to further tuning after its one-time final evaluation.
 
