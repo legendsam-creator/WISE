@@ -1,6 +1,7 @@
 name: WISE grammar composition MASC validation only
 
 on:
+  workflow_dispatch:
   push:
     branches:
       - research/grammar-composition-masc-validation
