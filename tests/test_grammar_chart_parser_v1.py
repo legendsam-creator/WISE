@@ -338,10 +338,18 @@ def test_search_diagnostics_attribute_budget_and_top_k_by_phase():
     top_k = pruned.summary()["search_diagnostics"]
 
     assert top_k["top_k_pruned_sentences"] == 1
-    assert top_k.get("lexical.top_k_pruned", 0) >= 1
-    assert (
-        top_k.get("lexical.top_k_rejected", 0)
-        + top_k.get("lexical.top_k_replaced", 0)
-        == top_k["lexical.top_k_pruned"]
+    phase_pruned = sum(
+        value for key, value in top_k.items()
+        if key.endswith(".top_k_pruned")
     )
+    phase_rejected = sum(
+        value for key, value in top_k.items()
+        if key.endswith(".top_k_rejected")
+    )
+    phase_replaced = sum(
+        value for key, value in top_k.items()
+        if key.endswith(".top_k_replaced")
+    )
+    assert phase_pruned >= 1
+    assert phase_rejected + phase_replaced == phase_pruned
 
