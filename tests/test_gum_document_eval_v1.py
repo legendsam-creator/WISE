@@ -93,8 +93,8 @@ def test_gum_loader_keeps_coreference_and_bridging_edges_separate(tmp_path):
     tsv_path = tmp_path / "_build" / "src" / "tsv" / "GUM_bio_sample.tsv"
     content = tsv_path.read_text(encoding="utf-8")
     content = content.replace(
-        "coref\\t1-1[1_2]",
-        "coref|bridge:entity-associative\\t1-1[1_2]|1-1[1_2]",
+        "coref\t1-1[1_2]",
+        "coref|bridge:entity-associative\t1-1[1_2]|1-1[1_2]",
     )
     tsv_path.write_text(content, encoding="utf-8")
 
