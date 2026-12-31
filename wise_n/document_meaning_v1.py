@@ -507,7 +507,7 @@ def compose_document(utterances: Sequence[UtteranceMeaning], *,
                     )
                     if same_paragraph:
                         local_candidates.append(row)
-                    elif role_score >= 0.08 or grounding_bonus:
+                    elif role_score >= 0.14 or grounding_bonus:
                         # Preserve salient earlier-paragraph mentions even when
                         # newer mentions would otherwise crowd them out.
                         row = row[:-1] + ("paragraph_memory",)
@@ -525,19 +525,19 @@ def compose_document(utterances: Sequence[UtteranceMeaning], *,
                 paragraph_focus_candidates = _sort_candidates(paragraph_focus_candidates)
                 background_candidates = _sort_candidates(background_candidates)
 
-                # Reserve three slots for local continuity and two for salient
-                # cross-paragraph discourse focus. Fill unused slots by score.
-                candidates = local_candidates[:3] + paragraph_focus_candidates[:2]
+                # Preserve the five strongest local candidates and reserve
+                # two slots for salient earlier-paragraph focus.
+                candidates = local_candidates[:5] + paragraph_focus_candidates[:2]
                 selected_ids = {row[3].mention_id for row in candidates}
-                if len(candidates) < 5:
+                if len(candidates) < 7:
                     remainder = [
                         row for row in (
-                            local_candidates[3:] + paragraph_focus_candidates[2:]
+                            local_candidates[5:] + paragraph_focus_candidates[2:]
                             + background_candidates
                         )
                         if row[3].mention_id not in selected_ids
                     ]
-                    candidates.extend(_sort_candidates(remainder)[:5 - len(candidates)])
+                    candidates.extend(_sort_candidates(remainder)[:7 - len(candidates)])
                 candidates = _sort_candidates(candidates)
 
                 for rank, (score, distance, target_u, target_m, role, same_paragraph, paragraph_distance, focus_kind) in enumerate(candidates, 1):
