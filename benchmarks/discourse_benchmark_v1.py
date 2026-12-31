@@ -1112,8 +1112,6 @@ def _evaluate_clause_links(
                 "bare_complement_clause_candidate": "ccomp",
                 "embedded_polar_question_candidate": "ccomp",
                 "infinitival_complement_candidate": "xcomp",
-                "purpose_clause_candidate": "advcl",
-                "adverbial_clause_candidate": "advcl",
                 "coordinate_clause_candidate": "conj",
                 "relative_clause_candidate": "acl",
             }.get(link.relation)
