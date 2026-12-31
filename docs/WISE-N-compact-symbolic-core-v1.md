@@ -77,13 +77,20 @@ without changing the `UtteranceMeaning.v1` contract:
 - Clause links connect matrix and embedded event frames for complement,
   infinitival, conditional, causal, concessive, temporal and coordinated
   clauses, plus overt-marker relative clauses. Fronted conditionals and
-  relative clauses are linked in matrix-to-subordinate direction. Bare
-  complements after selected reporting/attitude predicates remain weaker
-  hypotheses. Zero-relativizer object-gap clauses (for example, "the book I
-  read") are currently left unresolved: a development-only heuristic was
-  tested, produced too few correct links to justify its false positives, and
-  was removed. Connector-based attachments are never treated as verified
-  dependency parses.
+  relative clauses are linked in matrix-to-subordinate direction. Connector
+  gates now use POS, local event/subject evidence and predicate selection:
+  infinitival candidates need a verbal selector and verbal target; "as" as an
+  ADP needs a directly following subject-bearing clause; "whether" needs a
+  question/complement-taking matrix predicate; coordination requires event
+  endpoints with clause-argument evidence and rejects a nominal list followed
+  by "to" plus an infinitive while allowing a short fronted adjunct such as
+  "and in August left". Bare zero-marker complements are lower-confidence
+  hypotheses and require a recognized selector plus an independently
+  represented embedded subject between the events. Zero-relativizer object-gap
+  clauses (for example, "the book I read") remain unresolved: a heuristic was
+  tested on development data, generated too few correct links to justify its
+  false positives, and was removed. Connector-based attachments are never
+  treated as verified dependency parses.
 - Coreference candidates are built across the current document window from
   grounded antecedent mentions, pronoun class, entity type, recency and a
   small grammatical argument-family compatibility cue (subject versus
@@ -241,22 +248,28 @@ push-triggered tuning.
 
 ## Validation
 
-GitHub Actions run [#34](https://github.com/legendsam-creator/WISE/actions/runs/52930247290)
-completed successfully on commit `f2fe7354c62218b9c7761dbf4d3c2c798e4c90e5`:
+Latest validation on commit `a4aef7d5ee1725230587f87509bf66f2a1e27dca`:
 
-- 83 focused symbolic tests passed in 5.82 seconds under a 512 MiB
-  virtual-memory limit.
-- 350 repository regression tests passed in 18.53 seconds under a 2 GiB
-  virtual-memory limit.
+- [Discourse benchmark run #59](https://github.com/legendsam-creator/WISE/actions/runs/52939040684) completed successfully. The full GUM development split covered 30 documents and 1,575 sentences.
+- [Symbolic core run #97](https://github.com/legendsam-creator/WISE/actions/runs/52939040680) completed successfully: 102 focused symbolic tests passed in 5.45 seconds under a 512 MiB virtual-memory cap, and 373 repository regression tests passed in 17.04 seconds under a 2 GiB virtual-memory cap.
 
-The focused suite includes the document composer, clause-link direction,
-pronoun candidate and ambiguity policy, quote/speech-act separation, and
-prepared-document API integration. These are synthetic/unit and repository
-regression tests, not a held-out open-domain coreference accuracy benchmark.
+Development-split metrics:
 
-These are process virtual-address-space caps, not measured peak RSS or
-physical-RAM measurements. They are reproducible CI ceilings, not a guarantee
-for all host configurations.
-The existing morphology/context branch's SemCor benchmark is not a dependency
-of these fast symbolic tests. No score from the synthetic or rule-fixture tests
-should be interpreted as a general English-understanding accuracy estimate.
+| Task | Metric | Score |
+|---|---|---:|
+| Event-headed clause attachment | Precision | 0.3073 |
+| Event-headed clause attachment | Recall | 0.1616 |
+| Event-headed clause attachment | F1 | 0.2119 |
+| Pronoun antecedent candidates | Candidate recall | 0.4642 |
+| Pronoun antecedent candidates | Top-1 precision | 0.2880 |
+| Automatic pronoun selection | Selected links | 2 |
+| Automatic pronoun selection | Correct selected links | 2 |
+| Speech-act type | Accuracy | 0.9413 |
+| Quotation opening boundary | F1 | 0.6429 |
+| Quotation closing boundary | F1 | 0.5952 |
+
+The clause F1 is up from the earlier development baseline of 0.2034, primarily because the updated coordination and bare-complement gates reduce false attachments. Recall remains low: 1,307 eligible event-headed clause edges were missed, including 218 implicit relative-clause edges. The coreference result remains a low-coverage candidate resolver: only two links were selected across the scored pronoun set. Two correct selections are not evidence of broad or reliable reference resolution.
+
+Coreference scores use oracle GUM mention boundaries, so they are conditional on mention detection. The resolver's entity types are WISE train-fitted predictions, not gold test labels. Clause scoring covers only event-headed UD edges that can be aligned to WISE event frames; it is not a full constituent-tree or complete dependency-parsing score. These are development results, not final held-out test results. The official GUM test split has not been run and remains untouched until development rules are frozen.
+
+These are process virtual-address-space caps, not measured peak RSS or physical-RAM measurements. They are reproducible CI ceilings, not a guarantee for all host configurations. The existing morphology/context branch's SemCor benchmark is not a dependency of these fast symbolic tests. No score from synthetic or rule-fixture tests should be interpreted as a general English-understanding accuracy estimate.
