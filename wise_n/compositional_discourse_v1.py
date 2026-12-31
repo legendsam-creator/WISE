@@ -625,13 +625,18 @@ def _clause_links(
             )
         )
 
-    def event_subject_ids(event_id: str) -> set[str]:
+    def event_subject_mentions(event_id: str) -> dict[str, object]:
         event = event_by_id.get(event_id)
         return {
-            participant.mention_id for participant in (event.participants if event else ())
+            participant.mention_id: mention_by_id[participant.mention_id]
+            for participant in (event.participants if event else ())
             if (participant.grammatical_role or "").split(":", 1)[0]
             in {"nsubj", "csubj"}
+            and participant.mention_id in mention_by_id
         }
+
+    def event_subject_ids(event_id: str) -> set[str]:
+        return set(event_subject_mentions(event_id))
 
     for position, token in enumerate(rows):
         marker = _surface(token, meaning.text).casefold()
@@ -1026,9 +1031,40 @@ def _clause_links(
                     and adpositions_after_head
                 ):
                     continue
-            left_subjects = event_subject_ids(left[0])
-            right_subjects = event_subject_ids(right[0])
+            left_subject_mentions = event_subject_mentions(left[0])
+            right_subject_mentions = event_subject_mentions(right[0])
+            left_subjects = set(left_subject_mentions)
+            right_subjects = set(right_subject_mentions)
             shared_subjects = left_subjects.intersection(right_subjects)
+            shared_subject_supported = any(
+                mention.start < int(token.start)
+                and mention.end <= int(right[1].start)
+                for mention_id, mention in left_subject_mentions.items()
+                if mention_id in shared_subjects
+            )
+            independent_subject_supported = (
+                any(
+                    mention.end <= int(token.start)
+                    for mention in left_subject_mentions.values()
+                )
+                and any(
+                    int(token.end) <= mention.start < int(right[1].start)
+                    for mention in right_subject_mentions.values()
+                )
+            )
+            # A subordinate marker between the left event and coordinator
+            # means the nearest left event may belong to a different clause.
+            # Do not coordinate across that boundary merely because two event
+            # frames happen to be nearest in token order.
+            between_left = [
+                item for item in rows
+                if int(left[1].end) <= int(item.start) < int(token.start)
+            ]
+            if any(
+                str(getattr(item, "upos", "")).upper() == "SCONJ"
+                for item in between_left
+            ):
+                continue
             def has_clause_argument(event_id: str) -> bool:
                 event = event_by_id.get(event_id)
                 return bool(event and any(
@@ -1041,7 +1077,11 @@ def _clause_links(
             # Preserve an argument-supported coordination hypothesis when
             # subject annotations are absent or incomplete. Missing subject
             # structure lowers confidence; it does not erase a plausible link.
-            if not (shared_subjects or (left_subjects and right_subjects)):
+            if shared_subject_supported:
+                confidence = min(0.88, confidence + 0.18)
+            elif independent_subject_supported:
+                confidence = min(0.82, confidence + 0.12)
+            else:
                 confidence = min(confidence, 0.42)
 
         # Do not create an attachment across a hard punctuation boundary.
@@ -1076,8 +1116,8 @@ def _clause_links(
         link_evidence_ids = [evidence]
         if relation == "coordinate_clause_candidate":
             subject_evidence_kind = (
-                "shared_subject_inheritance" if shared_subjects
-                else "independent_clause_subjects" if (left_subjects and right_subjects)
+                "shared_subject_inheritance" if shared_subject_supported
+                else "independent_clause_subjects" if independent_subject_supported
                 else "subject_evidence_incomplete"
             )
             subject_evidence_value = ",".join(sorted(
