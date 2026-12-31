@@ -100,9 +100,13 @@ def test_candidate_features_encode_nominal_governor_context():
         argument_parent_pos="NOUN",
         argument_parent_relation="nsubj",
         argument_grandparent_relation="root",
+        argument_parent_children=("object|NOUN", "subject|PROPN"),
     )
     features = set(candidate_features(candidate))
     assert "argument_parent_pos=NOUN" in features
     assert "argument_parent_relation=subject" in features
     assert "argument_grandparent_relation=root" in features
     assert "path_parent=DOWN:NMOD|NOUN|subject" in features
+    assert "argument_parent_sibling=object|NOUN" in features
+    assert "argument_parent_sibling=subject|PROPN" in features
+    assert "governor_frame=NOUN|subject|object|NOUN,subject|PROPN" in features
