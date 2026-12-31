@@ -292,3 +292,82 @@ def test_contextual_model_abstains_on_lemma_absent_from_its_training_data():
         and item.source_id == zorbit.mention_id
         for item in meaning.relations
     )
+
+
+def test_passive_subject_is_not_mislabelled_as_active_agent_and_uses_masc_frame():
+    from benchmarks.human_authored_meaning_eval_v1 import (
+        GoldArgument, GoldPredicate, GoldSentence,
+    )
+
+    gold = GoldSentence(
+        source="MASC-CONLL/CoNLL-2008",
+        document_id="passive-training-document",
+        sentence_id="passive-sentence-1",
+        tokens=("The", "device", "was", "repaired", "by", "Nora"),
+        pos=("DT", "NN", "VBD", "VBN", "IN", "NNP"),
+        heads=(1, 3, 3, -1, 5, 3),
+        dependency_relations=("DET", "SBJ", "AUX", "ROOT", "CASE", "ADV"),
+        predicates=(
+            GoldPredicate(
+                token_index=3,
+                surface="repaired",
+                lemma="repair",
+                roleset="01",
+                arguments=(
+                    GoldArgument(
+                        role="ARG1",
+                        start_token=1,
+                        end_token=1,
+                        grammatical_relation="SBJ",
+                    ),
+                ),
+            ),
+        ),
+    )
+    role_frames = PredicateRoleFrameLearner(min_support_documents=1)
+    role_frames.fit_gold_sentences((gold,))
+    assert [
+        item.role for item in role_frames.candidates("repair", "nsubj:pass", "NOUN")
+    ] == ["ARG1"]
+    assert role_frames.candidates("repair", "nsubj", "NOUN") == ()
+
+    passive_sentence = ConlluSentence((
+        ConlluToken(1, "The", "the", "DET", "_", 2, "det"),
+        ConlluToken(2, "device", "device", "NOUN", "_", 4, "nsubj:pass"),
+        ConlluToken(3, "was", "be", "AUX", "Tense=Past", 4, "aux:pass"),
+        ConlluToken(4, "repaired", "repair", "VERB", "VerbForm=Part|Tense=Past", 0, "root"),
+        ConlluToken(5, "by", "by", "ADP", "_", 6, "case"),
+        ConlluToken(6, "Nora", "Nora", "PROPN", "_", 4, "obl:agent"),
+    ))
+    analyzer = EnglishLinguisticTransfer().fit(
+        (passive_sentence, passive_sentence, passive_sentence)
+    )
+    meaning = build_utterance_meaning_v2(
+        "The device was repaired by Nora",
+        analyzer,
+        role_frames=role_frames,
+    )
+    event = next(item for item in meaning.events if
+                 next(p.lemma for p in meaning.predicates if p.predicate_id == item.predicate_id) == "repair")
+    device_mentions = [
+        mention for mention in meaning.mentions if mention.surface == "device"
+    ]
+    assert device_mentions
+    device_mention_id = device_mentions[0].mention_id
+    device_roles = [
+        participant for participant in event.participants
+        if participant.mention_id == device_mention_id
+    ]
+    assert device_roles
+    assert all(item.grammatical_role == "nsubj:pass" for item in device_roles)
+    assert not any(
+        relation.label == "candidate_propbank_role:01:ARG0"
+        and relation.target_id == device_mention_id
+        for relation in meaning.relations
+    )
+    assert any(
+        relation.label == "candidate_propbank_role:01:ARG1"
+        and relation.target_id == device_mention_id
+        and relation.claim_status == "hypothesized"
+        for relation in meaning.relations
+    )
