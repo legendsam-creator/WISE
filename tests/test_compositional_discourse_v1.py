@@ -358,9 +358,10 @@ def test_subordinating_since_remains_a_causal_clause_candidate():
     meaning = _meaning(
         "u-since-clause",
         text,
+        unresolved_mentions=(("m-he-since", "He"), ("m-she-since", "she")),
         event_specs=(
-            ("e-worked2", "work", "worked", (), "asserted"),
-            ("e-arrived2", "arrive", "arrived", (), "asserted"),
+            ("e-worked2", "work", "worked", (("m-he-since", "nsubj"),), "asserted"),
+            ("e-arrived2", "arrive", "arrived", (("m-she-since", "nsubj"),), "asserted"),
         ),
     )
     document = compose_document([meaning], token_sequences=[_tokens(text)])
