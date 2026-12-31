@@ -209,6 +209,7 @@ def evaluate_validation(
             or len(missed) > max_errors_per_family
         )
         per_relation[relation] = summary
+    parser_summary = parser.summary()
     return {
         "schema": "WISE.MASCGrammarCompositionValidation.v1",
         "split": "validation",
@@ -224,11 +225,14 @@ def evaluate_validation(
         "test_split_used_for_selection": False,
         "raw_text_or_token_surfaces_in_report": False,
         "source_token_indices_are_zero_based": True,
-        "parser": parser.summary(),
+        "parser": parser_summary,
         "search_profile": {
-            "top_k_per_chart_cell": parser.top_k,
-            "max_chart_items_per_sentence": parser.max_chart_items,
-            "bounded": parser.top_k is not None or parser.max_chart_items is not None,
+            "top_k_per_chart_cell": parser_summary.get("top_k"),
+            "max_chart_items_per_sentence": parser_summary.get("max_chart_items"),
+            "bounded": (
+                parser_summary.get("top_k") is not None
+                or parser_summary.get("max_chart_items") is not None
+            ),
             "scores_cover_returned_forest_candidates_only": True,
         },
         "documents": {
