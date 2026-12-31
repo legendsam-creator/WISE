@@ -1711,6 +1711,22 @@ def _clause_links(
                 "finite", "present", "past", "third_person_singular",
             }
         )
+        following_finite_auxiliary = any(
+            str(getattr(item, "upos", "")).upper() == "AUX"
+            and (
+                "verbform=fin" in str(getattr(item, "morphology", "")).casefold()
+                or str(getattr(item, "morphology", "")).casefold()
+                in {"finite", "present", "past", "third_person_singular"}
+            )
+            and 0 < int(item.index) - int(target_token.index) <= 5
+            and not any(
+                str(getattr(between, "upos", "")).upper()
+                in {"VERB", "PUNCT", "CCONJ", "SCONJ"}
+                for between in rows
+                if int(target_token.index) < int(between.index) < int(item.index)
+            )
+            for item in rows
+        )
         is_participial = (
             str(getattr(target_token, "upos", "")).upper() == "VERB"
             and not explicitly_finite
@@ -1721,7 +1737,13 @@ def _clause_links(
                 or "gerund" in target_morphology
                 or (
                     target_morphology in {"", "unspecified"}
-                    and target_surface.endswith("ing")
+                    and (
+                        target_surface.endswith("ing")
+                        or (
+                            target_surface.endswith(("ed", "en"))
+                            and following_finite_auxiliary
+                        )
+                    )
                 )
             )
         )
