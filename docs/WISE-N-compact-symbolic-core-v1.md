@@ -35,6 +35,10 @@ The core reuses four independently developed components:
 
 The starter English rule pack covers selected, typed relations:
 
+- dependency-backed copular statements such as “The dog is an animal” (common-noun
+  subject → subclass relation) and “Fido is a dog” (proper-name subject → instance
+  relation), when both aligned concepts are grounded and the local clause is not
+  negated, modal or conditional;
 - subclass and instance inheritance;
 - transitive part/whole composition and inverse direction;
 - symmetry for coreference, synonymy and antonymy (not transitivity);
