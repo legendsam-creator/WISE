@@ -685,73 +685,83 @@ def build_utterance_meaning_v2(
         and (item.upos in _CONTENT_POS or item.upos == "X")
         for item in tokens
     )
+    def digest_value(digest, label: str, value: object) -> None:
+        digest.update(label.encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(repr(value).encode("utf-8"))
+        digest.update(b"\0")
+
+    def digest_mapping(digest, label: str, mapping: object) -> None:
+        """Hash fitted mappings in deterministic order without copying their full state."""
+        if not hasattr(mapping, "keys") or not hasattr(mapping, "__getitem__"):
+            return
+        for key in sorted(mapping.keys(), key=repr):
+            value = mapping[key]
+            digest_value(digest, f"{label}.key", key)
+            if hasattr(value, "keys") and hasattr(value, "__getitem__"):
+                for nested_key in sorted(value.keys(), key=repr):
+                    digest_value(
+                        digest, f"{label}.item",
+                        (nested_key, value[nested_key]),
+                    )
+            elif isinstance(value, (set, frozenset, list, tuple)):
+                for nested_value in sorted(value, key=repr):
+                    digest_value(digest, f"{label}.value", nested_value)
+            else:
+                digest_value(digest, f"{label}.value", value)
+
     analyzer_snapshot = getattr(
         analyzer, "_wise_english_meaning_snapshot_v1", None
     )
     if analyzer_snapshot is None:
-        def counter_mapping_snapshot(mapping: object) -> tuple:
-            if not isinstance(mapping, dict):
-                return ()
-            return tuple(sorted(
-                (
-                    (
-                        key,
-                        tuple(sorted(value.items()))
-                        if hasattr(value, "items") else tuple(sorted(value)),
-                    )
-                    for key, value in mapping.items()
-                ),
-                key=lambda item: repr(item[0]),
-            ))
+        analyzer_digest = hashlib.sha256()
+        digest_value(analyzer_digest, "schema", ENGLISH_MEANING_GRAPH_SCHEMA)
+        digest_value(
+            analyzer_digest, "wordnet_version",
+            getattr(graph, "version", "none"),
+        )
+        analyzer_training_sentences = int(getattr(analyzer, "training_sentences", 0))
+        analyzer_training_tokens = int(getattr(analyzer, "training_tokens", 0))
+        digest_value(analyzer_digest, "training_sentences", analyzer_training_sentences)
+        digest_value(analyzer_digest, "training_tokens", analyzer_training_tokens)
+
+        for name in ("form_pos", "lemma_pos", "root_pos", "edge_counts", "edge_totals",
+                     "verb_occurrences", "verb_relation_counts",
+                     "verb_relation_child_pos_counts", "verb_oblique_marker_counts",
+                     "verb_oblique_marker_totals"):
+            digest_mapping(analyzer_digest, f"analyzer.{name}", getattr(analyzer, name, {}))
 
         morphology = getattr(analyzer, "morphology", None)
-        morphology_state = (
-            getattr(morphology, "min_support", None),
-            getattr(morphology, "min_confidence", None),
-            getattr(morphology, "min_margin", None),
-            tuple(sorted(
-                (
-                    rule.surface_suffix, rule.lemma_suffix,
-                    rule.feature_family, rule.support,
-                )
-                for rule in getattr(morphology, "rules", ())
-            )),
-            counter_mapping_snapshot(getattr(morphology, "_exact_lemmas", {})),
-            tuple(sorted(
-                (
-                    (key, tuple(sorted(values)))
-                    for key, values in getattr(morphology, "_pairs", {}).items()
-                ),
-                key=lambda item: repr(item[0]),
-            )),
+        morphology_rule_count = len(getattr(morphology, "rules", ()))
+        for name in ("min_support", "min_confidence", "min_margin"):
+            digest_value(
+                analyzer_digest, f"morphology.{name}",
+                getattr(morphology, name, None),
+            )
+        morphology_rules = sorted(
+            (
+                rule.surface_suffix, rule.lemma_suffix,
+                rule.feature_family, rule.support,
+            )
+            for rule in getattr(morphology, "rules", ())
         )
-        analyzer_state = (
-            int(getattr(analyzer, "training_sentences", 0)),
-            int(getattr(analyzer, "training_tokens", 0)),
-            counter_mapping_snapshot(getattr(analyzer, "form_pos", {})),
-            counter_mapping_snapshot(getattr(analyzer, "lemma_pos", {})),
-            tuple(sorted(getattr(analyzer, "root_pos", {}).items())),
-            tuple(sorted(getattr(analyzer, "edge_counts", {}).items(), key=repr)),
-            tuple(sorted(getattr(analyzer, "edge_totals", {}).items(), key=repr)),
-            tuple(sorted(getattr(analyzer, "verb_occurrences", {}).items())),
-            tuple(sorted(getattr(analyzer, "verb_relation_counts", {}).items())),
-            tuple(sorted(getattr(analyzer, "verb_relation_child_pos_counts", {}).items())),
-            tuple(sorted(getattr(analyzer, "verb_oblique_marker_counts", {}).items())),
-            tuple(sorted(getattr(analyzer, "verb_oblique_marker_totals", {}).items())),
-            morphology_state,
+        for rule in morphology_rules:
+            digest_value(analyzer_digest, "morphology.rule", rule)
+        digest_mapping(
+            analyzer_digest, "morphology.exact_lemmas",
+            getattr(morphology, "_exact_lemmas", {}),
         )
-        analyzer_fingerprint = hashlib.sha256(
-            repr((
-                ENGLISH_MEANING_GRAPH_SCHEMA,
-                getattr(graph, "version", "none"),
-                analyzer_state,
-            )).encode("utf-8")
-        ).hexdigest()[:24]
+        digest_mapping(
+            analyzer_digest, "morphology.pairs",
+            getattr(morphology, "_pairs", {}),
+        )
+
+        analyzer_fingerprint = analyzer_digest.hexdigest()[:24]
         analyzer_snapshot = (
             analyzer_fingerprint,
-            analyzer_state[0],
-            analyzer_state[1],
-            len(morphology_state[3]),
+            analyzer_training_sentences,
+            analyzer_training_tokens,
+            morphology_rule_count,
         )
         setattr(analyzer, "_wise_english_meaning_snapshot_v1", analyzer_snapshot)
 
@@ -782,51 +792,34 @@ def build_utterance_meaning_v2(
             sense_disambiguator, "_wise_sense_model_snapshot_v1", None
         )
         if semcor_snapshot is None:
-            def sense_counter_snapshot(mapping: object) -> tuple:
-                if not isinstance(mapping, dict):
-                    return ()
-                return tuple(sorted(
-                    (
-                        (
-                            key,
-                            tuple(sorted(value.items()))
-                            if hasattr(value, "items") else tuple(sorted(value)),
-                        )
-                        for key, value in mapping.items()
-                    ),
-                    key=lambda item: repr(item[0]),
-                ))
-
-            sense_model_state = (
-                float(getattr(sense_disambiguator, "alpha", 0.0)),
-                sense_counter_snapshot(semcor_sense_counts),
-                sense_counter_snapshot(getattr(sense_disambiguator, "feature_counts", {})),
-                tuple(sorted(getattr(sense_disambiguator, "feature_totals", {}).items(), key=repr)),
-                sense_counter_snapshot(getattr(sense_disambiguator, "document_feature_counts", {})),
-                tuple(sorted(getattr(sense_disambiguator, "document_feature_totals", {}).items(), key=repr)),
-                sense_counter_snapshot(getattr(sense_disambiguator, "global_document_feature_counts", {})),
-                tuple(sorted(getattr(sense_disambiguator, "global_document_totals", {}).items(), key=repr)),
-                sense_counter_snapshot(getattr(sense_disambiguator, "genre_sense_counts", {})),
-                tuple(sorted(getattr(sense_disambiguator, "genre_document_totals", {}).items(), key=repr)),
-                sense_counter_snapshot(getattr(sense_disambiguator, "genre_feature_counts", {})),
-                sense_counter_snapshot(getattr(sense_disambiguator, "genre_sense_feature_counts", {})),
-                tuple(sorted(
-                    (
-                        (key, tuple(sorted(values)))
-                        for key, values in getattr(sense_disambiguator, "vocabularies", {}).items()
-                    ),
-                    key=lambda item: repr(item[0]),
-                )),
-                tuple(sorted(getattr(sense_disambiguator, "training_keys", ()), key=repr)),
-                tuple(sorted(getattr(sense_disambiguator, "fit_stats", {}).items())),
+            semcor_digest = hashlib.sha256()
+            digest_value(semcor_digest, "schema", "WISE.SparseSenseDisambiguator.v1")
+            digest_value(
+                semcor_digest, "wordnet_version",
+                getattr(graph, "version", "none"),
             )
-            semcor_state_fingerprint = hashlib.sha256(
-                repr((
-                    "WISE.SparseSenseDisambiguator.v1",
-                    getattr(graph, "version", "none"),
-                    sense_model_state,
-                )).encode("utf-8")
-            ).hexdigest()[:24]
+            digest_value(
+                semcor_digest, "alpha",
+                float(getattr(sense_disambiguator, "alpha", 0.0)),
+            )
+            for name in (
+                "sense_counts", "feature_counts", "feature_totals",
+                "document_feature_counts", "document_feature_totals",
+                "global_document_feature_counts", "global_document_totals",
+                "genre_sense_counts", "genre_document_totals",
+                "genre_feature_counts", "genre_sense_feature_counts",
+                "vocabularies", "fit_stats",
+            ):
+                digest_mapping(
+                    semcor_digest, f"semcor.{name}",
+                    getattr(sense_disambiguator, name, {}),
+                )
+            for training_key in sorted(
+                getattr(sense_disambiguator, "training_keys", ()), key=repr
+            ):
+                digest_value(semcor_digest, "semcor.training_key", training_key)
+
+            semcor_state_fingerprint = semcor_digest.hexdigest()[:24]
             model_training_examples = sum(
                 sum(counts.values()) for counts in semcor_sense_counts.values()
             )
@@ -848,13 +841,15 @@ def build_utterance_meaning_v2(
         scoring_parameters = tuple(sorted(
             (sense_model_parameters or {}).items(), key=lambda item: item[0]
         ))
-        semcor_model_fingerprint = hashlib.sha256(
-            repr((
-                "WISE.SparseSenseDisambiguator.Scoring.v1",
-                semcor_state_fingerprint,
-                scoring_parameters,
-            )).encode("utf-8")
-        ).hexdigest()[:24]
+        scoring_digest = hashlib.sha256()
+        digest_value(
+            scoring_digest, "scoring_schema",
+            "WISE.SparseSenseDisambiguator.Scoring.v1",
+        )
+        digest_value(scoring_digest, "model_state", semcor_state_fingerprint)
+        for key, value in scoring_parameters:
+            digest_value(scoring_digest, f"scoring_parameter.{key}", value)
+        semcor_model_fingerprint = scoring_digest.hexdigest()[:24]
         semcor_model_evidence_id = add_evidence(
             "semcor_context_model_snapshot",
             f"training_lemma_pos_pairs={semcor_training_lemma_pos_pairs};"
