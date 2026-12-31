@@ -74,6 +74,14 @@ discontinuous arguments, spans longer than five tokens, or predicate senses.
 Scores remain uncalibrated and are not automatically accepted into WISE's
 meaning graph. The reserved test documents are counted but never evaluated.
 
+**Initial validation result: reject the exhaustive-span classifier as a useful role model.** The POS detector proposed 340 predicates against 525 gold predicates (95.59% precision, 61.90% recall). It generated 28,036 spans. The candidate space covered 511 unique gold predicate-role spans (49.71% of the 1,028 annotated argument spans); 351 gold arguments belonged to missed predicates, and 44 annotations contained the predicate token. No gold span exceeded the five-token limit.
+
+With a fixed uniform class prior to counter the 546,560-to-10,085 training imbalance between `NO_ROLE` and positive roles, the model achieved 94.93% candidate accuracy but only 0.45% conditional macro role F1. Exact predicate-role-span F1 was **3.40%** (20 correct of 664 predicted against 511 gold spans). It predicted only A0/A1 with any frequency; A2 and adjunct recall remained zero. The high candidate accuracy is dominated by the many negative span proposals and is not a useful semantic score. The balanced-prior adjustment did not solve the feature/generalization problem. Keep this as a negative baseline, not a WISE integration.
+
+### Chart-parser phrase candidate follow-up
+
+A second candidate source now uses the WISE grammar chart parser rather than enumerating every contiguous span. The parser is induced from training documents only; its own lexical POS proposals identify predicate candidates, and its phrase forest proposes argument spans. The semantic role classifier sees only these proposed spans and lexical/category/distance features. It does not receive gold argument boundaries, gold argument heads, gold dependency paths, or gold POS at validation time. Its validation gate is wired into CI with bounded chart search (top-k 4, 20,000 chart items, 80 tokens). Results are pending; this experiment will be retained only if exact span metrics and candidate coverage justify it.
+
 ## Earlier rejected experiments
 
 A simple predicate-sense Naive Bayes baseline achieved 27.24% top-1 accuracy and 7.28% macro F1 over 525 validation predicates. Although 87.81% of validation predicate-sense instances had an exact lemma/roleset pair represented in training, accuracy on seen pairs was only 31.02%; unseen-sense accuracy was 0%. It is not used to condition semantic-role predictions.
