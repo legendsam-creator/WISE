@@ -393,6 +393,7 @@ def meaning_from_gold(sentence: GoldSentence) -> UtteranceMeaning:
                 kind="propbank_roleset",
                 source="MASC-CONLL/CoNLL-2008",
                 confidence=1.0,
+                evidence_ids=(predicate_evidence_id,),
             ),),
             selected_sense_id=candidate_id,
             status="resolved",
