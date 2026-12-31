@@ -277,9 +277,9 @@ class GrammarChartParser:
                     if not left_cell or not right_cell:
                         continue
                     for left_symbol, left_alternatives in left_cell.items():
-                        for right_symbol, rules in self.binary_by_left.get(left_symbol,()):
-                            right_alternatives = right_cell.get(right_symbol)
-                            if not right_alternatives:
+                        for right_symbol, right_alternatives in right_cell.items():
+                            rules = self.binary.get((left_symbol, right_symbol), ())
+                            if not rules:
                                 continue
                             for left in tuple(left_alternatives):
                                 for right in tuple(right_alternatives):
