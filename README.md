@@ -324,3 +324,18 @@ entity combinations, but uses the same nine relation labels as training.
 The benchmark does not establish broad open-domain English understanding.
 
 See [the v1.8 linguistic connection integration design](docs/WISE-N-v1.8-linguistic-connection-integration.md).
+
+
+---
+
+# WISE-N — meaning-centred understanding roadmap
+
+The next research programme moves from lexical and relation recognition toward explicit, evidence-carrying interpretations of complete utterances. Its stages cover a shared utterance-meaning graph, predicate/participant grounding, compositional semantics, discourse, evidence-carrying reasoning and independent generalisation.
+
+The first non-executable meaning-graph contract, WISE.UtteranceMeaning.v1, is under research on the utterance-meaning branch. It preserves entity mentions, predicates, event frames, participant roles, scope operators, discourse links, alternative readings and unresolved spans. It does not parse text or claim broad language understanding by itself.
+
+- Roadmap: docs/WISE-N-research-roadmap.md
+- Representation contract: docs/WISE-N-utterance-meaning-v1.md
+- Wiki-ready roadmap page: wiki/Research-Roadmap.md
+
+The repository copy is prepared for the GitHub Wiki, but the connected GitHub tools used for this change do not expose Wiki-page editing. The Wiki itself must be updated separately from the supplied page.
