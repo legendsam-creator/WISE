@@ -106,7 +106,7 @@ def _prf(predicted: set[tuple], gold: set[tuple]) -> dict:
 
 
 def _model_candidate_links(text: str, analyzer: EnglishLinguisticTransfer,
-                           identifier: str) -> tuple[tuple[int, int, int, int, int], ...]:
+                           identifier: str) -> dict:
     meaning = build_utterance_meaning_v2(
         text, analyzer, utterance_id=f"gap-{identifier}"
     )
@@ -119,7 +119,10 @@ def _model_candidate_links(text: str, analyzer: EnglishLinguisticTransfer,
         source = mentions[link.source_mention_id]
         target = mentions[link.target_mention_id]
         output.append((source.start, source.end, target.start, target.end, link.rank))
-    return tuple(output)
+    return {
+        "mention_spans": tuple((item.start, item.end) for item in meaning.mentions),
+        "links": tuple(output),
+    }
 
 
 def evaluate(records: Iterable[dict],
@@ -138,8 +141,11 @@ def evaluate(records: Iterable[dict],
     for record in records:
         row_count += 1
         identifier = str(record["id"])
-        links = tuple(candidate_provider(record["text"], identifier))
+        model_output = candidate_provider(record["text"], identifier)
+        mention_spans = set(tuple(span) for span in model_output["mention_spans"])
+        links = tuple(model_output["links"])
         pronoun_span = tuple(record["pronoun_span"])
+        source_detected = pronoun_span in mention_spans
         source_links = [
             link for link in links
             if (link[0], link[1]) == pronoun_span
@@ -148,13 +154,16 @@ def evaluate(records: Iterable[dict],
         pronoun = str(record["pronoun"]).casefold()
         stats = pronoun_forms[pronoun]
         stats["examples"] += 1
-        if not source_links:
+        if not source_detected:
             source_span_missing += 1
-            source_abstained += 1
             stats["source_not_detected"] += 1
         else:
-            source_with_any_candidate += 1
             stats["source_detected"] += 1
+        if source_links:
+            source_with_any_candidate += 1
+        else:
+            source_abstained += 1
+            stats["abstained"] += 1
 
         row_gold = set()
         row_predicted = set()
@@ -187,8 +196,6 @@ def evaluate(records: Iterable[dict],
             elif source_links:
                 source_only_wrong += 1
                 stats["only_wrong_candidates"] += 1
-        if not source_links:
-            stats["abstained"] += 1
         if record["a_coref"] and record["b_coref"]:
             both_true += 1
         if not record["a_coref"] and not record["b_coref"]:
