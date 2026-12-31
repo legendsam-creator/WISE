@@ -701,12 +701,21 @@ def run(
     wordnet_path: Path,
 ) -> dict:
     started = time.perf_counter()
+    peak_memory_by_stage: dict[str, float] = {}
+
+    def record_peak(stage: str) -> None:
+        peak_memory_by_stage[stage] = round(
+            resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 2
+        )
+
     masc_archive_diagnostics: dict = {}
     sentences = _load_masc_archive(masc_archive, masc_archive_diagnostics)
+    record_peak("after_masc_archive_load")
 
     semcor_splits, semcor_model_stats, semcor_train_lemmas = (
         _load_semcor_model_splits(semcor_archive)
     )
+    record_peak("after_semcor_split_load")
     ud_sentences = read_conllu(ud_train)
     if not ud_sentences:
         raise ValueError("pinned UD English Web Treebank training split is empty")
@@ -716,10 +725,12 @@ def run(
     integrity = graph.integrity_report()
     if integrity["senses_missing_synset"] or integrity["synset_relations_missing_target"]:
         raise ValueError("Open English WordNet failed graph integrity validation")
+    record_peak("after_wordnet_and_ud_load")
     analyzer = EnglishLinguisticTransfer(graph=graph).fit(ud_sentences)
     sense_model, sense_parameters, sense_training_report = _fit_semcor_context_model(
         semcor_splits, graph
     )
+    record_peak("after_semcor_model_fit")
     semcor_document_split = semcor_model_stats["split"]
     # The fitted model contains aggregated training statistics. Retain only
     # held-out test examples after training and parameter selection.
@@ -731,6 +742,7 @@ def run(
         sentences, analyzer, sense_disambiguator=sense_model,
         sense_model_parameters=sense_parameters,
     )
+    record_peak("after_masc_graph_evaluation")
     del sentences, ud_sentences
     gc.collect()
 
@@ -741,6 +753,7 @@ def run(
         semcor_splits, graph, sense_model, sense_parameters,
         semcor_train_lemmas,
     )
+    record_peak("after_semcor_heldout_evaluation")
     del semcor_splits, semcor_train_lemmas, sense_model, analyzer
     gc.collect()
     return {
@@ -756,6 +769,7 @@ def run(
             "semcor_split": semcor_model_stats["split"],
             "elapsed_seconds": round(time.perf_counter() - started, 3),
             "peak_rss_mib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024,
+            "peak_rss_by_stage_mib": peak_memory_by_stage,
         },
         "masc_predicate_argument_graph": masc_report,
         "semcor_lexical_sense_graph": semcor_report,
