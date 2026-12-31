@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from benchmarks.evaluate_grammar_chart_parser_v1 import load_archive
 from wise_n.semantic_role_labeler_v1 import (
-    NO_ROLE, RoleCandidate, SemanticRoleLabeler, _dependency_path,
+    NO_ROLE, SemanticRoleLabeler, _role_candidate,
 )
 
 
@@ -66,20 +66,7 @@ def evaluate(model, rows):
                     skipped["conflicting_gold_labels"] += 1
                     continue
                 gold = next(iter(labels)) if labels else NO_ROLE
-                path = _dependency_path(
-                    predicate.token_index, child, sentence.heads,
-                    sentence.dependency_relations,
-                )
-                candidate = RoleCandidate(
-                    predicate_lemma=predicate.lemma,
-                    predicate_pos=sentence.pos[predicate.token_index],
-                    argument_lemma=sentence.tokens[child].casefold(),
-                    argument_pos=sentence.pos[child],
-                    grammatical_relation=sentence.dependency_relations[child],
-                    token_distance=child - predicate.token_index,
-                    direction="left" if child < predicate.token_index else "right",
-                    dependency_path=path,
-                )
+                candidate = _role_candidate(sentence, predicate, child)
                 prediction = model.predict(candidate).top_role
                 confusion[gold][prediction] += 1
                 counts["candidates"] += 1
