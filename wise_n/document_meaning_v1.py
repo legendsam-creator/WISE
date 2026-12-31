@@ -104,6 +104,7 @@ class DocumentMeaning:
     quote_boundaries: tuple[QuoteBoundary, ...]
     evidence: tuple[MeaningEvidence, ...]
     schema: str = SCHEMA
+    utterance_spans: tuple[tuple[str, int, int], ...] = ()
 
     def __post_init__(self) -> None:
         if self.schema != SCHEMA:
@@ -115,8 +116,30 @@ class DocumentMeaning:
         utterance_map = {item.utterance_id: item for item in self.utterances}
         if len(utterance_map) != len(self.utterances):
             raise ValueError("document utterance IDs must be unique")
-        if self.text != "\n".join(item.text for item in self.utterances):
-            raise ValueError("document text must be the ordered utterance texts joined by newlines")
+        spans = self.utterance_spans
+        if not spans:
+            cursor = 0
+            derived = []
+            for item in self.utterances:
+                derived.append((item.utterance_id, cursor, cursor + len(item.text)))
+                cursor += len(item.text) + 1
+            if self.text != "\n".join(item.text for item in self.utterances):
+                raise ValueError("legacy document text must join utterances with newlines")
+            spans = tuple(derived)
+            object.__setattr__(self, "utterance_spans", spans)
+        if len(spans) != len(self.utterances):
+            raise ValueError("every utterance must have exactly one source span")
+        previous_end = -1
+        for (utterance_id, start, end), item in zip(spans, self.utterances):
+            if utterance_id != item.utterance_id:
+                raise ValueError("utterance source spans must follow document order")
+            if (isinstance(start, bool) or not isinstance(start, int)
+                    or isinstance(end, bool) or not isinstance(end, int)
+                    or not 0 <= start < end <= len(self.text)):
+                raise ValueError("utterance source span is outside document text")
+            if start < previous_end or self.text[start:end] != item.text:
+                raise ValueError("utterance source span does not match exact source text")
+            previous_end = end
         evidence_map = {item.evidence_id: item for item in self.evidence}
         if len(evidence_map) != len(self.evidence):
             raise ValueError("document evidence IDs must be unique")
@@ -229,7 +252,16 @@ class DocumentMeaning:
                 MeaningEvidence(**item) for item in value.get("evidence", ())
             ),
             schema=value.get("schema", SCHEMA),
+            utterance_spans=tuple(
+                tuple(item) for item in value.get("utterance_spans", ())
+            ),
         )
+
+    def source_span_for_utterance(self, utterance_id: str) -> tuple[int, int]:
+        for item_id, start, end in self.utterance_spans:
+            if item_id == utterance_id:
+                return start, end
+        raise KeyError(f"unknown utterance_id: {utterance_id}")
 
 
 _ROLE_PROMINENCE = {
@@ -541,7 +573,9 @@ def compose_document(utterances: Sequence[UtteranceMeaning], *,
                      paragraph_breaks: Sequence[int] = (),
                      candidate_budget: int = 7,
                      candidate_ranker: dict | None | bool = None,
-                     offline_diagnostics: bool = False) -> DocumentMeaning:
+                     offline_diagnostics: bool = False,
+                     source_text: str | None = None,
+                     utterance_spans: Sequence[tuple[int, int]] | None = None) -> DocumentMeaning:
     """Compose utterance graphs into a document graph with candidate-only links.
 
     The default device path is capped at seven candidates. Larger budgets are
@@ -581,12 +615,37 @@ def compose_document(utterances: Sequence[UtteranceMeaning], *,
         raise ValueError("document composition requires at least one utterance")
     if len({item.utterance_id for item in items}) != len(items):
         raise ValueError("utterance IDs must be unique within a document")
-    text_parts, offsets, cursor = [], {}, 0
-    for item in items:
-        offsets[item.utterance_id] = cursor
-        text_parts.append(item.text)
-        cursor += len(item.text) + 1
-    document_text = "\n".join(text_parts)
+    if (source_text is None) != (utterance_spans is None):
+        raise ValueError("source_text and utterance_spans must be supplied together")
+    if source_text is None:
+        text_parts, offsets, cursor = [], {}, 0
+        span_rows = []
+        for item in items:
+            offsets[item.utterance_id] = cursor
+            span_rows.append((item.utterance_id, cursor, cursor + len(item.text)))
+            text_parts.append(item.text)
+            cursor += len(item.text) + 1
+        document_text = "\n".join(text_parts)
+    else:
+        if not isinstance(source_text, str):
+            raise TypeError("source_text must be a string")
+        if len(utterance_spans) != len(items):
+            raise ValueError("utterance_spans must match the utterance count")
+        offsets, span_rows = {}, []
+        previous_end = -1
+        for item, span in zip(items, utterance_spans):
+            if (not isinstance(span, (tuple, list)) or len(span) != 2
+                    or any(isinstance(value, bool) or not isinstance(value, int) for value in span)):
+                raise ValueError("each utterance span must be an integer [start, end) pair")
+            start, end = span
+            if not 0 <= start < end <= len(source_text) or start < previous_end:
+                raise ValueError("utterance source spans must be ordered, non-overlapping and in range")
+            if source_text[start:end] != item.text:
+                raise ValueError("utterance text does not match its exact source span")
+            offsets[item.utterance_id] = start
+            span_rows.append((item.utterance_id, start, end))
+            previous_end = end
+        document_text = source_text
     breaks = tuple(paragraph_breaks)
     if any(isinstance(item, bool) or not isinstance(item, int) for item in breaks):
         raise ValueError("paragraph breaks must be integer utterance indices")
@@ -833,4 +892,5 @@ def compose_document(utterances: Sequence[UtteranceMeaning], *,
         discourse_references=tuple(references),
         speech_acts=tuple(acts), quote_boundaries=tuple(quotes),
         evidence=tuple(evidence),
+        utterance_spans=tuple(span_rows),
     )
