@@ -440,6 +440,64 @@ def _store_split_summary(store: LearningStore) -> dict[str, dict[str, dict[str, 
 
 
 
+def _coreference_confidence_threshold_sweep(
+    adapter: SparseCategoricalCorpusAdapter,
+    model: Mapping[str, Any],
+    examples: tuple[LearningExperience, ...],
+) -> list[dict[str, Any]]:
+    """Measure precision/coverage trade-offs without selecting a threshold."""
+    candidate_thresholds = sorted({
+        float(adapter.min_confidence), 0.60, 0.65, 0.70, 0.75, 0.80, 0.85, 0.90, 0.95,
+    })
+    output = []
+    gold_positive = sum(bool(item.target.get("coreferent")) for item in examples)
+    gold_negative = len(examples) - gold_positive
+    for threshold in candidate_thresholds:
+        candidate = SparseCategoricalCorpusAdapter(
+            name=adapter.name,
+            objective=adapter.objective,
+            min_support_documents=adapter.min_support_documents,
+            min_confidence=threshold,
+            min_margin=adapter.min_margin,
+            alpha=adapter.alpha,
+        )
+        answered = correct = true_positive = false_positive = true_negative = 0
+        for item in examples:
+            prediction = candidate.predict(dict(model), item.inputs)
+            if prediction is None:
+                continue
+            answered += 1
+            gold = bool(item.target.get("coreferent"))
+            predicted = bool(prediction.get("coreferent"))
+            correct += predicted == gold
+            if gold and predicted:
+                true_positive += 1
+            elif not gold and predicted:
+                false_positive += 1
+            elif not gold and not predicted:
+                true_negative += 1
+        output.append({
+            "min_confidence": threshold,
+            "min_margin": adapter.min_margin,
+            "examples": len(examples),
+            "answered": answered,
+            "coverage": answered / len(examples) if examples else 0.0,
+            "selective_accuracy": correct / answered if answered else 0.0,
+            "positive_precision": (
+                true_positive / (true_positive + false_positive)
+                if true_positive + false_positive else 0.0
+            ),
+            "positive_recall": true_positive / gold_positive if gold_positive else 0.0,
+            "negative_recall": true_negative / gold_negative if gold_negative else 0.0,
+            "true_positive": true_positive,
+            "false_positive": false_positive,
+            "false_negative_or_abstained_positive": gold_positive - true_positive,
+            "true_negative": true_negative,
+            "threshold_selected": False,
+        })
+    return output
+
+
 def _sparse_categorical_validation_diagnostics(
     adapter: SparseCategoricalCorpusAdapter,
     model: Mapping[str, Any],
@@ -544,6 +602,11 @@ def _sparse_categorical_validation_diagnostics(
         ),
         "per_label": per_label,
         "answered_confusion_pairs_top40": confusion_pairs,
+        **({
+            "confidence_threshold_sweep": _coreference_confidence_threshold_sweep(
+                adapter, model, examples,
+            )
+        } if adapter.objective == "coreference_link" else {}),
         "training_exact_feature_signature_count": len(feature_signatures),
         "training_exact_feature_signature_collision_count": len(collision_signatures),
         "training_examples_in_colliding_signatures": sum(

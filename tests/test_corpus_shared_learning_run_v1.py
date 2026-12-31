@@ -85,6 +85,55 @@ def test_sparse_categorical_diagnostics_expose_coverage_without_feature_values()
                for item in result["per_label"])
 
 
+def test_coreference_threshold_sweep_reports_tradeoffs_without_selecting():
+    train = (
+        _experience("coref-train-pos-a", "coreference_link",
+                    {"features": ["pair=linked", "source=pronoun"]},
+                    {"coreferent": True}, "train-pos-a"),
+        _experience("coref-train-pos-b", "coreference_link",
+                    {"features": ["pair=linked", "source=pronoun"]},
+                    {"coreferent": True}, "train-pos-b"),
+        _experience("coref-train-neg-a", "coreference_link",
+                    {"features": ["pair=unlinked", "source=pronoun"]},
+                    {"coreferent": False}, "train-neg-a"),
+        _experience("coref-train-neg-b", "coreference_link",
+                    {"features": ["pair=unlinked", "source=pronoun"]},
+                    {"coreferent": False}, "train-neg-b"),
+    )
+    development = (
+        _experience("coref-dev-pos", "coreference_link",
+                    {"features": ["pair=linked", "source=pronoun"]},
+                    {"coreferent": True}, "dev-pos", "dev"),
+        _experience("coref-dev-neg", "coreference_link",
+                    {"features": ["pair=unlinked", "source=pronoun"]},
+                    {"coreferent": False}, "dev-neg", "dev"),
+        _experience("coref-dev-ambiguous", "coreference_link",
+                    {"features": ["source=pronoun"]},
+                    {"coreferent": False}, "dev-ambiguous", "dev"),
+    )
+    adapter = SparseCategoricalCorpusAdapter(
+        name="document-coreference-link-v1",
+        objective="coreference_link",
+        min_support_documents=1,
+        min_confidence=0.51,
+        min_margin=0.0,
+    )
+    model = adapter.fit(train)
+    result = _sparse_categorical_validation_diagnostics(
+        adapter, model, development, train,
+    )
+    sweep = result["confidence_threshold_sweep"]
+
+    assert sweep
+    assert sweep[0]["min_confidence"] == 0.51
+    assert sweep[0]["threshold_selected"] is False
+    assert sweep[0]["examples"] == len(development)
+    assert all(0.0 <= item["coverage"] <= 1.0 for item in sweep)
+    assert all(0.0 <= item["positive_precision"] <= 1.0 for item in sweep)
+    assert all(0.0 <= item["positive_recall"] <= 1.0 for item in sweep)
+    assert "pair=linked" not in str(result)
+
+
 def test_stable_masc_document_split_is_reproducible_and_valid():
     first = stable_document_split("MASC", "written/110CYL067.conll")
     second = stable_document_split("MASC", "written/110CYL067.conll")
