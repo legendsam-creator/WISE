@@ -762,6 +762,8 @@ def _sense_mapping_status(raw_value: str, sense_map: dict[str, dict]) -> str:
     explicit_only = True
     for value in values:
         if value in sense_map:
+            if sense_map[value].get("label_kind") == "collocation":
+                continue
             matched += 1
             explicit_only = False
             continue
@@ -809,6 +811,7 @@ def _parse_iaa(files: dict[str, bytes]) -> dict:
     sentence_indexes, sentence_index_load_diagnostics = _sentence_index_catalog(files)
     sentence_index_join_diagnostics = Counter()
     special, masi_scores = Counter(), []
+    sense_mapping_statuses = Counter()
     masi_exact = masi_disjoint = 0
     table_files = Counter()
     for path, raw in files.items():
@@ -856,6 +859,10 @@ def _parse_iaa(files: dict[str, bytes]) -> dict:
                     continue
                 left, left_kinds = _mapped_labels(row[-2], sense_map)
                 right, right_kinds = _mapped_labels(row[-1], sense_map)
+                left_status = _sense_mapping_status(row[-2], sense_map)
+                right_status = _sense_mapping_status(row[-1], sense_map)
+                sense_mapping_statuses[left_status] += 1
+                sense_mapping_statuses[right_status] += 1
                 if not left or not right:
                     diagnostics["masi_rows_with_missing_vote"] += 1
                     continue
@@ -875,6 +882,9 @@ def _parse_iaa(files: dict[str, bytes]) -> dict:
                         "label_set": sorted(set(labels)), "label_kind": label_kind,
                         "source_path": path, "lemma": lemma, "round": round_id,
                         "item_index": item_ordinal, "rater_identity_linked": len(raters) == 2,
+                        "sense_mapping_status": (
+                            left_status if rater == ids[0] else right_status
+                        ),
                     }
                     if sentence_entry is not None:
                         vote.update(_sentence_index_fields(sentence_entry, item_ordinal))
@@ -933,6 +943,8 @@ def _parse_iaa(files: dict[str, bytes]) -> dict:
                     diagnostics["missing_vote_cells"] += 1
                     continue
                 mapped_labels, kinds = _mapped_labels(raw_label, sense_map)
+                mapping_status = _sense_mapping_status(raw_label, sense_map)
+                sense_mapping_statuses[mapping_status] += 1
                 if not mapped_labels:
                     diagnostics["unparsed_vote_cells"] += 1
                     continue
@@ -948,6 +960,7 @@ def _parse_iaa(files: dict[str, bytes]) -> dict:
                     "raw_masc_sense_ids": [x.strip() for x in re.split(r"[,;]", raw_label.strip().strip("{}[]")) if x.strip()],
                     "source_path": path, "lemma": lemma, "round": round_id,
                     "item_index": item_ordinal, "rater_identity_linked": linked,
+                    "sense_mapping_status": mapping_status,
                 }
                 if sentence_entry is not None:
                     vote.update(_sentence_index_fields(sentence_entry, item_ordinal))
@@ -982,6 +995,7 @@ def _parse_iaa(files: dict[str, bytes]) -> dict:
         "iaa_files_by_round": dict(table_files),
         "rater_identity_linked_vote_count": sum(bool(x.get("rater_identity_linked")) for x in votes),
         "unlinked_rater_slot_vote_count": sum(not bool(x.get("rater_identity_linked")) for x in votes),
+        "sense_mapping_status_counts": dict(sense_mapping_statuses),
         "sentence_index_diagnostics": {
             **sentence_index_load_diagnostics,
             **dict(sentence_index_join_diagnostics),
