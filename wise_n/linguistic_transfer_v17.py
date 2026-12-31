@@ -1060,6 +1060,45 @@ class EnglishLinguisticTransfer:
                 add(parent_index, child_index, "advcl", "to",
                     "ud_frame_supported_purpose_infinitive", 0.54)
 
+        # Controlled participial adjuncts following a comma, e.g.
+        # "He sailed west, arriving in San Francisco". Require a finite
+        # matrix predicate with its own preposed subject, an unsubjected
+        # participial predicate, and an independently projected non-subject
+        # participant on the adjunct. Do not turn finite clauses into advcl.
+        for separator_index, separator in enumerate(rows):
+            if separator.upos != "PUNCT" or separator.surface != ",":
+                continue
+            left_index = previous_verb(separator_index - 1)
+            right_index = next_verb(separator_index + 1)
+            if (
+                left_index is None
+                or right_index is None
+                or not is_finite(rows[left_index])
+                or not is_participial(rows[right_index])
+                or not has_subject_before(left_index)
+            ):
+                continue
+            target_has_subject = any(
+                argument.relation in {"nsubj", "csubj"}
+                for argument in arguments_by_head.get(right_index, ())
+            )
+            target_has_object_or_oblique = any(
+                argument.relation in {"obj", "iobj", "obl"}
+                for argument in arguments_by_head.get(right_index, ())
+            )
+            if target_has_subject or not target_has_object_or_oblique:
+                continue
+            if any(
+                item.upos in {"CCONJ", "SCONJ"}
+                for item in rows[left_index + 1:right_index]
+            ):
+                continue
+            add(
+                left_index, right_index, "advcl", None,
+                "comma_controlled_participial_adjunct",
+                0.56,
+            )
+
         # Parataxis needs two different overt subject projections and a
         # punctuation boundary; punctuation alone never creates an edge.
         for separator_index, separator in enumerate(rows):
