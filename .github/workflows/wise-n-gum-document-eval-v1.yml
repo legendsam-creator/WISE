@@ -119,17 +119,29 @@ jobs:
           test "$(git rev-parse HEAD)" = "1d999e5a0327ecb83015007774f6a9be23ecbc41"
           test -f splits.md
 
-      - name: Evaluate GUM held-out document meaning
+      - name: Evaluate GUM development split for rule refinement
         run: |
           python -m benchmarks.gum_document_eval_v1 \
             --gum-root "$RUNNER_TEMP/gum" \
             --compact-model results/wise_linguistic_transfer_gum_eval.json \
-            --output results/wise_gum_document_eval_v1.json \
+            --split dev \
+            --output results/wise_gum_document_eval_dev_v1.json \
+            --temporary-jsonl "$RUNNER_TEMP/gum-document-dev-only.jsonl"
+
+      - name: Evaluate GUM held-out test split
+        run: |
+          python -m benchmarks.gum_document_eval_v1 \
+            --gum-root "$RUNNER_TEMP/gum" \
+            --compact-model results/wise_linguistic_transfer_gum_eval.json \
+            --split test \
+            --output results/wise_gum_document_eval_test_v1.json \
             --temporary-jsonl "$RUNNER_TEMP/gum-document-test-only.jsonl"
 
       - name: Upload aggregate GUM metrics only
         uses: actions/upload-artifact@v4
         with:
           name: wise-gum-document-evaluation
-          path: results/wise_gum_document_eval_v1.json
+          path: |
+            results/wise_gum_document_eval_dev_v1.json
+            results/wise_gum_document_eval_test_v1.json
           if-no-files-found: error
