@@ -683,6 +683,19 @@ def _clause_links(
         elif marker in _COMPLEMENT and upos == "SCONJ":
             relation = "complement_clause_candidate"
         elif marker in {"with", "by", "for", "in", "from", "without", "despite"} and upos == "ADP":
+            following_word = next(
+                (
+                    _surface(item, meaning.text).casefold()
+                    for item in rows[position + 1:]
+                    if str(getattr(item, "upos", "")).upper() != "PUNCT"
+                ),
+                "",
+            )
+            if marker == "in" and following_word in {
+                "fact", "essence", "general", "particular", "addition",
+                "contrast", "terms", "short",
+            }:
+                continue
             relation = "adverbial_clause_candidate"
         elif marker in {"and", "but", "or", "nor", "yet"} and upos == "CCONJ":
             relation = "coordinate_clause_candidate"
@@ -898,12 +911,23 @@ def _clause_links(
             "with", "by", "for", "in", "from", "without", "despite"
         }:
             target_surface = _surface(right[1], meaning.text).casefold()
+            target_morphology = str(
+                getattr(right[1], "morphology", "")
+            ).casefold()
+            explicit_finite_or_infinitive = (
+                "verbform=fin" in target_morphology
+                or "verbform=inf" in target_morphology
+            )
             gerund_or_participle = (
                 str(getattr(right[1], "upos", "")).upper() == "VERB"
                 and (
-                    target_surface.endswith(("ing", "ed", "en"))
-                    or "part" in str(getattr(right[1], "morphology", "")).casefold()
-                    or "gerund" in str(getattr(right[1], "morphology", "")).casefold()
+                    "verbform=part" in target_morphology
+                    or "verbform=ger" in target_morphology
+                    or "gerund" in target_morphology
+                    or (
+                        not explicit_finite_or_infinitive
+                        and target_surface.endswith(("ing", "ed", "en"))
+                    )
                 )
             )
             # A nominal inside a prepositional noun phrase is not an
@@ -1619,8 +1643,11 @@ def _clause_links(
             getattr(first_token, "morphology", "")
         ).casefold()
         fronted_gerund = (
-            first_surface.endswith("ing")
-            or "verbform=ger" in first_morphology
+            int(first_token.start) <= 8
+            and (
+                first_surface.endswith("ing")
+                or "verbform=ger" in first_morphology
+            )
         )
         if fronted_to or fronted_gerund:
             for matrix_id, matrix_token in ordered_event_tokens[1:]:
