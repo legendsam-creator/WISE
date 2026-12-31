@@ -387,17 +387,12 @@ def adapt_prepared_sentence(
             or tokens[row[0].child_index].surface.casefold() in {"not", "n't", "never"}
             for row in rows if row[0].child_index in tokens
         )
-        local_modality = any(
-            str(row[0].relation).casefold() == "aux"
-            and str(tokens[row[0].child_index].lemma or tokens[row[0].child_index].surface).casefold()
-            in modal_lemmas
-            for row in rows if row[0].child_index in tokens
-        )
         conditional_markers = {"if", "unless", "whether"}
         clause_words = {
             source_text[int(token.start):int(token.end)].casefold()
             for token in tokens.values()
         }
+        local_modality = bool(clause_words & modal_lemmas)
         conditional = bool(clause_words & conditional_markers)
         if copular and len(subject_rows) == 1 and len(complement_rows) == 1 and not (
             local_negation or local_modality or conditional
@@ -430,36 +425,37 @@ def adapt_prepared_sentence(
                         label="copular predicate",
                     ),
                 )
-                relation_evidence_id = add_evidence(MeaningEvidence(
-                    evidence_id=_stable_id(
-                        "evidence-copular-taxonomy", document_id, sentence_id,
-                        head_index, subject_mention_id, complement_mention_id,
-                    ),
-                    kind="dependency_backed_taxonomic_relation",
-                    value=source_text[relation_start:relation_end],
-                    source="wise_v18_copular_taxonomy_pattern",
-                    confidence=relation_confidence,
-                    start=relation_start,
-                    end=relation_end,
-                    source_ref=f"{document_id}:{sentence_id}:copula:{head_index}",
-                ))
-                semantic_relations.append(SemanticRelation(
-                    relation_id=_stable_id(
-                        "relation-copular-taxonomy", document_id, sentence_id,
-                        head_index, subject_mention_id, complement_mention_id,
-                    ),
-                    source_id=subject_mention.entity_id,
-                    label=relation_label,
-                    target_id=complement_mention.entity_id,
-                    relation_type="taxonomy",
-                    polarity="positive",
-                    claim_status="asserted",
-                    confidence=relation_confidence,
-                    evidence_ids=tuple(sorted({
-                        subject_evidence_id, complement_evidence_id,
-                        predicate_evidence_id, relation_evidence_id,
-                    })),
-                ))
+                if relation_confidence >= threshold:
+                    relation_evidence_id = add_evidence(MeaningEvidence(
+                        evidence_id=_stable_id(
+                            "evidence-copular-taxonomy", document_id, sentence_id,
+                            head_index, subject_mention_id, complement_mention_id,
+                        ),
+                        kind="dependency_backed_taxonomic_relation",
+                        value=source_text[relation_start:relation_end],
+                        source="wise_v18_copular_taxonomy_pattern",
+                        confidence=relation_confidence,
+                        start=relation_start,
+                        end=relation_end,
+                        source_ref=f"{document_id}:{sentence_id}:copula:{head_index}",
+                    ))
+                    semantic_relations.append(SemanticRelation(
+                        relation_id=_stable_id(
+                            "relation-copular-taxonomy", document_id, sentence_id,
+                            head_index, subject_mention_id, complement_mention_id,
+                        ),
+                        source_id=subject_mention.entity_id,
+                        label=relation_label,
+                        target_id=complement_mention.entity_id,
+                        relation_type="taxonomy",
+                        polarity="positive",
+                        claim_status="asserted",
+                        confidence=relation_confidence,
+                        evidence_ids=tuple(sorted({
+                            subject_evidence_id, complement_evidence_id,
+                            predicate_evidence_id, relation_evidence_id,
+                        })),
+                    ))
 
     # Canonicalize reversed LSE pair cases. Alternatives are grouped by one
     # predicate and one participant pair, never by sentence proximity or
