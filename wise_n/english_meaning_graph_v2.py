@@ -395,6 +395,8 @@ def build_utterance_meaning_v2(
     max_wordnet_edges_per_token: int = 12,
     max_role_candidates_per_argument: int = 8,
     utterance_id: str | None = None,
+    sense_disambiguator: object | None = None,
+    sense_model_parameters: dict | None = None,
     diagnostics: dict | None = None,
 ) -> UtteranceMeaning:
     """Build a provisional meaning graph from an ordinary English sentence.
@@ -418,6 +420,19 @@ def build_utterance_meaning_v2(
         if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= maximum:
             raise ValueError(f"{label} must be between 1 and {maximum}")
 
+    if sense_disambiguator is not None and graph_if_missing := (analyzer.graph is None):
+        raise ValueError("a contextual sense disambiguator requires an Open English WordNet graph")
+    if sense_model_parameters is not None:
+        if not isinstance(sense_model_parameters, dict):
+            raise TypeError("sense_model_parameters must be a mapping")
+        allowed_parameters = {
+            "feature_alpha", "prior_weight", "context_scale", "word_weight",
+            "position_weight", "pos_weight", "wide_context_weight",
+            "syntactic_weight", "semantic_weight", "role_relation_weight",
+        }
+        unknown_parameters = set(sense_model_parameters) - allowed_parameters
+        if unknown_parameters:
+            raise ValueError(f"unsupported sense model parameters: {sorted(unknown_parameters)}")
     analysis: LinguisticTransferAnalysis = analyzer.analyze(text)
     tokens = analysis.tokens
     token_by_index = {item.index: item for item in tokens}
@@ -520,6 +535,7 @@ def build_utterance_meaning_v2(
 
     # First construct source-grounded token mentions and ranked lexical senses.
     ranked_senses_by_token: dict[int, tuple[object, ...]] = {}
+    contextual_model_senses_by_token: dict[int, tuple[tuple[str, float], ...]] = {}
     wordnet_relation_counter = 0
     for token in tokens:
         if token.upos == "PUNCT" or not token.surface.strip():
@@ -539,7 +555,6 @@ def build_utterance_meaning_v2(
             source_ref=f"token:{token.index}",
             confidence=None,
         )
-        candidate_senses = ()
         sense_candidates: list[MeaningCandidate] = []
         pos = _WORDNET_POS.get(token.upos)
         ranking = None
@@ -612,6 +627,73 @@ def build_utterance_meaning_v2(
                         "wordnet_relation_candidate", "hypothesized", relation_evidence,
                     )
                     wordnet_relation_counter += 1
+
+        # Add the trained SemCor contextual model as an independent ranking
+        # source. Its scores remain evidence, never a committed sense choice.
+        if sense_disambiguator is not None and graph is not None and pos is not None:
+            from .word_sense_v16 import (
+                WordSenseExample,
+                _context_for_token,
+            )
+            penn_tags = [
+                {
+                    "NOUN": "NN", "PROPN": "NNP", "VERB": "VB",
+                    "ADJ": "JJ", "ADV": "RB",
+                }.get(item.upos, "NN")
+                for item in tokens
+            ]
+            lemmas = [item.lemma for item in tokens]
+            context_terms, context_features = _context_for_token(
+                lemmas, penn_tags, token.index, 5
+            )
+            example = WordSenseExample(
+                document_id="runtime-inference",
+                genre="runtime",
+                sentence_id=wid,
+                token_index=token.index,
+                lemma=normalize_lemma(token.lemma),
+                part_of_speech=pos,
+                gold_synset_id="",
+                context_terms=context_terms,
+                context_features=context_features,
+            )
+            prediction = sense_disambiguator.predict(
+                example,
+                graph,
+                method="contextual_log_odds",
+                **(sense_model_parameters or {}),
+            )
+            ranked_model = tuple(prediction.ranked_synsets[:max_senses_per_token])
+            if ranked_model:
+                contextual_model_senses_by_token[token.index] = ranked_model
+            for rank, (synset_id, score) in enumerate(ranked_model, 1):
+                synset = graph.synsets.get(synset_id)
+                if synset is None:
+                    continue
+                model_candidate_id = _stable_id(
+                    "semcor-context-sense", graph.version, synset_id, mention_id
+                )
+                model_evidence_id = add_evidence(
+                    "semcor_contextual_sense_candidate",
+                    f"rank={rank};synset_id={synset_id};raw_model_score={score:.8f};"
+                    f"prediction_status={prediction.status};model_method={prediction.method}",
+                    "WISE.WordSensePrediction.v1 / SemCor-trained contextual model",
+                    token=token,
+                    source_ref=f"semcor_contextual_model:{synset_id}",
+                    confidence=None,
+                )
+                sense_candidates.append(MeaningCandidate(
+                    candidate_id=model_candidate_id,
+                    label=f"{synset_id}: " + " ".join(synset.definitions)[:160],
+                    kind="semcor_contextual_sense_candidate",
+                    source="WISE.WordSensePrediction.v1",
+                    confidence=None,
+                ))
+                add_relation(
+                    mention_id, "candidate_sense_contextual_model",
+                    concept_node(synset_id), "lexical_sense_candidate",
+                    "hypothesized", model_evidence_id,
+                )
 
         if is_predicate:
             grounding_status = "not_required"
@@ -881,6 +963,9 @@ def build_utterance_meaning_v2(
                 item.label == "candidate_sense" for item in relations.values()
             ),
             "wordnet_relation_candidates": wordnet_relation_counter,
+            "contextual_model_sense_candidates": sum(
+                len(values) for values in contextual_model_senses_by_token.values()
+            ),
             "wordnet_role_candidates": wordnet_role_candidate_count,
             "predicate_role_frame_candidates": propbank_candidate_count,
             "unresolved_spans": len(unresolved),
