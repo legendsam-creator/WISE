@@ -145,19 +145,23 @@ The contract includes explicit scope operators for negation, modality, quantific
 
 ### Stage 2 — syntax-to-predicate and participant grounding
 
-Connect the current v1.8 prepared sentence representation and predicate-scoped LSE candidates to UtteranceMeaning.v1.
+**Status: conservative adapter implemented on research/utterance-meaning-adapter-v1; the independent accuracy gate is not yet passed.**
 
-For every event:
-- identify its predicate anchor;
-- associate only participants supported by that predicate's syntax and evidence;
-- assign semantic roles independently of surface order;
-- preserve multiple role/attachment candidates for the same predicate;
-- keep different predicates as separate coexisting events;
-- record grammatical evidence, lexical evidence and provenance separately.
+The new adapter projects v1.8 PreparedSentence outputs into UtteranceMeaning.v1 and accepts predicate-scoped LSE candidate cases without importing the separate LSE branch. It:
 
-Test argument swaps, active/passive alternations, multiple predicates, embedded clauses, PP attachment, coordination and misleading nearby nouns. An unlinked mention pair is not automatically a negative fact, and adjacency alone is not a participant relation.
+- preserves exact source offsets and creates unresolved mentions for dependency arguments not covered by supplied entity spans;
+- creates a separate predicate and event candidate for each supported dependency head;
+- stores nsubj, obj, iobj, obl, passive labels and other dependency edges as grammatical roles while leaving semantic roles unresolved;
+- carries predicate, mention, argument and LSE evidence with provenance;
+- canonicalizes mirrored LSE pair views, keeps alternative role mappings scoped to one predicate and one participant pair, and retains other participants in each alternative frame;
+- keeps distinct predicates as coexisting events and never uses source relation labels as predicted meaning.
 
-**Exit gate:** independently annotated predicate/argument cases achieve preregistered predicate-anchor and role-assignment precision/coverage on document-separated human text. LSE must not promote candidate views from structural recurrence alone; view selection requires gold attachment/view labels or other independently trusted supervision.
+Focused regression coverage includes active/passive alternations, multiple predicates, shared participants, ambiguous and single LSE views, unresolved arguments, source offsets and cross-document checks. The output remains non-executable and no candidate view is automatically selected.
+
+**Exit gate:** independently annotated predicate/argument cases must meet preregistered precision and coverage on document-separated human text. LSE view-selection accuracy remains unverified because current SciER annotations do not supply gold attachment/view labels. This gate is therefore still open.
+
+Implementation detail: [Utterance Meaning Adapter v1](WISE-N-utterance-meaning-adapter-v1.md).
+See also [the Stage 1 meaning graph contract](WISE-N-utterance-meaning-v1.md).
 
 ### Stage 3 — compositional semantics
 
