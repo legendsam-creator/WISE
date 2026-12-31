@@ -493,3 +493,50 @@ def test_antecedent_ranking_matches_pronoun_argument_family_over_old_subject_sal
     assert top.target_mention_id == "m-reports"
     assert top.status in {"candidate", "ambiguous"}
     assert document.executable is False
+
+
+
+def test_zero_relativizer_object_gap_links_embedded_event_as_relative_candidate():
+    text = "The project I reviewed proceeded."
+    meaning = _meaning(
+        "u-zero-relative",
+        text,
+        entities=(("m-project-relative", "project", "entity-project-relative", "project", ("entity_type:object",), "nsubj"),),
+        unresolved_mentions=(("m-i-relative", "I"),),
+        event_specs=(
+            ("e-reviewed-relative", "review", "reviewed", (("m-i-relative", "nsubj"),), "asserted"),
+            ("e-proceeded-relative", "proceed", "proceeded", (("m-project-relative", "nsubj"),), "asserted"),
+        ),
+    )
+    document = compose_document([meaning], token_sequences=[_tokens(text)])
+
+    link = next(
+        item for item in document.clause_links
+        if item.relation == "relative_clause_candidate"
+        and item.marker == "implicit_gap"
+    )
+    assert link.source_event_id == "e-proceeded-relative"
+    assert link.target_event_id == "e-reviewed-relative"
+    assert link.confidence <= 0.60
+    assert link.status == "hypothesized"
+    assert document.executable is False
+
+
+def test_zero_relativizer_pattern_does_not_cross_coordination_boundary():
+    text = "The project arrived and I spoke."
+    meaning = _meaning(
+        "u-coordination-not-relative",
+        text,
+        entities=(("m-project-coord", "project", "entity-project-coord", "project", ("entity_type:object",), "nsubj"),),
+        unresolved_mentions=(("m-i-coord", "I"),),
+        event_specs=(
+            ("e-arrived-coord", "arrive", "arrived", (("m-project-coord", "nsubj"),), "asserted"),
+            ("e-spoke-coord", "speak", "spoke", (("m-i-coord", "nsubj"),), "asserted"),
+        ),
+    )
+    document = compose_document([meaning], token_sequences=[_tokens(text)])
+
+    assert not any(
+        item.relation == "relative_clause_candidate" and item.marker == "implicit_gap"
+        for item in document.clause_links
+    )
