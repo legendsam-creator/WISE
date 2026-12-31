@@ -731,7 +731,7 @@ def test_orig_text_structure_does_not_export_context_values():
 
 
 def test_source_anchor_structure_counts_document_spans_without_exporting_paths():
-    xml = b'''<graph>
+    xml = b'''<graph xmlns:g="urn:grapheme">
       <node id="n1"><fs>
         <f name="orig-start" value="20"/>
         <f name="orig-end" value="26"/>
@@ -741,7 +741,7 @@ def test_source_anchor_structure_counts_document_spans_without_exporting_paths()
         <f name="orig-start" value="20"/>
         <f name="orig-end" value="26"/>
         <f name="orig-text-location"><fs>
-          <f name="path" value="private/source-a.txt"/>
+          <f name="path" g:value="private/source-a.txt"/>
         </fs></f>
       </fs></node>
       <node id="n3"><fs>
