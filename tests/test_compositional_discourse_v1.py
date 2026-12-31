@@ -822,7 +822,20 @@ def test_reduced_relative_passive_participle_attaches_to_antecedent_event():
         ),
     )
 
-    document = compose_document([meaning], token_sequences=[_tokens(text)])
+    tokens = tuple(
+        replace(
+            token,
+            upos="AUX" if token.surface == "were" else
+                 "VERB" if token.surface in {"reviewed", "published"} else token.upos,
+            morphology=(
+                "VerbForm=Fin" if token.surface == "were"
+                else "VerbForm=Part" if token.surface in {"reviewed", "published"}
+                else token.morphology
+            ),
+        )
+        for token in _tokens(text)
+    )
+    document = compose_document([meaning], token_sequences=[tokens])
 
     assert any(
         item.relation == "relative_clause_candidate"
