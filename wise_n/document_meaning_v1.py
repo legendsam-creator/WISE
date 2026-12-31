@@ -6,6 +6,7 @@ asserts a clause attachment, selects a speech act, or authorizes execution.
 from __future__ import annotations
 
 import hashlib
+import math
 import re
 from dataclasses import asdict, dataclass
 from typing import Iterable, Sequence
@@ -231,6 +232,69 @@ _ROLE_PROMINENCE = {
     "iobj": 0.08,
     "obl": 0.04,
 }
+CANDIDATE_RANKER_SCHEMA = "WISE.DocumentCandidateRanker.v1"
+CANDIDATE_RANKER_FEATURES = (
+    "bias", "recency", "role_score", "same_paragraph", "grounded",
+    "paragraph_distance", "future", "subject_role", "object_role",
+    "local_clause_boundary", "mention_distance",
+)
+
+
+def _candidate_ranker_weights(payload: dict | None) -> dict[str, float] | None:
+    if payload is None:
+        return None
+    if not isinstance(payload, dict) or payload.get("schema") != CANDIDATE_RANKER_SCHEMA:
+        raise ValueError("unsupported document candidate-ranker schema")
+    weights = payload.get("weights")
+    if not isinstance(weights, dict) or set(weights) != set(CANDIDATE_RANKER_FEATURES):
+        raise ValueError("candidate-ranker weights do not match the feature schema")
+    output = {}
+    for name in CANDIDATE_RANKER_FEATURES:
+        value = weights[name]
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError("candidate-ranker weights must be finite numbers")
+        if not math.isfinite(float(value)) or abs(float(value)) > 20:
+            raise ValueError("candidate-ranker weight is outside the safe range")
+        output[name] = float(value)
+    return output
+
+
+def _candidate_features(*, distance: int, role: str, role_score: float,
+                        same_paragraph: bool, grounding_status: str,
+                        paragraph_distance: int, future: bool,
+                        clause_boundary: bool) -> dict[str, float]:
+    normalized_role = role.casefold()
+    return {
+        "bias": 1.0,
+        "recency": 1.0 / (1.0 + 0.18 * max(0, distance)),
+        "role_score": float(role_score),
+        "same_paragraph": float(same_paragraph),
+        "grounded": float(grounding_status == "grounded"),
+        "paragraph_distance": min(max(0, paragraph_distance), 4) / 4.0,
+        "future": float(future),
+        "subject_role": float(normalized_role.startswith(("nsubj", "csubj"))),
+        "object_role": float(normalized_role.startswith(("obj", "iobj"))),
+        "local_clause_boundary": float(clause_boundary),
+        "mention_distance": min(max(0, distance), 20) / 20.0,
+    }
+
+
+def _candidate_priority(features: dict[str, float],
+                        weights: dict[str, float] | None) -> float:
+    if weights is None:
+        score = (
+            0.55 * features["recency"] + features["role_score"]
+            + 0.06 * features["same_paragraph"]
+            + 0.06 * features["grounded"]
+            - 0.06 * features["paragraph_distance"]
+        )
+    else:
+        raw = sum(weights[name] * features[name] for name in CANDIDATE_RANKER_FEATURES)
+        # Ranking-only logistic transform. It is deliberately not calibrated
+        # or interpreted as a probability and never triggers resolution.
+        raw = max(-12.0, min(12.0, raw))
+        score = 1.0 / (1.0 + math.exp(-raw))
+    return min(0.99, max(0.01, score))
 
 
 def _mention_role_prominence(utterance: UtteranceMeaning, mention_id: str) -> tuple[str, float]:
@@ -411,8 +475,17 @@ def reason_document(document: DocumentMeaning, reasoner: object) -> DocumentReas
 
 def compose_document(utterances: Sequence[UtteranceMeaning], *,
                      document_id: str = "document",
-                     paragraph_breaks: Sequence[int] = ()) -> DocumentMeaning:
-    """Compose utterance graphs into a document graph with candidate-only links."""
+                     paragraph_breaks: Sequence[int] = (),
+                     candidate_budget: int = 7,
+                     candidate_ranker: dict | None = None) -> DocumentMeaning:
+    """Compose utterance graphs into a document graph with candidate-only links.
+
+    The default device path is capped at seven candidates. Larger budgets are
+    intended for offline training and diagnostics, not finished inference.
+    """
+    if isinstance(candidate_budget, bool) or not isinstance(candidate_budget, int) or not 1 <= candidate_budget <= 512:
+        raise ValueError("candidate_budget must be between 1 and 512")
+    ranker_weights = _candidate_ranker_weights(candidate_ranker)
     items = tuple(utterances)
     if not items:
         raise ValueError("document composition requires at least one utterance")
@@ -489,22 +562,20 @@ def compose_document(utterances: Sequence[UtteranceMeaning], *,
                         continue
                     distance = global_index - prior_index
                     paragraph_distance = current_paragraph - prior_paragraph
-                    recency = 1.0 / (1.0 + 0.18 * distance)
                     same_paragraph = paragraph_distance == 0
-                    paragraph_bonus = 0.06 if same_paragraph else 0.0
-                    grounding_bonus = (
-                        0.06 if getattr(prior_mention, "grounding_status", "") == "grounded"
-                        else 0.0
+                    grounding_status = getattr(prior_mention, "grounding_status", "")
+                    features = _candidate_features(
+                        distance=distance, role=role, role_score=role_score,
+                        same_paragraph=same_paragraph,
+                        grounding_status=grounding_status,
+                        paragraph_distance=paragraph_distance,
+                        future=False, clause_boundary=False,
                     )
-                    paragraph_decay = 0.015 * min(paragraph_distance, 4)
-                    score = min(0.99, max(
-                        0.01, 0.55 * recency + role_score + paragraph_bonus
-                        + grounding_bonus - paragraph_decay
-                    ))
+                    score = _candidate_priority(features, ranker_weights)
                     focus_kind = "local" if same_paragraph else "background_memory"
                     row = (
                         score, distance, prior_utterance, prior_mention,
-                        role, same_paragraph, paragraph_distance, focus_kind,
+                        role, same_paragraph, paragraph_distance, focus_kind, features,
                     )
                     if same_paragraph:
                         local_candidates.append(row)
@@ -543,12 +614,16 @@ def compose_document(utterances: Sequence[UtteranceMeaning], *,
                     grounding_bonus = (
                         0.06 if future_mention.grounding_status == "grounded" else 0.0
                     )
-                    score = min(0.99, max(
-                        0.01, 0.55 * recency + role_score + 0.06 + grounding_bonus
-                    ))
+                    features = _candidate_features(
+                        distance=max(1, distance), role=role, role_score=role_score,
+                        same_paragraph=True,
+                        grounding_status=future_mention.grounding_status,
+                        paragraph_distance=0, future=True, clause_boundary=True,
+                    )
+                    score = _candidate_priority(features, ranker_weights)
                     future_candidates.append((
                         score, max(1, distance), utterance, future_mention,
-                        role, True, 0, "cataphora_local",
+                        role, True, 0, "cataphora_local", features,
                     ))
 
                 def _sort_candidates(rows):
@@ -565,8 +640,9 @@ def compose_document(utterances: Sequence[UtteranceMeaning], *,
                 # Keep the seven-candidate budget. Up to two slots are reserved
                 # for overt same-sentence cataphora cues; remaining slots retain
                 # local anaphora and salient earlier-paragraph focus.
-                future_selected = future_candidates[:2]
-                remaining_slots = 7 - len(future_selected)
+                future_limit = 2 if candidate_budget <= 7 else candidate_budget
+                future_selected = future_candidates[:future_limit]
+                remaining_slots = candidate_budget - len(future_selected)
                 local_slots = min(5, remaining_slots)
                 focus_slots = min(2, remaining_slots - local_slots)
                 candidates = (
@@ -583,10 +659,10 @@ def compose_document(utterances: Sequence[UtteranceMeaning], *,
                         )
                         if (row[2].utterance_id, row[3].mention_id) not in selected_ids
                     ]
-                    candidates.extend(_sort_candidates(remainder)[:7 - len(candidates)])
+                    candidates.extend(_sort_candidates(remainder)[:candidate_budget - len(candidates)])
                 candidates = _sort_candidates(candidates)
 
-                for rank, (score, distance, target_u, target_m, role, same_paragraph, paragraph_distance, focus_kind) in enumerate(candidates, 1):
+                for rank, (score, distance, target_u, target_m, role, same_paragraph, paragraph_distance, focus_kind, features) in enumerate(candidates, 1):
                     source_ev = _id("evidence-coref-source", utterance.utterance_id,
                                     mention.mention_id, target_u.utterance_id,
                                     target_m.mention_id)
@@ -600,6 +676,7 @@ def compose_document(utterances: Sequence[UtteranceMeaning], *,
                             f"mention_distance={distance};"
                             f"target_role={role};same_paragraph={str(same_paragraph).lower()};"
                             f"paragraph_distance={paragraph_distance};focus={focus_kind};"
+                            f"rank_features={','.join(f'{name}:{features[name]:.6f}' for name in CANDIDATE_RANKER_FEATURES)};"
                             f"priority_score={score:.6f};not_a_probability;antecedent_not_selected"
                         ),
                         source="WISE.DocumentComposition.v1", confidence=score,
