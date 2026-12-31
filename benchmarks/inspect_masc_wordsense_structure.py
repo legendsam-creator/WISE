@@ -99,6 +99,28 @@ def _xml_summary(name: str, raw: bytes) -> dict:
         "path": name,
         "sha256": digest,
         "source_anchor_structure": _source_anchor_structure(raw),
+        "orig_text_location_structure": _orig_text_location_structure(raw) if any(
+            _local_name(element.tag).casefold() == "f"
+            and (element.attrib.get("name") or element.attrib.get("key") or "").casefold() == "orig-text-location"
+            for element in root.iter()
+        ) else {
+            "location_feature_count": 0,
+            "nested_fs_count": 0,
+            "feature_attribute_name_counts": {},
+            "nested_fs_attribute_name_counts": {},
+            "nested_tag_name_counts": {},
+            "nested_feature_name_counts": {},
+            "location_scalar_value_class_counts": {},
+            "location_scalar_path_like_count": 0,
+            "location_scalar_compact_count": 0,
+            "location_scalar_matching_node_id_count": 0,
+            "location_scalar_matching_region_id_count": 0,
+            "location_scalar_matching_link_reference_count": 0,
+            "location_reference_attribute_match_counts": {},
+            "graph_link_attribute_name_counts": {},
+            "graph_link_id_count": 0,
+            "graph_link_reference_token_count": 0,
+        },
         "orig_text_structure": _orig_text_structure(raw) if any(
             _local_name(element.tag) == "f"
             and (element.attrib.get("name") or element.attrib.get("key") or "").casefold() == "orig-text"
@@ -158,6 +180,120 @@ def _feature_scalar(element: ET.Element) -> str | None:
         values.append(element.text.strip())
     unique = list(dict.fromkeys(values))
     return unique[0] if len(unique) == 1 else None
+
+
+def _orig_text_location_structure(raw: bytes) -> dict:
+    """Inspect location-reference encoding and graph-ID overlap without values."""
+    root = ET.fromstring(raw)
+    nodes = {
+        element.attrib.get("id")
+        for element in root.iter()
+        if _local_name(element.tag).casefold() == "node" and element.attrib.get("id")
+    }
+    regions = {
+        element.attrib.get("id")
+        for element in root.iter()
+        if _local_name(element.tag).casefold() == "region" and element.attrib.get("id")
+    }
+    links = [
+        element for element in root.iter()
+        if _local_name(element.tag).casefold() in {"link", "a", "edge"}
+    ]
+    link_ids = {
+        element.attrib.get("id") for element in links if element.attrib.get("id")
+    }
+    link_refs = set()
+    link_attribute_names = Counter()
+    for element in links:
+        for key, value in element.attrib.items():
+            local_key = _local_name(key).casefold()
+            link_attribute_names[local_key] += 1
+            if local_key in {"targets", "target", "from", "to", "source", "dest", "ref", "label"}:
+                link_refs.update(
+                    token.lstrip("#")
+                    for token in re.split(r"[\\s,]+", str(value))
+                    if token.strip()
+                )
+
+    feature_count = nested_fs_count = 0
+    feature_attribute_names = Counter()
+    nested_fs_attribute_names = Counter()
+    nested_feature_names = Counter()
+    nested_tag_names = Counter()
+    scalar_classes = Counter()
+    scalar_node_matches = scalar_region_matches = scalar_link_matches = 0
+    ref_attribute_matches = Counter()
+    path_like_scalar_count = opaque_scalar_count = 0
+    for element in root.iter():
+        if _local_name(element.tag).casefold() != "f":
+            continue
+        attrs = {
+            _local_name(key).casefold(): str(value)
+            for key, value in element.attrib.items()
+        }
+        if (attrs.get("name") or attrs.get("key") or "").casefold() != "orig-text-location":
+            continue
+        feature_count += 1
+        for key in attrs:
+            feature_attribute_names[key] += 1
+        scalar = _feature_scalar(element)
+        if scalar is not None:
+            scalar_classes[_safe_value_class(scalar)] += 1
+            path_like_scalar_count += bool("/" in scalar or "\\\\" in scalar)
+            opaque_scalar_count += bool(re.fullmatch(r"[A-Za-z0-9_.:-]{1,96}", scalar))
+            token = scalar.strip().lstrip("#")
+            scalar_node_matches += token in nodes
+            scalar_region_matches += token in regions
+            scalar_link_matches += token in link_ids or token in link_refs
+        for key in ("ref", "href", "target", "targets", "id", "value", "val", "v"):
+            value = attrs.get(key)
+            if not value:
+                continue
+            for token in re.split(r"[\\s,]+", value):
+                token = token.strip().lstrip("#")
+                if not token:
+                    continue
+                if token in nodes:
+                    ref_attribute_matches["node_id"] += 1
+                if token in regions:
+                    ref_attribute_matches["region_id"] += 1
+                if token in link_ids or token in link_refs:
+                    ref_attribute_matches["link_reference"] += 1
+        for child in element.iter():
+            if child is element:
+                continue
+            tag = _local_name(child.tag).casefold()
+            nested_tag_names[tag] += 1
+            if tag == "fs":
+                nested_fs_count += 1
+                for key in child.attrib:
+                    nested_fs_attribute_names[_local_name(key).casefold()] += 1
+            if tag == "f":
+                child_attrs = {
+                    _local_name(key).casefold(): str(value)
+                    for key, value in child.attrib.items()
+                }
+                child_name = child_attrs.get("name") or child_attrs.get("key")
+                if child_name:
+                    nested_feature_names[child_name.casefold()] += 1
+    return {
+        "location_feature_count": feature_count,
+        "nested_fs_count": nested_fs_count,
+        "feature_attribute_name_counts": dict(feature_attribute_names),
+        "nested_fs_attribute_name_counts": dict(nested_fs_attribute_names),
+        "nested_tag_name_counts": dict(nested_tag_names),
+        "nested_feature_name_counts": dict(nested_feature_names),
+        "location_scalar_value_class_counts": dict(scalar_classes),
+        "location_scalar_path_like_count": path_like_scalar_count,
+        "location_scalar_compact_count": opaque_scalar_count,
+        "location_scalar_matching_node_id_count": scalar_node_matches,
+        "location_scalar_matching_region_id_count": scalar_region_matches,
+        "location_scalar_matching_link_reference_count": scalar_link_matches,
+        "location_reference_attribute_match_counts": dict(ref_attribute_matches),
+        "graph_link_attribute_name_counts": dict(link_attribute_names),
+        "graph_link_id_count": len(link_ids),
+        "graph_link_reference_token_count": len(link_refs),
+    }
 
 
 def _source_anchor_structure(raw: bytes) -> dict:
@@ -608,6 +744,29 @@ def inspect_archive(path: str) -> dict:
             for key, value in sorted(aggregate_feature_classes.items())
         },
         "xml_files": xml_summaries,
+        "xml_orig_text_location_structure_totals": {
+            "location_feature_count": sum(
+                x["orig_text_location_structure"]["location_feature_count"] for x in xml_summaries
+            ),
+            "nested_fs_count": sum(
+                x["orig_text_location_structure"]["nested_fs_count"] for x in xml_summaries
+            ),
+            "location_scalar_path_like_count": sum(
+                x["orig_text_location_structure"]["location_scalar_path_like_count"] for x in xml_summaries
+            ),
+            "location_scalar_compact_count": sum(
+                x["orig_text_location_structure"]["location_scalar_compact_count"] for x in xml_summaries
+            ),
+            "location_scalar_matching_node_id_count": sum(
+                x["orig_text_location_structure"]["location_scalar_matching_node_id_count"] for x in xml_summaries
+            ),
+            "location_scalar_matching_region_id_count": sum(
+                x["orig_text_location_structure"]["location_scalar_matching_region_id_count"] for x in xml_summaries
+            ),
+            "location_scalar_matching_link_reference_count": sum(
+                x["orig_text_location_structure"]["location_scalar_matching_link_reference_count"] for x in xml_summaries
+            ),
+        },
         "xml_source_anchor_structure_totals": {
             "feature_structures_seen": sum(
                 x["source_anchor_structure"]["feature_structures_seen"] for x in xml_summaries
