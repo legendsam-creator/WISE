@@ -123,3 +123,25 @@ def test_grammar_span_labeler_uses_parser_proposals_not_gold_boundaries():
     assert model.summary()["candidate_generation"] == "WISE_grammar_chart_phrase_spans"
     assert model.training_gold_predicates_found == 1
     assert model.training_gold_spans_outside_candidate_limit == 0
+
+
+
+def test_viterbi_adapter_uses_exact_best_derivation_parser():
+    from benchmarks.evaluate_grammar_discovered_role_spans_v1 import (
+        ViterbiParserAdapter,
+    )
+
+    class FakeParser:
+        def parse_viterbi(self, tokens):
+            return ("viterbi", tuple(tokens))
+
+        def summary(self):
+            return {"schema": "test-parser"}
+
+    adapter = ViterbiParserAdapter(FakeParser())
+    assert adapter.parse(("Ruth", "gave", "books")) == (
+        "viterbi", ("Ruth", "gave", "books")
+    )
+    assert adapter.summary()["evaluation_parse_mode"] == (
+        "exact_viterbi_best_derivations"
+    )
