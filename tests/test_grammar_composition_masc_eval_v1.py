@@ -123,12 +123,33 @@ def test_root_errors_report_whether_selected_head_matches_gold_root():
 
 def test_root_subtype_confusion_uses_typed_root_symbols():
     sentence = _validation_sentence()[0]
-    root = _alternative("typed-root", "S|ROOT_VERB", 0, 3, 1)
+    child = Alternative(
+        alternative_id="typed-root-child",
+        symbol="S|ROOT_VERB",
+        start=0,
+        end=3,
+        score=0.0,
+        rule_id="typed-root-child-rule",
+        pos_tag="VERB",
+        head_index=1,
+    )
+    root = Alternative(
+        alternative_id="typed-start-root",
+        symbol="START",
+        start=0,
+        end=3,
+        score=0.0,
+        rule_id="typed-start-rule",
+        left_id=child.alternative_id,
+        left=child,
+        pos_tag="VERB",
+        head_index=1,
+    )
     forest = PackedForest(
         schema="WISE.GrammarChartParser.v1",
         tokens=sentence.tokens,
-        alternatives=(root,),
-        roots=("typed-root",),
+        alternatives=(root, child),
+        roots=(root.alternative_id,),
         complete=True,
         truncated=False,
     )
