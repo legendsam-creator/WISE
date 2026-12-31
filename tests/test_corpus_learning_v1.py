@@ -364,6 +364,13 @@ def test_bridging_diagnostics_serialize_structured_link_labels_as_rows():
         for item in link_counts
     } == {(True, 2), (False, 2)}
     assert diagnostics["examples"] == len(training)
+    sweep = diagnostics["link_threshold_sweep"]
+    assert [row["min_confidence"] for row in sweep] == [
+        0.55, 0.65, 0.75, 0.85, 0.90, 0.95, 0.98,
+    ]
+    assert all(row["threshold_selected"] is False for row in sweep)
+    assert all(row["gold_positive"] == 2 for row in sweep)
+    assert adapter.min_confidence == 0.51
 
 
 def test_semcor_adapter_uses_dev_selected_contextual_log_odds_defaults():
