@@ -3,7 +3,7 @@ name: WISE grammar composition independent PUD evaluation
 on:
   push:
     branches:
-      - research/grammar-chart-parser-v1
+      - research/grammar-composition-masc-validation
     paths:
       - ".github/workflows/wise-grammar-composition-pud-v1.yml"
       - "research/gates/run-pud-evaluation-v1"
