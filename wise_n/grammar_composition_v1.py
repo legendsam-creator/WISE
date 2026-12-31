@@ -191,44 +191,97 @@ def build_grammar_attachment_forest(
             if item.right_id is not None:
                 pending.append(item.right_id)
 
-    candidates: dict[tuple[int, int, str, str, str], GrammarAttachmentCandidate] = {}
-    for parent in alternatives.values():
-        if parent.head_index is None:
-            continue
-        for child in (parent.left, parent.right):
-            if child is None or child.head_index is None or "|" not in child.symbol:
-                continue
-            relation = child.symbol.split("|", 1)[1].casefold()
-            # All function-marked arcs are kept, including nominal arguments
-            # and marker dependencies required by higher-level composition.
-            if not relation or parent.head_index == child.head_index:
-                continue
-            key = (
-                parent.head_index, child.head_index, relation,
-                parent.alternative_id, child.alternative_id,
-            )
-            candidate = GrammarAttachmentCandidate(
-                candidate_id=_id(
-                    "attachment", parent.alternative_id, child.alternative_id,
-                    parent.head_index, child.head_index, relation,
-                ),
-                governor_index=parent.head_index,
-                dependent_index=child.head_index,
-                relation=relation,
-                governor_alternative_id=parent.alternative_id,
-                dependent_alternative_id=child.alternative_id,
-                dependent_start=child.start,
-                dependent_end=child.end,
-                score=parent.score + child.score,
-                root_ids=tuple(sorted(
-                    roots_by_alternative.get(parent.alternative_id, set())
-                    & roots_by_alternative.get(child.alternative_id, set())
-                )),
-            )
-            existing = candidates.get(key)
-            if existing is None or candidate.score > existing.score:
-                candidates[key] = candidate
+    candidates: dict[
+        tuple[int, int, str, str, str], GrammarAttachmentCandidate
+    ] = {}
 
+    def record_attachment(
+        governor: Alternative,
+        dependent: Alternative,
+        root_id: str | None,
+    ) -> None:
+        if (
+            governor.head_index is None
+            or dependent.head_index is None
+            or governor.head_index == dependent.head_index
+            or "|" not in dependent.symbol
+        ):
+            return
+        relation = dependent.symbol.split("|", 1)[1].casefold()
+        if not relation:
+            return
+        key = (
+            governor.head_index, dependent.head_index, relation,
+            governor.alternative_id, dependent.alternative_id,
+        )
+        old = candidates.get(key)
+        root_ids = set(old.root_ids if old is not None else ())
+        if root_id is not None:
+            root_ids.add(root_id)
+        candidate = GrammarAttachmentCandidate(
+            candidate_id=_id(
+                "attachment", governor.alternative_id,
+                dependent.alternative_id, governor.head_index,
+                dependent.head_index, relation,
+            ),
+            governor_index=governor.head_index,
+            dependent_index=dependent.head_index,
+            relation=relation,
+            governor_alternative_id=governor.alternative_id,
+            dependent_alternative_id=dependent.alternative_id,
+            dependent_start=dependent.start,
+            dependent_end=dependent.end,
+            score=governor.score + dependent.score,
+            root_ids=tuple(sorted(root_ids)),
+        )
+        if old is None or candidate.score > old.score or root_ids != set(old.root_ids):
+            candidates[key] = candidate
+
+    def walk(
+        item: Alternative,
+        governor: Alternative | None,
+        root_id: str | None,
+        visited: set[tuple[str, str | None]],
+    ) -> None:
+        visit_key = (item.alternative_id, governor.alternative_id if governor else None)
+        if visit_key in visited:
+            return
+        visited.add(visit_key)
+
+        if item.symbol.startswith("@"):
+            # Binarization nodes are not linguistic heads. Carry the true
+            # governor across them so earlier dependent siblings do not
+            # become attached to a temporary left-child head.
+            next_governor = governor
+        elif item.symbol == "START":
+            next_governor = governor
+        elif "|" in item.symbol:
+            if governor is not None:
+                record_attachment(governor, item, root_id)
+            next_governor = item
+        elif item.symbol not in POS:
+            next_governor = item
+        else:
+            return
+
+        left = item.left or alternatives.get(item.left_id or "")
+        right = item.right or alternatives.get(item.right_id or "")
+        if left is not None:
+            walk(left, next_governor, root_id, visited)
+        if right is not None:
+            walk(right, next_governor, root_id, visited)
+
+    if forest.roots:
+        for root_id in forest.roots:
+            root = alternatives.get(root_id)
+            if root is not None:
+                walk(root, None, root_id, set())
+    else:
+        # Rootless parses expose local candidates only. Without a complete
+        # root, no controller or shared-argument hypothesis can be promoted.
+        for item in forest.alternatives:
+            if item.symbol not in POS and not item.symbol.startswith("@") :
+                walk(item, None, None, set())
     ordered = tuple(sorted(
         candidates.values(),
         key=lambda item: (
