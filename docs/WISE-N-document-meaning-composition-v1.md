@@ -183,7 +183,9 @@ direction, and overt clause-boundary evidence. The ranker is a small
 regularized linear scoring rule, not a neural network. The packaged
 `wise_n/document_candidate_ranker_v1.json` asset is loaded by default for
 document composition; its learned score is blended at 0.2 with the existing
-evidence-based priority rather than replacing it. Baseline comparisons can
+evidence-based priority rather than replacing it, and only for same-paragraph
+candidate ranking. Cross-paragraph focus keeps the baseline priority because
+GAP does not provide discourse-distance supervision. Baseline comparisons can
 explicitly disable it. The model is about 2 KB and contains eleven scalar
 weights. It can only reorder candidate links that the grammar/evidence layer
 already generated; it cannot create a mention, bypass cataphora evidence
