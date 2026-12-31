@@ -142,10 +142,11 @@ def test_composes_nested_complement_and_causal_clauses():
     meaning = _meaning(
         "u-nested",
         text,
+        unresolved_mentions=(("m-she-nested", "she"), ("m-it-rained-nested", "it")),
         event_specs=(
             ("e-know", "know", "know", (), "asserted"),
-            ("e-left", "leave", "left", (), "asserted"),
-            ("e-rained", "rain", "rained", (), "asserted"),
+            ("e-left", "leave", "left", (("m-she-nested", "nsubj"),), "asserted"),
+            ("e-rained", "rain", "rained", (("m-it-rained-nested", "nsubj"),), "asserted"),
         ),
     )
     document = compose_document([meaning], token_sequences=[_tokens(text)])
