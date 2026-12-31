@@ -594,6 +594,53 @@ def _clause_links(
         if str(getattr(event_token, "upos", "")).upper() in {"VERB", "AUX"}:
             verbal_events_by_token_index[int(event_token.index)].append(event_id)
 
+    def event_has_finite_support(event_token: object) -> bool:
+        morphology = str(
+            getattr(event_token, "morphology", "")
+        ).casefold()
+        if (
+            "verbform=fin" in morphology
+            or morphology in {"finite", "present", "past", "third_person_singular"}
+        ):
+            return True
+        # A nonfinite lexical verb can still head a finite predicate phrase
+        # when it is governed by a nearby auxiliary/modal ("could spend").
+        # Do not cross another lexical verb, a clause marker, or punctuation.
+        preceding = [
+            item for item in rows
+            if 0 < int(event_token.index) - int(item.index) <= 3
+        ]
+        for auxiliary in reversed(preceding):
+            if str(getattr(auxiliary, "upos", "")).upper() == "VERB":
+                break
+            if str(getattr(auxiliary, "upos", "")).upper() == "AUX":
+                auxiliary_morphology = str(
+                    getattr(auxiliary, "morphology", "")
+                ).casefold()
+                auxiliary_lemma = str(
+                    getattr(auxiliary, "lemma", "")
+                ).casefold()
+                # A modal auxiliary licenses a finite clause even when its
+                # lexical complement is VerbForm=Inf. Other auxiliaries count
+                # only when their morphology is finite or unspecified; an
+                # explicitly infinitival AUX does not by itself prove finiteness.
+                return (
+                    auxiliary_lemma in {
+                        "can", "could", "may", "might", "must", "shall",
+                        "should", "will", "would",
+                    }
+                    or "verbform=fin" in auxiliary_morphology
+                    or auxiliary_morphology in {
+                        "unspecified", "present", "past",
+                        "third_person_singular",
+                    }
+                )
+            if str(getattr(auxiliary, "upos", "")).upper() in {
+                "PUNCT", "CCONJ", "SCONJ",
+            }:
+                break
+        return False
+
     def canonical_matrix_event(
         nominal_head_index: int,
         target_event_id: str,
@@ -615,9 +662,11 @@ def _clause_links(
                 # nominal governor reaches a lexical predicate. An auxiliary
                 # without a lexical predicate (e.g. copular "are aware") is
                 # not sufficient evidence for an event-to-event edge.
-                if event_token is not None and str(
-                    getattr(event_token, "upos", "")
-                ).upper() == "VERB":
+                if (
+                    event_token is not None
+                    and str(getattr(event_token, "upos", "")).upper() == "VERB"
+                    and event_has_finite_support(event_token)
+                ):
                     return event_id, path, path_confidence
             parents = sorted(
                 incoming_dependencies.get(current_index, ()),
@@ -761,52 +810,7 @@ def _clause_links(
                 return sorted(candidates)[0], token_by_index[parent_index]
         return event_id, token
 
-    def event_has_finite_support(event_token: object) -> bool:
-        morphology = str(
-            getattr(event_token, "morphology", "")
-        ).casefold()
-        if (
-            "verbform=fin" in morphology
-            or morphology in {"finite", "present", "past", "third_person_singular"}
-        ):
-            return True
-        # A nonfinite lexical verb can still head a finite predicate phrase
-        # when it is governed by a nearby auxiliary/modal ("could spend").
-        # Do not cross another lexical verb, a clause marker, or punctuation.
-        preceding = [
-            item for item in rows
-            if 0 < int(event_token.index) - int(item.index) <= 3
-        ]
-        for auxiliary in reversed(preceding):
-            if str(getattr(auxiliary, "upos", "")).upper() == "VERB":
-                break
-            if str(getattr(auxiliary, "upos", "")).upper() == "AUX":
-                auxiliary_morphology = str(
-                    getattr(auxiliary, "morphology", "")
-                ).casefold()
-                auxiliary_lemma = str(
-                    getattr(auxiliary, "lemma", "")
-                ).casefold()
-                # A modal auxiliary licenses a finite clause even when its
-                # lexical complement is VerbForm=Inf. Other auxiliaries count
-                # only when their morphology is finite or unspecified; an
-                # explicitly infinitival AUX does not by itself prove finiteness.
-                return (
-                    auxiliary_lemma in {
-                        "can", "could", "may", "might", "must", "shall",
-                        "should", "will", "would",
-                    }
-                    or "verbform=fin" in auxiliary_morphology
-                    or auxiliary_morphology in {
-                        "unspecified", "present", "past",
-                        "third_person_singular",
-                    }
-                )
-            if str(getattr(auxiliary, "upos", "")).upper() in {
-                "PUNCT", "CCONJ", "SCONJ",
-            }:
-                break
-        return False
+
 
     def event_has_subject_after(event_id: str, cue_token: object) -> bool | None:
         event = event_by_id.get(event_id)
@@ -1162,7 +1166,7 @@ def _clause_links(
                 # an event endpoint from simple left/right proximity.
                 continue
         if relation == "complement_clause_candidate" and right is not None:
-            if event_has_subject_after(right[0], token) is False:
+            if event_has_subject_after(right[0], token) is not True:
                 later = sorted(
                     (
                         (event_id, event_token)
@@ -1447,10 +1451,8 @@ def _clause_links(
             # the storm" and "after the meeting" when a later matrix event is
             # the only event to the right.
             subordinate_subject = event_has_subject_after(right[0], token)
-            if subordinate_subject is False:
+            if subordinate_subject is not True:
                 continue
-            if subordinate_subject is None:
-                confidence = min(confidence, 0.45)
 
         # Coordination markers also link clauses, not just objects. Require
         # explicit subjects or a documented shared-subject inheritance.
@@ -1703,7 +1705,7 @@ def _clause_links(
                 or "gerund" in target_morphology
                 or (
                     target_morphology in {"", "unspecified"}
-                    and target_surface.endswith(("ing", "ed", "en"))
+                    and target_surface.endswith("ing")
                 )
             )
         )
@@ -1921,17 +1923,21 @@ def _clause_links(
                     ".,!?;:()[]{}\\\"'“”‘’"
                 ) not in _PRONOUNS
             ]
-            if not head_mentions:
-                continue
-            head_mentions.sort(key=lambda mention: (
-                0 if (
-                    getattr(mention, "head_start", None) == head_start
-                    and getattr(mention, "head_end", None) == head_end
-                ) else 1,
-                mention.end - mention.start,
-                mention.mention_id,
-            ))
-            nominal_mention = head_mentions[0]
+            if head_mentions:
+                head_mentions.sort(key=lambda mention: (
+                    0 if (
+                        getattr(mention, "head_start", None) == head_start
+                        and getattr(mention, "head_end", None) == head_end
+                    ) else 1,
+                    mention.end - mention.start,
+                    mention.mention_id,
+                ))
+                nominal_mention = head_mentions[0]
+            else:
+                # Named-entity recognition is not a prerequisite for a
+                # syntactic nominal head. The explicit ACL edge and a
+                # governor path to a finite lexical predicate are sufficient.
+                nominal_mention = None
             canonical = canonical_matrix_event(nominal_head_index, target_id)
             if canonical is None:
                 continue
@@ -1941,10 +1947,15 @@ def _clause_links(
             confidence = min(0.72, edge_confidence, path_confidence)
             if confidence < 0.50:
                 continue
+            nominal_anchor_id = (
+                nominal_mention.mention_id
+                if nominal_mention is not None
+                else f"token:{nominal_head_index}"
+            )
             evidence_id = add_evidence(MeaningEvidence(
                 evidence_id=_stable_id(
                     "evidence-nominal-acl-dependency-path",
-                    meaning.utterance_id, nominal_mention.mention_id,
+                    meaning.utterance_id, nominal_anchor_id,
                     target_id, dependency_path,
                 ),
                 kind="nominal_acl_dependency_path",
@@ -1959,7 +1970,7 @@ def _clause_links(
                 link_id=_stable_id(
                     "clause-link-nominal-acl-dependency-path",
                     meaning.utterance_id, matrix_event_id,
-                    target_id, nominal_mention.mention_id,
+                    target_id, nominal_anchor_id,
                 ),
                 source_event_id=matrix_event_id,
                 target_event_id=target_id,
@@ -1967,7 +1978,10 @@ def _clause_links(
                 marker="",
                 confidence=confidence,
                 evidence_ids=(evidence_id,),
-                source_mention_id=nominal_mention.mention_id,
+                source_mention_id=(
+                    nominal_mention.mention_id
+                    if nominal_mention is not None else None
+                ),
             ))
             emitted_nominal_acl.add((matrix_event_id, target_id))
 
