@@ -528,14 +528,14 @@ def compose_document(utterances: Sequence[UtteranceMeaning], *,
                 # Preserve the five strongest local candidates and reserve
                 # two slots for salient earlier-paragraph focus.
                 candidates = local_candidates[:5] + paragraph_focus_candidates[:2]
-                selected_ids = {row[3].mention_id for row in candidates}
+                selected_ids = {(row[2].utterance_id, row[3].mention_id) for row in candidates}
                 if len(candidates) < 7:
                     remainder = [
                         row for row in (
                             local_candidates[5:] + paragraph_focus_candidates[2:]
                             + background_candidates
                         )
-                        if row[3].mention_id not in selected_ids
+                        if (row[2].utterance_id, row[3].mention_id) not in selected_ids
                     ]
                     candidates.extend(_sort_candidates(remainder)[:7 - len(candidates)])
                 candidates = _sort_candidates(candidates)
