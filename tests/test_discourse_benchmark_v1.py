@@ -1,10 +1,16 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 from benchmarks.discourse_benchmark_v1 import (
+    GoldClauseEdge,
     GoldMention,
+    GumSentence,
+    GumToken,
     _entity_antecedents,
     _entity_events,
     _gold_clause_edges,
+    _evaluate_clause_links,
     parse_gum_conllu,
 )
 
@@ -124,3 +130,78 @@ def test_prior_antecedent_order_uses_document_position_not_sentence_local_token_
     )
 
     assert _entity_antecedents(anaphor, [antecedent, anaphor]) == {"m-antecedent"}
+
+
+def test_missed_clause_diagnostics_include_morphology_spans_nominal_heads_and_both_event_roles():
+    tokens = (
+        GumToken(1, "The", "the", "DET", "DT", "_", 2, "det", {}, 0, 3),
+        GumToken(2, "report", "report", "NOUN", "NN", "Number=Sing", 3, "nsubj", {}, 4, 10),
+        GumToken(3, "described", "describe", "VERB", "VBD",
+                 "Mood=Ind|Tense=Past|VerbForm=Fin", 0, "root", {}, 11, 20),
+        GumToken(4, "findings", "finding", "NOUN", "NNS", "Number=Plur", 3, "obj", {}, 21, 29),
+        GumToken(5, "emerging", "emerge", "VERB", "VBG",
+                 "VerbForm=Ger", 4, "acl:relcl", {}, 30, 38),
+        GumToken(6, ".", ".", "PUNCT", ".", "_", 3, "punct", {}, 38, 39),
+    )
+    sentence = GumSentence(
+        document_id="DOC_DIAG",
+        sentence_id="DOC_DIAG-1",
+        text="The report described findings emerging.",
+        s_type="decl",
+        tokens=tokens,
+        sentence_index=0,
+    )
+    mentions = (
+        SimpleNamespace(mention_id="m-report", surface="report", start=4, end=10,
+                        mention_type="entity"),
+        SimpleNamespace(mention_id="m-findings", surface="findings", start=21, end=29,
+                        mention_type="entity"),
+        SimpleNamespace(mention_id="m-described", surface="described", start=11, end=20,
+                        mention_type="predicate"),
+        SimpleNamespace(mention_id="m-emerging", surface="emerging", start=30, end=38,
+                        mention_type="predicate"),
+    )
+    predicates = (
+        SimpleNamespace(predicate_id="p-described", mention_id="m-described"),
+        SimpleNamespace(predicate_id="p-emerging", mention_id="m-emerging"),
+    )
+    events = (
+        SimpleNamespace(
+            event_id="e-described", predicate_id="p-described",
+            participants=(
+                SimpleNamespace(mention_id="m-report", grammatical_role="nsubj"),
+                SimpleNamespace(mention_id="m-findings", grammatical_role="obj"),
+            ),
+        ),
+        SimpleNamespace(
+            event_id="e-emerging", predicate_id="p-emerging",
+            participants=(
+                SimpleNamespace(mention_id="m-findings", grammatical_role="nsubj"),
+            ),
+        ),
+    )
+    meaning = SimpleNamespace(
+        mentions=mentions,
+        predicates=predicates,
+        events=events,
+        interpretation_groups=(),
+    )
+
+    result = _evaluate_clause_links(
+        SimpleNamespace(document_id="DOC_DIAG", sentences=[sentence]),
+        {"DOC_DIAG-1": (meaning, tokens)},
+        (),
+    )
+
+    assert result["false_negative"] == 1
+    example = result["missed_error_examples"][0]
+    assert example["matrix_event_token_diagnostic"]["morphology"] == (
+        "Mood=Ind|Tense=Past|VerbForm=Fin"
+    )
+    assert example["embedded_event_token_diagnostic"]["morphology"] == "VerbForm=Ger"
+    assert example["matrix_event_token_span"] == [11, 20]
+    assert example["embedded_event_token_span"] == [30, 38]
+    assert example["embedded_nominal_head"]["nominal_head"]["form"] == "findings"
+    assert example["matrix_event_participants"][0]["grammatical_role"] == "nsubj"
+    assert example["embedded_event_participants"][0]["grammatical_role"] == "nsubj"
+    assert any(item["form"] == "findings" for item in example["local_token_context"])
