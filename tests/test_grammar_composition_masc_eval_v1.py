@@ -7,6 +7,8 @@ from benchmarks.diagnose_grammar_composition_masc_v1 import (
     _build_parser,
     _canonical_masc_relation,
     _error_profile,
+    _parse_quality_status,
+    _select_error_examples,
     evaluate_validation,
 )
 from wise_n.grammar_chart_parser_v1 import Alternative, PackedForest
@@ -63,6 +65,41 @@ def _validation_sentence():
         split="validation",
     )
     return sentence, forest
+
+
+def test_parse_quality_status_distinguishes_rootless_and_complete_parses():
+    base = {
+        "budget_exhausted": False,
+        "top_k_pruned": False,
+        "truncated": False,
+        "complete": True,
+    }
+    assert _parse_quality_status(base) == "complete_root_untruncated"
+    assert _parse_quality_status({**base, "complete": False}) == "no_complete_root_untruncated"
+    assert _parse_quality_status({**base, "truncated": True}) == "truncated_other"
+    assert _parse_quality_status({**base, "top_k_pruned": True}) == "top_k_pruned"
+    assert _parse_quality_status({**base, "budget_exhausted": True}) == "budget_exhausted"
+
+
+def test_error_sample_selection_prioritizes_untruncated_examples():
+    edges = {
+        ("truncated", 0, 1, "conj"),
+        ("clean", 0, 1, "conj"),
+    }
+    metadata = {
+        "truncated": {
+            "document_id": "d", "heads": (-1, 0), "relations": ("root", "coord"),
+            "pos": ("verb", "verb"), "complete": False, "truncated": True,
+            "top_k_pruned": True, "budget_exhausted": True,
+        },
+        "clean": {
+            "document_id": "d", "heads": (-1, 0), "relations": ("root", "coord"),
+            "pos": ("verb", "verb"), "complete": True, "truncated": False,
+            "top_k_pruned": False, "budget_exhausted": False,
+        },
+    }
+    examples = _select_error_examples(edges, metadata, 1)
+    assert examples[0]["sentence_id"] == "clean"
 
 
 def test_error_profiles_compare_coordinations_after_canonicalization():
@@ -156,6 +193,9 @@ def test_validation_error_examples_contain_ids_and_indices_not_source_text():
     assert example["dependent_pos"] == "noun"
     assert example["token_distance"] == 1
     assert example["parse_status"]["complete"] is True
+    assert report["per_relation"]["xcomp"]["metrics_by_parse_status"][
+        "complete_root_untruncated"
+    ]["predicted"] == 1
     fp_profile = report["per_relation"]["xcomp"]["false_positive_profile"]
     assert fp_profile["same_gold_head_wrong_relation"] == 1
     assert "Researchers" not in repr(report)
