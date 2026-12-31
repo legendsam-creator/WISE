@@ -183,3 +183,37 @@ def test_iaa_votes_use_wordnet_mapping_and_keep_collocation_separate():
     assert result["special_label_counts"]["collocation"] == 2
     assert result["occurrence_outcomes"]["tied_disagreement"] == 1
     assert result["occurrence_outcomes"]["unanimous"] == 2
+
+
+def test_multiple_nested_annotation_slots_share_one_occurrence_and_source_anchor():
+    xml = b'''<graph>
+      <node id="n-opaque">
+        <fs>
+          <f name="orig-start" value="240" />
+          <f name="orig-end" value="246" />
+          <f name="orig-text-location"><fs>
+            <f name="path" value="source/doc-opaque.txt" />
+          </fs></f>
+          <f name="annotation0"><fs>
+            <f name="annotator" value="107" />
+            <f name="sense" value="2" />
+          </fs></f>
+          <f name="annotation1"><fs>
+            <f name="annotator" value="108" />
+            <f name="sense" value="4" />
+          </fs></f>
+        </fs>
+      </node>
+    </graph>'''
+    result = parser.parse_graf_wordnet_xml(
+        xml, source_path="masc_wordsense/data/Full_set/round3/try-v-wn.xml"
+    )
+    votes = result["judgments"]
+    assert len(votes) == 2
+    assert votes[0]["occurrence_id"] == votes[1]["occurrence_id"]
+    assert {v["annotator_id"] for v in votes} == {"107", "108"}
+    assert {v["label_kind"] for v in votes} == {"wordnet_sense"}
+    assert {(v["start"], v["end"]) for v in votes} == {(240, 246)}
+    assert result["diagnostics"]["outer_occurrences_seen"] == 1
+    assert result["diagnostics"]["occurrences_with_character_span"] == 1
+    assert {v["source_document_ref"] for v in votes} == {votes[0]["source_document_ref"]}
