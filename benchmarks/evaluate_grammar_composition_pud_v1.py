@@ -172,6 +172,7 @@ def _meaning_for_alignment(sentence: PUDSentence, offsets) -> UtteranceMeaning:
         start, end = span
         if (
             pos in {"NOUN", "PROPN", "PRON"}
+            or (pos == "DET" and lemma.casefold() in {"which", "whose", "that"})
             or (pos == "ADV" and lemma.casefold() in {"where", "when"})
         ):
             mentions.append(MeaningMention(
@@ -336,8 +337,11 @@ def _candidate_relation_edges(composition, sentence: PUDSentence) -> tuple[set, 
     mention_to_index = {
         f"pud-mention-{index}": index
         for index, pos in enumerate(sentence.pos)
-        if pos in {"NOUN", "PROPN", "PRON"}
-        or sentence.lemmas[index].casefold() in RELATIVE_WORDS
+        if (
+            pos in {"NOUN", "PROPN", "PRON"}
+            or (pos == "DET" and sentence.lemmas[index].casefold() in {"which", "whose", "that"})
+            or (pos == "ADV" and sentence.lemmas[index].casefold() in {"where", "when"})
+        )
     }
     predicate_to_index = {
         f"pud-predicate-{index}": index
@@ -424,7 +428,7 @@ def evaluate(parser: GrammarChartParser, sentences: Iterable[PUDSentence]) -> di
         }
         basic_gold.update(gold_basic)
         for triple in gold_basic:
-            per_label[triple[2]]["gold"].add(triple)
+            per_label[triple[3]]["gold"].add(triple)
             relation = triple[3]
             family = (
                 "embedded_predicates" if relation in {"ccomp", "xcomp", "csubj"}
