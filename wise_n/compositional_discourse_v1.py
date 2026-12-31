@@ -290,7 +290,7 @@ def _compatible_antecedent(
     if pronoun in _NONPERSON_PRONOUNS:
         if person:
             return False, 0.0, "it_pronoun_not_linked_to_person_without_context"
-        return True, 0.14, "non_person_candidate"
+        return True, 0.23, "non_person_candidate"
     if pronoun in _PLURAL_PRONOUNS:
         if collective or _is_plural_mention(antecedent, categories):
             return True, 0.17, "plural_or_collective_candidate"
@@ -389,10 +389,10 @@ def _candidate_coreference(
             best[1].grounding_status == "grounded"
             and best[1].entity_id is not None
             and best[4] <= 3
-            and len(eligible) == 1
+            and len(near) == 1
             and best_score >= 0.78
             and (
-                pronoun in {"it", "its", "this", "that"}
+                pronoun in {"it", "its"}
                 or gender_verified
             )
         )
