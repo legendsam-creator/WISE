@@ -420,7 +420,7 @@ def build_utterance_meaning_v2(
         if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= maximum:
             raise ValueError(f"{label} must be between 1 and {maximum}")
 
-    if sense_disambiguator is not None and graph_if_missing := (analyzer.graph is None):
+    if sense_disambiguator is not None and analyzer.graph is None:
         raise ValueError("a contextual sense disambiguator requires an Open English WordNet graph")
     if sense_model_parameters is not None:
         if not isinstance(sense_model_parameters, dict):
@@ -579,6 +579,7 @@ def build_utterance_meaning_v2(
                     source_ref=f"sense:{candidate.sense.sense_id}",
                     confidence=None,
                 )
+                candidate_synset_seen.add(candidate.sense.synset_id)
                 sense_candidates.append(MeaningCandidate(
                     candidate_id=candidate_id,
                     label=f"{candidate.sense.synset_id}: {gloss[:160]}".strip(),
@@ -682,13 +683,15 @@ def build_utterance_meaning_v2(
                     source_ref=f"semcor_contextual_model:{synset_id}",
                     confidence=None,
                 )
-                sense_candidates.append(MeaningCandidate(
-                    candidate_id=model_candidate_id,
+                if synset_id not in candidate_synset_seen:
+                    candidate_synset_seen.add(synset_id)
+                    sense_candidates.append(MeaningCandidate(
+                        candidate_id=model_candidate_id,
                     label=f"{synset_id}: " + " ".join(synset.definitions)[:160],
                     kind="semcor_contextual_sense_candidate",
-                    source="WISE.WordSensePrediction.v1",
-                    confidence=None,
-                ))
+                        source="WISE.WordSensePrediction.v1",
+                        confidence=None,
+                    ))
                 add_relation(
                     mention_id, "candidate_sense_contextual_model",
                     concept_node(synset_id), "lexical_sense_candidate",
