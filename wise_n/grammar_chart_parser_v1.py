@@ -12,7 +12,16 @@ from typing import Iterable, Sequence
 
 POS = frozenset("NOUN PROPN PRON VERB AUX ADJ ADV ADP DET CCONJ SCONJ NUM PART INTJ PUNCT X".split())
 CLAUSAL = frozenset({"ccomp", "xcomp", "csubj", "advcl", "acl"})
-ROOTS = ("S", "FRAG", "NP", "VP", "ADJP", "ADVP")
+START_SYMBOL = "START"
+PHRASE_CATEGORIES = {
+    "NOUN": "NP", "PROPN": "NP", "PRON": "NP",
+    "VERB": "VP", "AUX": "VP",
+    "ADJ": "ADJP", "ADV": "ADVP", "ADP": "PP",
+    "DET": "DP", "NUM": "NUMP",
+    "CCONJ": "CONJP", "SCONJ": "CP",
+    "PART": "PARTP", "INTJ": "INTJP",
+    "PUNCT": "PUNCTP", "X": "XP",
+}
 
 def upos(value: str) -> str:
     tag = (value or "X").upper()
@@ -37,20 +46,32 @@ def base_category(symbol: str) -> str:
     return symbol.split("|", 1)[0]
 
 
-def category(tag: str, relation: str, root: bool) -> str:
+def phrase_category(tag: str, relation: str) -> str:
+    """Return a constituent type, preserving clausal dependency projections."""
+    normalized = upos(tag)
     rel = (relation or "dep").casefold()
     rel_base = rel.split(":", 1)[0]
-    if root:
-        return "S" if tag in {"VERB", "AUX"} else "FRAG"
     if rel_base in CLAUSAL or rel == "parataxis":
         base = "S"
     else:
-        base = {"NOUN":"NP","PROPN":"NP","PRON":"NP","VERB":"VP","AUX":"VP",
-                "ADJ":"ADJP","ADV":"ADVP","ADP":"PP"}.get(tag, "FRAG")
-    # Keep the dependent's grammatical function in the nonterminal. This is
-    # what lets the chart retain ccomp/xcomp/acl/advcl/conj and argument
-    # attachment alternatives rather than collapsing them into bare NP/VP/S.
+        base = PHRASE_CATEGORIES.get(normalized, "XP")
+    # Grammatical function is an explicit feature, not part of the phrase type.
+    # Keeping it in the symbol prevents nsubj/obj/obl and clause functions from
+    # being collapsed during grammar induction and chart construction.
     return f"{base}|{rel}"
+
+
+def sentence_root_category(tag: str, relation: str) -> str:
+    """Give sentence roots a typed, trainable category distinct from phrases."""
+    normalized = upos(tag)
+    if normalized in {"VERB", "AUX"}:
+        return "S"
+    return "FRAG_" + base_category(phrase_category(normalized, relation))
+
+
+def category(tag: str, relation: str, root: bool) -> str:
+    """Map a dependency head to a phrase category or typed sentence-root type."""
+    return sentence_root_category(tag, relation) if root else phrase_category(tag, relation)
 
 def ident(*parts: object) -> str:
     return hashlib.sha256(repr(parts).encode("utf-8")).hexdigest()[:20]
@@ -95,8 +116,11 @@ class PackedForest:
 
     def spans(self) -> frozenset[tuple[int, int, str]]:
         """Union of phrase spans across every retained derivation."""
-        return frozenset((a.start, a.end, base_category(a.symbol)) for a in self.alternatives
-                         if a.symbol not in POS and not a.symbol.startswith("@"))
+        return frozenset(
+            (a.start, a.end, base_category(a.symbol)) for a in self.alternatives
+            if a.symbol not in POS and a.symbol != START_SYMBOL
+            and not a.symbol.startswith("@")
+        )
 
     def best_spans(self) -> frozenset[tuple[int, int, str]]:
         """Phrase spans in the highest-scoring complete derivation."""
@@ -109,7 +133,8 @@ class PackedForest:
             if item is None or item.alternative_id in visited:
                 return
             visited.add(item.alternative_id)
-            if item.symbol not in POS and not item.symbol.startswith("@"):
+            if (item.symbol not in POS and item.symbol != START_SYMBOL
+                    and not item.symbol.startswith("@")):
                 spans.add((item.start, item.end, base_category(item.symbol)))
             visit(item.left or by_id.get(item.left_id))
             visit(item.right or by_id.get(item.right_id))
@@ -138,15 +163,19 @@ class Evaluation:
 class GrammarChartParser:
     schema = "WISE.GrammarChartParser.v1"
 
-    def __init__(self, top_k: int = 8, max_tokens: int = 120,
-                 max_chart_items: int = 250_000,
+    def __init__(self, top_k: int | None = None, max_tokens: int = 120,
+                 max_chart_items: int | None = None,
                  lexical_weight: float = 1.0,
                  grammar_weight: float = 1.0):
-        if (not 1 <= top_k <= 64 or max_tokens < 1 or max_chart_items < 1
+        if ((top_k is not None and not 1 <= top_k <= 64)
+                or max_tokens < 1
+                or (max_chart_items is not None and max_chart_items < 1)
                 or not math.isfinite(lexical_weight) or lexical_weight < 0
                 or not math.isfinite(grammar_weight) or grammar_weight < 0
                 or lexical_weight + grammar_weight == 0):
             raise ValueError("invalid chart bounds or ranking weights")
+        # Research defaults are exhaustive. A deployment profile must provide
+        # measured top_k and max_chart_items bounds for the 2 GiB device gate.
         self.top_k, self.max_tokens = top_k, max_tokens
         self.max_chart_items = max_chart_items
         self.lexical_weight = float(lexical_weight)
@@ -159,6 +188,12 @@ class GrammarChartParser:
         self.rules = ()
         self.binary = {}
         self.unary = {}
+        self.start_counts = Counter()
+        self.start_total = 0
+        self.rootless_training_sentences = 0
+        self.multi_root_training_sentences = 0
+        self.start_rules = ()
+        self.start_by_symbol = {}
         self.fitted = False
 
     @staticmethod
@@ -206,6 +241,17 @@ class GrammarChartParser:
             for child, head in enumerate(sentence.heads):
                 if head < 0 or head >= len(words): roots.add(child)
                 else: children[head].append(child)
+            if len(roots) == 1:
+                root_index = next(iter(roots))
+                root_symbol = category(
+                    tags[root_index], sentence.dependency_relations[root_index], True
+                )
+                self.start_counts[root_symbol] += 1
+                self.start_total += 1
+            elif not roots:
+                self.rootless_training_sentences += 1
+            else:
+                self.multi_root_training_sentences += 1
             memo = {}
             def visit(node, active=frozenset()):
                 if node in memo: return memo[node]
@@ -255,6 +301,17 @@ class GrammarChartParser:
             elif len(rule.rhs) == 1: unary[rule.rhs[0]].append(rule)
         self.binary = {k:tuple(v) for k,v in binary.items()}
         self.unary = {k:tuple(v) for k,v in unary.items()}
+        self.start_rules = tuple(
+            Rule(
+                "start-" + ident(START_SYMBOL, symbol),
+                START_SYMBOL,
+                (symbol,),
+                count,
+                count / self.start_total,
+            )
+            for symbol, count in sorted(self.start_counts.items())
+        ) if self.start_total else ()
+        self.start_by_symbol = {rule.rhs[0]: rule for rule in self.start_rules}
         self.fitted = bool(self.rules)
         return self
 
@@ -292,6 +349,7 @@ class GrammarChartParser:
         # a parent may still reference a pruned child. This bounds the entire
         # reachable packed forest, not merely the visible chart cells.
         chart = defaultdict(lambda: defaultdict(list))
+        seen = defaultdict(set)
         created_item_count = 0
         next_id = 0
         top_k_pruned = False
@@ -304,24 +362,26 @@ class GrammarChartParser:
 
         def add(item):
             nonlocal created_item_count, top_k_pruned, budget_exhausted
+            cell_key = (item.start, item.end, item.symbol)
             cell = chart[(item.start, item.end)][item.symbol]
-            # Structural deduplication avoids hashing large repr tuples.
-            for old in cell:
-                if (old.rule_id == item.rule_id and old.split == item.split
-                        and old.left_id == item.left_id
-                        and old.right_id == item.right_id
-                        and old.pos_tag == item.pos_tag):
-                    return False
-            if created_item_count >= self.max_chart_items:
+            signature = (
+                item.rule_id, item.split, item.left_id, item.right_id, item.pos_tag
+            )
+            if signature in seen[cell_key]:
+                return False
+            if (self.max_chart_items is not None
+                    and created_item_count >= self.max_chart_items):
                 budget_exhausted = True
                 return False
-            if len(cell) >= self.top_k:
+            if self.top_k is not None and len(cell) >= self.top_k:
                 top_k_pruned = True
                 if item.score <= cell[-1].score:
                     return False
                 cell.pop()
             cell.append(item)
-            cell.sort(key=lambda x: (-x.score, x.alternative_id))
+            seen[cell_key].add(signature)
+            if self.top_k is not None:
+                cell.sort(key=lambda x: (-x.score, x.alternative_id))
             created_item_count += 1
             return True
 
@@ -411,13 +471,34 @@ class GrammarChartParser:
                                     break
                     unary_close(start, end)
 
-        root_items = [item for sym in ROOTS for item in chart[(0, n)].get(sym, ())]
+        # Complete parses require a learned START production. This prevents
+        # arbitrary full-span phrase categories from competing as sentence roots.
+        if n and not budget_exhausted:
+            full_span = chart[(0, n)]
+            for child_symbol, rule in self.start_by_symbol.items():
+                for child in tuple(full_span.get(child_symbol, ())):
+                    item = Alternative(
+                        new_id("s"), START_SYMBOL, 0, n,
+                        child.score + self.grammar_weight
+                        * math.log(max(rule.probability, 1e-12)),
+                        rule.rule_id, left_id=child.alternative_id,
+                        left=child, head_index=child.head_index,
+                    )
+                    add(item)
+                    if budget_exhausted:
+                        break
+                if budget_exhausted:
+                    break
+        root_items = list(chart[(0, n)].get(START_SYMBOL, ()))
         root_items.sort(key=lambda item: (-item.score, item.alternative_id))
-        # Keep only derivations reachable from complete roots. Without a root,
-        # expose partial chart evidence for high-recall downstream candidates.
+        retained_roots = (
+            root_items if self.top_k is None else root_items[:self.top_k]
+        )
+        # Keep only derivations reachable from learned START roots. Without a
+        # complete root, expose partial chart evidence for candidate generation.
         retained = []
         if root_items:
-            stack = list(root_items[:self.top_k])
+            stack = list(retained_roots)
             visited = set()
             while stack:
                 item = stack.pop()
@@ -448,20 +529,36 @@ class GrammarChartParser:
         ))
         return PackedForest(
             self.schema, words, tuple(retained),
-            tuple(item.alternative_id for item in root_items[:self.top_k]),
+            tuple(item.alternative_id for item in retained_roots),
             bool(root_items), top_k_pruned or budget_exhausted,
             top_k_pruned, budget_exhausted,
         )
 
     def summary(self):
-        return {"schema":self.schema,"training_documents":len(self.documents),
-                "rules":len(self.rules),"lexical_forms":len(self.lexicon),
-                "top_k":self.top_k,"max_tokens":self.max_tokens,
-                "max_chart_items":self.max_chart_items,
-                "lexical_weight":self.lexical_weight,
-                "grammar_weight":self.grammar_weight,
-                "function_marked_grammatical_relations":True,
-                "lexical_head_propagation":True}
+        return {
+            "schema": self.schema,
+            "training_documents": len(self.documents),
+            "rules": len(self.rules),
+            "lexical_forms": len(self.lexicon),
+            "top_k": self.top_k,
+            "max_tokens": self.max_tokens,
+            "max_chart_items": self.max_chart_items,
+            "research_search_unbounded": (
+                self.top_k is None and self.max_chart_items is None
+            ),
+            "lexical_weight": self.lexical_weight,
+            "grammar_weight": self.grammar_weight,
+            "function_marked_grammatical_relations": True,
+            "lexical_head_propagation": True,
+            "start_symbol": START_SYMBOL,
+            "start_rule_count": len(self.start_rules),
+            "start_rule_probabilities": {
+                rule.rhs[0]: rule.probability for rule in self.start_rules
+            },
+            "single_root_training_sentences": self.start_total,
+            "rootless_training_sentences": self.rootless_training_sentences,
+            "multi_root_training_sentences": self.multi_root_training_sentences,
+        }
 
 
 def projected_gold_spans(sentence) -> frozenset[tuple[int,int,str]]:
