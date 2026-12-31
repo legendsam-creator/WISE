@@ -50,7 +50,9 @@ permissions:
 
 concurrency:
   group: wise-english-meaning-graph-${{ github.ref }}
-  cancel-in-progress: true
+  # Corpus evaluation is expensive; do not discard a valid run because a docs
+  # or tests-only push arrives while it is evaluating the fixed held-out set.
+  cancel-in-progress: false
 
 jobs:
   graph-evaluation:
