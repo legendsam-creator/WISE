@@ -126,7 +126,6 @@ def _load_semcor_model_splits(
     dev_examples = []
     test_examples = []
     train_lemmas: set[str] = set()
-    train_document_names: set[str] = set()
 
     def annotation_members(archive):
         for item in archive.infolist():
@@ -148,20 +147,18 @@ def _load_semcor_model_splits(
             )
             stats.update(file_stats)
             stats["documents"] += 1
-            document_key = (genre, document_id)
-            document_sets[split].add(document_key)
+            document_sets[split].add((genre, document_id))
             example_counts[split] += len(rows)
 
             if split == "train":
-                train_document_names.add(document_id)
                 train_lemmas.update(row.lemma for row in rows)
             elif split == "dev":
                 dev_examples.extend(rows)
             else:
                 test_examples.extend(rows)
 
-            # Do not hold the current decoded YAML mapping or the per-document
-            # list after it has been aggregated into the correct split.
+            # Do not retain the decoded YAML mapping or the temporary
+            # per-document list after its examples have been aggregated.
             del document, rows
 
     if not example_counts["train"] or not dev_examples or not test_examples:
@@ -174,8 +171,8 @@ def _load_semcor_model_splits(
     ):
         raise ValueError("SemCor source documents overlap between splits")
 
-    # Reopen the archive when fitting and yield one training document at a
-    # time. SparseSenseDisambiguator.fit consumes the iterable in one pass.
+    # Reopen the archive during fitting and yield one training document at a
+    # time. SparseSenseDisambiguator.fit consumes this iterator in one pass.
     def iter_training_examples():
         train_loader = _selective_semcor_loader(yaml)
         with zipfile.ZipFile(path) as archive:
