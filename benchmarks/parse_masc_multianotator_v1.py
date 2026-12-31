@@ -521,7 +521,7 @@ def _readme_metadata(files: dict[str, bytes], round_dir: str) -> tuple[list[str]
     name = _find_round_readme(files, round_dir)
     if not name:
         return [], {}
-    text = files[name].decode("utf-8-sig", errors="replace")
+    text = _decode_readme(files[name])
     annotators: list[str] = []
     match = re.search(r"annotators\s*:\s*([^\r\n]+)", text, re.I)
     if match:
