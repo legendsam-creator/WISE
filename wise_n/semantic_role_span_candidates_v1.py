@@ -64,14 +64,19 @@ def span_candidates(sentence, predicate_index: int, *, max_span_tokens: int = 5)
 
 
 def grammar_span_candidates(sentence, predicate_index: int, forest):
-    """Yield phrase spans from WISE's trained chart parser."""
-    for start, end_exclusive, category in sorted(forest.spans()):
+    """Yield one candidate per chart-derived phrase span."""
+    categories_by_span = defaultdict(set)
+    for start, end_exclusive, category in forest.spans():
         end = end_exclusive - 1
         if start < 0 or end < start or end >= len(sentence.tokens):
             continue
         if start <= predicate_index <= end:
             continue
-        surface = " ".join(sentence.tokens[start:end_exclusive])
+        categories_by_span[(start, end)].add(str(category).upper())
+
+    for (start, end), categories in sorted(categories_by_span.items()):
+        surface = " ".join(sentence.tokens[start:end + 1])
+        category_signature = "+".join(sorted(categories))
         midpoint = (start + end) / 2.0
         distance = int(round(midpoint - predicate_index))
         yield (
@@ -80,8 +85,8 @@ def grammar_span_candidates(sentence, predicate_index: int, forest):
                 predicate_lemma=sentence.tokens[predicate_index].casefold(),
                 predicate_pos="VERB",
                 argument_lemma=surface.casefold(),
-                argument_pos=str(category).upper(),
-                grammatical_relation=f"phrase_{str(category).casefold()}",
+                argument_pos=category_signature,
+                grammatical_relation=f"phrase_{category_signature.casefold()}",
                 token_distance=distance,
                 direction="left" if midpoint < predicate_index else "right",
                 dependency_path=(),
