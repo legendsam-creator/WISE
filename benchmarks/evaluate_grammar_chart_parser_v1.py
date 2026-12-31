@@ -10,6 +10,9 @@ import json
 import zipfile
 from pathlib import PurePosixPath
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from benchmarks.fetch_human_authored_eval_sources import _decode_annotation_bytes
 from benchmarks.human_authored_meaning_eval_v1 import parse_masc_conll08
