@@ -163,7 +163,10 @@ def _source_anchor_structure(raw: bytes) -> dict:
     widths = Counter()
     path_refs = set()
     missing_path = missing_start = missing_end = 0
+    anchor_candidate_count = 0
+    feature_structures_seen = 0
     for fs in (element for element in root.iter() if _local_name(element.tag) == "fs"):
+        feature_structures_seen += 1
         direct = {}
         for child in list(fs):
             if _local_name(child.tag) != "f":
@@ -171,6 +174,9 @@ def _source_anchor_structure(raw: bytes) -> dict:
             feature = child.attrib.get("name") or child.attrib.get("key") or ""
             if feature:
                 direct.setdefault(feature.casefold(), []).append(_feature_scalar(child))
+        if not any(direct.get(key) for key in ("orig-start", "orig-end", "path", "orig-text-location")):
+            continue
+        anchor_candidate_count += 1
         paths = [x for x in direct.get("path", []) if x]
         paths.extend(
             x for x in direct.get("orig-text-location", []) if x
@@ -198,9 +204,8 @@ def _source_anchor_structure(raw: bytes) -> dict:
                 "25-64" if width <= 64 else "65+"
             ] += 1
     return {
-        "feature_structures_seen": sum(
-            1 for element in root.iter() if _local_name(element.tag) == "fs"
-        ),
+        "feature_structures_seen": feature_structures_seen,
+        "source_anchor_candidate_count": anchor_candidate_count,
         "source_path_ref_count": len(path_refs),
         "records_with_source_path_and_valid_span": len(records),
         "records_missing_source_path": missing_path,
@@ -557,6 +562,9 @@ def inspect_archive(path: str) -> dict:
         "xml_source_anchor_structure_totals": {
             "feature_structures_seen": sum(
                 x["source_anchor_structure"]["feature_structures_seen"] for x in xml_summaries
+            ),
+            "source_anchor_candidate_count": sum(
+                x["source_anchor_structure"]["source_anchor_candidate_count"] for x in xml_summaries
             ),
             "source_path_ref_count": sum(
                 x["source_anchor_structure"]["source_path_ref_count"] for x in xml_summaries
