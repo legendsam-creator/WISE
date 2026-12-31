@@ -829,6 +829,8 @@ def _clause_links(
         if left is None or right is None:
             continue
 
+        participant_evidence_kind = None
+        participant_evidence_value = ""
         if relation == "infinitival_complement_candidate":
             target_upos = str(getattr(right[1], "upos", "")).upper()
             target_morphology = str(getattr(right[1], "morphology", "")).casefold()
@@ -896,9 +898,15 @@ def _clause_links(
                     for item in rows
                 )
             )
-            inherited_subject = bool(
+            target_subject_mentions = {
+                mention_id: mention
+                for mention_id, mention in event_subject_mentions(right[0]).items()
+                if int(token.end) <= mention.start < int(right[1].start)
+            }
+            inherited_subject_ids = (
                 event_subject_ids(left[0]).intersection(event_subject_ids(right[0]))
             )
+            inherited_subject = bool(inherited_subject_ids)
             controlled_matrix_subject = (
                 int(left[1].index) > int(right[1].index)
                 and event_has_subject_between(
@@ -916,7 +924,22 @@ def _clause_links(
                 or controlled_matrix_subject or postposed_controlled_gerund
             ):
                 continue
-            confidence = min(confidence, 0.46)
+            if target_subject_mentions:
+                participant_evidence_kind = "explicit_embedded_subject"
+                participant_evidence_value = ",".join(sorted(target_subject_mentions))
+                confidence = min(0.64, max(confidence, 0.54))
+            elif inherited_subject:
+                participant_evidence_kind = "shared_subject_control"
+                participant_evidence_value = ",".join(sorted(inherited_subject_ids))
+                confidence = min(0.56, max(confidence, 0.50))
+            elif controlled_matrix_subject or postposed_controlled_gerund:
+                participant_evidence_kind = "controlled_matrix_subject"
+                participant_evidence_value = "matrix-subject-control"
+                confidence = min(confidence, 0.46)
+            else:
+                participant_evidence_kind = "local_nominal_subject_candidate"
+                participant_evidence_value = "unresolved-local-subject"
+                confidence = min(confidence, 0.44)
 
         if marker == "whether":
             left_event = event_by_id.get(left[0])
@@ -1114,6 +1137,22 @@ def _clause_links(
             source_ref=f"utterance:{meaning.utterance_id}",
         ))
         link_evidence_ids = [evidence]
+        if participant_evidence_kind is not None:
+            participant_evidence_id = add_evidence(MeaningEvidence(
+                evidence_id=_stable_id(
+                    "evidence-adverbial-participants",
+                    meaning.utterance_id, source_event, target_event,
+                    token.index, participant_evidence_kind, participant_evidence_value,
+                ),
+                kind=participant_evidence_kind,
+                value=participant_evidence_value,
+                source="wise_document_clause_composer",
+                confidence=confidence,
+                start=min(int(left[1].start), int(right[1].start)),
+                end=max(int(left[1].end), int(right[1].end)),
+                source_ref=f"utterance:{meaning.utterance_id}",
+            ))
+            link_evidence_ids.append(participant_evidence_id)
         if relation == "coordinate_clause_candidate":
             subject_evidence_kind = (
                 "shared_subject_inheritance" if shared_subject_supported
