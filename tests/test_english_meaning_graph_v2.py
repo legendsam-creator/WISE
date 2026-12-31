@@ -893,3 +893,30 @@ def test_predicted_graph_evidence_contract_rejects_promoted_unreviewed_roles():
 
     with pytest.raises(RuntimeError, match="unreviewed_semantic_roles_promoted"):
         _enforce_predicted_graph_evidence_contract(meaning, reasoning)
+
+
+def test_unseen_lexical_combinations_compose_argument_structure_from_syntax():
+    """Known words in unseen combinations must be parsed by structure, not lookup."""
+    analyzer = _analyzer()
+    cases = (
+        ("Milo repairs road", {"Milo": "nsubj", "road": "obj"}),
+        ("Engine repairs Nora", {"Engine": "nsubj", "Nora": "obj"}),
+        ("Sam plays music", {"Sam": "nsubj", "music": "obj"}),
+    )
+
+    for sentence, expected_roles in cases:
+        meaning = build_utterance_meaning_v2(sentence, analyzer)
+        assert len(meaning.predicates) == 1
+        assert len(meaning.events) == 1
+        mentions = {item.mention_id: item.surface for item in meaning.mentions}
+        observed = {
+            mentions[participant.mention_id]: participant.grammatical_role
+            for participant in meaning.events[0].participants
+            if participant.mention_id in mentions
+        }
+        for surface, expected_role in expected_roles.items():
+            assert observed.get(surface) == expected_role, (
+                sentence, surface, expected_role, observed
+            )
+        assert meaning.events[0].status == "candidate"
+        assert meaning.executable is False
