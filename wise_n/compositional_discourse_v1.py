@@ -2816,6 +2816,16 @@ def _clause_links(
         matrix_event = event_by_id.get(matrix_id)
         if target_event is None or matrix_event is None:
             continue
+        # This fallback enriches an already recognized advcl relation with
+        # participant-control evidence; it must not generate links from
+        # participial suffixes or nearby arguments alone.
+        if not any(
+            parent_index == int(matrix_token.index)
+            and relation.split(":", 1)[0] == "advcl"
+            for parent_index, relation, _confidence
+            in incoming_dependencies.get(int(target_token.index), ())
+        ):
+            continue
         target_morphology = str(
             getattr(target_token, "morphology", "")
         ).casefold()
