@@ -378,7 +378,12 @@ def test_coordination_between_noun_phrases_is_not_a_clause_link():
             ("e-run", "run", "ran", (("m-bob", "nsubj"),), "asserted"),
         ),
     )
-    document = compose_document([meaning], token_sequences=[_tokens(text)])
+    tokens = tuple(
+        replace(token, morphology="VerbForm=Fin")
+        if token.surface in {"laughed", "ran"} else token
+        for token in _tokens(text)
+    )
+    document = compose_document([meaning], token_sequences=[tokens])
 
     links = [item for item in document.clause_links if item.relation == "coordinate_clause_candidate"]
     assert len(links) == 1
@@ -664,7 +669,12 @@ def test_coordination_allows_short_prepositional_fronted_adjunct():
             ("e-leave-pp", "leave", "left", (("m-team-pp", "nsubj"),), "asserted"),
         ),
     )
-    document = compose_document([meaning], token_sequences=[_tokens(text)])
+    tokens = tuple(
+        replace(token, morphology="VerbForm=Fin")
+        if token.surface in {"arrived", "left"} else token
+        for token in _tokens(text)
+    )
+    document = compose_document([meaning], token_sequences=[tokens])
 
     coordinated = next(
         item for item in document.clause_links
@@ -866,14 +876,7 @@ def test_coordination_abstains_when_events_have_only_object_arguments():
         item for item in document.clause_links
         if item.relation == "coordinate_clause_candidate"
     ]
-    assert candidates
-    assert all(item.confidence <= 0.42 for item in candidates)
-    assert any(
-        evidence.kind == "subject_evidence_incomplete"
-        and evidence.evidence_id in candidate.evidence_ids
-        for candidate in candidates
-        for evidence in document.evidence
-    )
+    assert not candidates
 
 
 
@@ -1079,7 +1082,12 @@ def test_coordination_uses_independent_subjects_on_opposite_sides_of_marker():
              (("m-bob-independent", "nsubj"),), "asserted"),
         ),
     )
-    document = compose_document([meaning], token_sequences=[_tokens(text)])
+    tokens = tuple(
+        replace(token, morphology="VerbForm=Fin")
+        if token.surface in {"arrived", "left"} else token
+        for token in _tokens(text)
+    )
+    document = compose_document([meaning], token_sequences=[tokens])
     coordinated = next(
         item for item in document.clause_links
         if item.relation == "coordinate_clause_candidate"
@@ -2238,5 +2246,58 @@ def test_clause_linker_rejects_advcl_target_that_is_also_case_dependent():
     assert not any(
         item.relation == "adverbial_dependency_candidate"
         and item.target_event_id == "e-include-case-target"
+        for item in document.clause_links
+    )
+
+
+
+def test_nominal_acl_does_not_attach_to_auxiliary_only_matrix_event():
+    text = "We are aware of six studies designed to investigate the effects."
+    meaning = _meaning(
+        "u-acl-copular-no-lexical-governor",
+        text,
+        unresolved_mentions=(("m-studies-copular-acl", "studies"),
+                             ("m-effects-copular-acl", "effects")),
+        event_specs=(
+            ("e-aware-copular-acl", "be", "are", (), "asserted"),
+            ("e-design-copular-acl", "design", "designed",
+             (("m-studies-copular-acl", "nsubj"),), "asserted"),
+            ("e-investigate-copular-acl", "investigate", "investigate",
+             (("m-effects-copular-acl", "obj"),), "asserted"),
+        ),
+    )
+    tokens = tuple(
+        replace(
+            token,
+            upos="AUX" if token.surface == "are" else
+                 "VERB" if token.surface in {"designed", "investigate"} else token.upos,
+            morphology=(
+                "VerbForm=Fin" if token.surface == "are"
+                else "VerbForm=Part" if token.surface == "designed"
+                else "VerbForm=Inf" if token.surface == "investigate"
+                else token.morphology
+            ),
+        )
+        for token in _tokens(text)
+    )
+    acl_evidence = replace(
+        _dependency_evidence(
+            text, "designed", "studies", "acl",
+            "ev-designed-studies-acl",
+        ),
+        kind="grammatical_clause",
+    )
+    nsubj_evidence = _dependency_evidence(
+        text, "studies", "are", "nsubj",
+        "ev-studies-are-nsubj",
+    )
+    meaning = replace(meaning, evidence=(acl_evidence, nsubj_evidence))
+
+    document = compose_document([meaning], token_sequences=[tokens])
+
+    assert not any(
+        item.relation == "nominal_acl_candidate"
+        and item.source_event_id == "e-aware-copular-acl"
+        and item.target_event_id == "e-design-copular-acl"
         for item in document.clause_links
     )
