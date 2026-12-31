@@ -25,7 +25,12 @@ def _previous_token(text: str, end: int) -> str:
 
 def _is_abbreviation(text: str, index: int) -> bool:
     token = _previous_token(text, index)
-    return bool(token) and (token in _ABBREVIATIONS or (len(token) == 1 and token.isalpha()))
+    if not token:
+        return False
+    if token in {"a.m", "p.m"}:
+        following = _next_nonspace(text, index + 1)
+        return following >= len(text) or not text[following].isupper()
+    return token in _ABBREVIATIONS or (len(token) == 1 and token.isalpha())
 
 def _next_nonspace(text: str, index: int) -> int:
     while index < len(text) and text[index].isspace():

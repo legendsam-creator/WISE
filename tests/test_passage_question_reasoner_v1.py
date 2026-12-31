@@ -95,7 +95,7 @@ def test_shared_semantic_assessment_remains_non_executable():
 
 
 def test_passage_answer_uses_original_source_offsets_with_whitespace_gaps():
-    source = "  Maya delivered the parcel.   "
+    source = "  Maya delivered the parcel to Omar.   "
     base = _passage()
     utterance = base.utterances[0]
     document = compose_document(
