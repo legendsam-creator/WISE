@@ -39,13 +39,34 @@ def _element_id(element: ET.Element) -> str | None:
 
 
 def _scalar(element: ET.Element) -> str | None:
+    """Read scalar GrAF feature values from attributes or nested value nodes.
+
+    GrAF releases encode some scalar values as attributes and others as child
+    elements. Only leaf text/explicit value attributes are considered; nested
+    annotation feature structures are not concatenated into one label.
+    """
     attrs = _attrs(element)
     for key in ("value", "val", "v"):
         if key in attrs:
             return attrs[key].strip()
-    if element.text and element.text.strip():
-        return element.text.strip()
-    return None
+    values = []
+    for child in element.iter():
+        if child is element:
+            continue
+        child_attrs = _attrs(child)
+        found = next((child_attrs[k].strip() for k in ("value", "val", "v") if k in child_attrs), None)
+        if found is not None:
+            values.append(found)
+            continue
+        if len(list(child)) == 0 and child.text and child.text.strip():
+            values.append(child.text.strip())
+    if not values and element.text and element.text.strip():
+        values.append(element.text.strip())
+    # Keep repeated identical leaves once; if a feature has multiple genuinely
+    # different scalar leaves, preserve them as a pipe-separated source value
+    # so it is not mistaken for a single WordNet sense number.
+    unique = list(dict.fromkeys(values))
+    return unique[0] if len(unique) == 1 else (" | ".join(unique) if unique else None)
 
 
 def _direct_fs_features(fs: ET.Element) -> dict[str, list[str]]:
@@ -77,16 +98,40 @@ def _lemma(path: str) -> str:
     return re.sub(r"-(?:p-wn|wn|s|p)$", "", stem, flags=re.I)
 
 
+def _sense_value_shape(value: str) -> str:
+    value = re.sub(r"\s+", " ", value.strip())
+    if not value or value in {"_", "-", "NA", "N/A", "null"}:
+        return "empty_or_missing"
+    if re.fullmatch(r"\d+", value):
+        return "integer_id"
+    if re.fullmatch(r"\d+\.\d+", value):
+        return "decimal_id"
+    if re.fullmatch(r"[nvars]\.[0-9]+", value, re.I):
+        return "pos_prefixed_sense_number"
+    if re.fullmatch(r"[nvars]\.[0-9]+:[A-Za-z0-9_.:-]+", value, re.I):
+        return "wordnet_key_like"
+    if re.fullmatch(r"[A-Za-z0-9_.:%-]{1,96}", value):
+        return "compact_code"
+    if "|" in value:
+        return "multiple_scalar_values"
+    return "free_text_label"
+
+
 def _label_kind(value: str) -> str:
-    value = re.sub(r"\s+", " ", value.strip().casefold())
-    if value in _SPECIAL:
-        return _SPECIAL[value]
-    if value in {"", "_", "-", "na", "n/a", "null"}:
+    raw = re.sub(r"\s+", " ", value.strip())
+    folded = raw.casefold()
+    if folded in _SPECIAL:
+        return _SPECIAL[folded]
+    if folded in {"", "_", "-", "na", "n/a", "null"}:
         return "missing_annotation"
-    if value == "999":
+    if folded in {"999", "glob"}:
         return "collocation"
-    if re.fullmatch(r"\d{1,4}(?:\.\d+)?", value):
+    if re.fullmatch(r"\d{1,4}(?:\.\d+)?", raw):
         return "wordnet_sense"
+    if re.fullmatch(r"[nvars]\.[0-9]+", folded):
+        return "wordnet_sense"
+    if re.fullmatch(r"[nvars]\.[0-9]+:[A-Za-z0-9_.:-]+", folded):
+        return "wordnet_sense_key"
     return "wordnet_sense_or_unmapped_code"
 
 
@@ -184,6 +229,7 @@ def parse_graf_wordnet_xml(raw: bytes, *, source_path: str) -> dict:
     slot_pattern = re.compile(r"^annotation\d+$", re.I)
     outer_occurrence_count = 0
     slot_count = Counter()
+    sense_shapes = Counter()
     source_span_count = 0
     source_path_count = 0
 
@@ -283,7 +329,9 @@ def parse_graf_wordnet_xml(raw: bytes, *, source_path: str) -> dict:
                 diagnostics["ambiguous_annotator_sense_cardinality"] += 1
                 continue
             for annotator, sense in zip(annotators, senses):
+                sense_shapes[_sense_value_shape(sense)] += 1
                 votes.append({
+                    "raw_sense_value": sense,
                     "occurrence_id": occurrence_id,
                     "annotator_id": annotator,
                     "label_set": [sense],
@@ -303,6 +351,7 @@ def parse_graf_wordnet_xml(raw: bytes, *, source_path: str) -> dict:
     diagnostics["occurrences_with_character_span"] = source_span_count
     diagnostics["occurrences_with_source_path"] = source_path_count
     diagnostics["annotation_slot_counts"] = dict(slot_count)
+    diagnostics["sense_value_shape_counts"] = dict(sense_shapes)
     return {"judgments": votes, "diagnostics": dict(diagnostics)}
 
 
