@@ -22,6 +22,7 @@ from .utterance_meaning_v1 import (
 _SCHEMA = "WISE.ClauseComposition.v1"
 _CLAUSAL_RELATIONS = {
     "ccomp": "complement_clause",
+    "csubj": "subject_clause",
     "xcomp": "open_complement",
     "advcl": "adverbial_subordination",
     "acl:relcl": "relative_clause",
@@ -39,7 +40,7 @@ _MODAL_CLASS = {
     "might": "possible",
     "must": "necessary",
 }
-_NEGATORS = {"not", "n't", "never", "neither", "nor"}
+_NEGATORS = {"not", "n't", "never"}
 _MODALS = set(_MODAL_CLASS) | {"shall", "should", "will", "would"}
 
 
@@ -66,6 +67,7 @@ def _marker_relation(marker: str | None) -> str:
 def _token_predicate_index(meaning: UtteranceMeaning) -> dict[tuple[int, int], str]:
     mentions = {item.mention_id: item for item in meaning.mentions}
     result: dict[tuple[int, int], str] = {}
+    ambiguous: set[tuple[int, int]] = set()
     for predicate in meaning.predicates:
         if predicate.mention_id is None:
             continue
@@ -74,8 +76,11 @@ def _token_predicate_index(meaning: UtteranceMeaning) -> dict[tuple[int, int], s
             continue
         key = (mention.start, mention.end)
         # A duplicate span is not silently resolved to one predicate.
+        if key in ambiguous:
+            continue
         if key in result and result[key] != predicate.predicate_id:
             result.pop(key, None)
+            ambiguous.add(key)
             continue
         result[key] = predicate.predicate_id
     return result
@@ -138,7 +143,7 @@ def compose_clause_graph(
             relation in _CLAUSAL_RELATIONS
             or base_relation in _CLAUSAL_RELATIONS
         ) and parent_predicate and child_predicate and parent_predicate != child_predicate:
-            if relation == "acl:relcl":
+            if base_relation == "acl" and relation.endswith("relcl"):
                 relation_type = "relative_clause"
                 label = "relative_clause"
             elif base_relation == "advcl":
@@ -185,7 +190,8 @@ def compose_clause_graph(
             continue
         surface = child.surface.casefold().replace("’", "'")
         is_negation = surface in _NEGATORS and (
-            base_relation == "neg" or surface in {"never", "neither", "nor"}
+            base_relation == "neg"
+            or (surface in {"not", "n't", "never"} and base_relation == "advmod")
         )
         is_modal = surface in _MODALS and base_relation in {"aux", "auxpass"}
         if not (is_negation or is_modal):
