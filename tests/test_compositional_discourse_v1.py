@@ -2301,3 +2301,55 @@ def test_nominal_acl_does_not_attach_to_auxiliary_only_matrix_event():
         and item.target_event_id == "e-design-copular-acl"
         for item in document.clause_links
     )
+
+
+
+def test_complement_marker_does_not_attach_matrix_verb_to_acl_participle():
+    text = (
+        "Studies suggest that, despite the difficulties in acquiring "
+        "grammar, adult learners approximate outcomes."
+    )
+    meaning = _meaning(
+        "u-ccomp-acl-intervening-phrase",
+        text,
+        unresolved_mentions=(("m-difficulties-ccomp", "difficulties"),
+                             ("m-grammar-ccomp", "grammar"),
+                             ("m-learners-ccomp", "adult learners")),
+        event_specs=(
+            ("e-suggest-ccomp", "suggest", "suggest", (), "asserted"),
+            ("e-acquire-acl", "acquire", "acquiring",
+             (("m-grammar-ccomp", "obj"),), "asserted"),
+            ("e-approximate-ccomp", "approximate", "approximate",
+             (("m-learners-ccomp", "nsubj"),), "asserted"),
+        ),
+    )
+    tokens = tuple(
+        replace(
+            token,
+            upos="VERB" if token.surface.casefold() in {"suggest", "acquiring", "approximate"} else token.upos,
+            morphology=(
+                "VerbForm=Fin" if token.surface.casefold() == "suggest"
+                else "VerbForm=Ger" if token.surface.casefold() == "acquiring"
+                else "VerbForm=Fin" if token.surface.casefold() == "approximate"
+                else token.morphology
+            ),
+        )
+        for token in _tokens(text)
+    )
+    acl_evidence = replace(
+        _dependency_evidence(
+            text, "acquiring", "difficulties", "acl",
+            "ev-acquiring-acl-ccomp-test",
+        ),
+        kind="grammatical_clause",
+    )
+    meaning = replace(meaning, evidence=(acl_evidence,))
+
+    document = compose_document([meaning], token_sequences=[tokens])
+
+    assert not any(
+        item.relation == "complement_clause_candidate"
+        and item.source_event_id == "e-suggest-ccomp"
+        and item.target_event_id == "e-acquire-acl"
+        for item in document.clause_links
+    )
