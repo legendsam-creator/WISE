@@ -83,6 +83,26 @@ Run all regression tests:
 
 The dedicated GitHub Actions workflow runs the focused tests, syntax compilation and the complete regression suite under the repository's existing 2 GiB per-process virtual-memory cap.
 
+## Initial CI validation (2026-12-31)
+
+The isolated research branch passed GitHub Actions run
+[52970023173](https://github.com/legendsam-creator/WISE/actions/runs/52970023173)
+at commit `7b7a5f6a927693d8bd951ffe32f708b02e8d4abc`.
+
+- Shared learning lifecycle, learner adapters and meaning bridge: **15 passed**.
+- Parser, coreference, utterance/document meaning, MRS/DRS and English meaning graph integration: **99 passed**.
+- Complete repository regression suite: **497 passed** in 27.00 seconds.
+- Source compilation passed under Python 3.12.
+- Tests ran on GitHub-hosted Linux with a 2 GiB per-process virtual-memory cap.
+
+These results validate the current code contracts and compatibility with the
+repository's existing regression suite. The shared lifecycle's fit/validation/
+promotion/reconstruction path is exercised with deterministic fixtures; the
+learner-adapter checks use small controlled examples. This run does not measure
+a real improvement in open-ended English comprehension or establish
+sample-efficiency on a new human-annotated corpus. Those remain separate
+research gates.
+
 ## Current limitations and next gates
 
 - This first shared store has no cross-device replication or concurrent multi-process write coordinator. SQLite WAL is local durable storage.
