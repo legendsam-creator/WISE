@@ -1,11 +1,12 @@
 # WISE-N Human-Authored Meaning Evaluation v1
 
-**Status:** source acquisition and format inspection have run successfully
-on the isolated research branch. The MASC multi-annotator parser now handles
-nested GrAF votes, round/lemma sense inventories, sentence-index joins and
-agreement summaries. The latest mapping and alignment changes are being
-validated by CI; no WISE accuracy or unrestricted-understanding result is
-claimed.
+**Status:** source acquisition, format inspection and multi-annotator parsing
+have passed on the isolated research branch. The latest successful workflow
+run is #132 (`eea004191b88bb9b5cef74c9196a58a6cc6139e8`): 14 source-adapter
+tests, 29 MASC multi-annotator tests and 314 repository tests passed. The
+MASC source report now maps 41,196 of 60,744 XML judgments to WordNet sense
+numbers. This validates ingestion and mapping coverage, not WISE semantic
+accuracy or unrestricted English understanding.
 
 ## Why more than one dataset is needed
 
@@ -81,9 +82,11 @@ reuse the older report's split. No text is uploaded in workflow artifacts.
   of GrAF feature-value attributes, annotation-slot structure, agreement
   tables and per-word sentence-index row counts.
 - `benchmarks/parse_masc_multianotator_v1.py`: nested per-annotator GrAF
-  votes, round/lemma-specific MASC-sense-ID to WordNet-number mapping,
-  agreement-table ingestion, round-5 set-valued MASI records and conditional
-  sentence-index joins.
+  votes, BOM-aware UTF-8/UTF-16/legacy README decoding, MASC table-separator
+  handling, round/lemma-specific MASC-sense-ID and exact gloss-to-WordNet
+  mapping, ambiguity-guarded POS-suffix lemma fallback, agreement-table
+  ingestion, round-5 set-valued MASI records and conditional sentence-index
+  joins.
 - `tests/test_human_authored_meaning_eval_v1.py` and
   `tests/test_masc_multianotator_eval_v1.py`: parser, mapping, disagreement,
   context alignment, mismatch rejection and privacy-boundary tests.
@@ -96,11 +99,23 @@ votes under a shared occurrence identity and retains each annotator's
 judgement separately.
 
 For rounds with a README sense inventory, the XML and raw IAA-table labels are
-mapped using the matching round and lemma. A mapping is accepted only when the
-source sense ID appears in that inventory. Unknown compact codes and
-numeric MASC IDs without an exact inventory entry remain explicitly unmapped;
-they are not guessed into WordNet numbers simply because they resemble sense
-numbers. The audit reports mapping-status counts so that coverage is measurable.
+mapped using the matching round and lemma. README rows are decoded without
+silently corrupting UTF-16 data, pipe-delimited columns take precedence over
+tab alignment, and dashed table separators do not terminate a sense inventory.
+XML lemma keys are matched exactly first. A README base lemma may be used for
+a POS-suffixed XML lemma only when it is the sole XML lemma with that base form
+in that round; ambiguous base forms are rejected.
+
+A source sense ID is accepted only when the exact round/lemma inventory maps
+it. Free-text XML values can also map when their normalized text exactly
+matches a README `wn_sense` gloss. This matching is Unicode-normalized,
+case-insensitive and whitespace-normalized only: it does not use fuzzy
+similarity, and duplicate exact glosses retain all distinct WordNet candidates.
+Unknown compact codes, unmatched free-text labels and numeric MASC IDs without
+an exact inventory entry remain separately classified as unmapped. They are
+not guessed into WordNet numbers simply because they resemble sense numbers.
+The audit reports mapping-status counts and lemma-match modes so that coverage
+is measurable.
 
 Per-word `*-sentences.txt` records are joined to their IAA table by round,
 lemma and item ordinal only when the number of nonempty data rows matches
@@ -114,6 +129,43 @@ The sentence-index join is an alignment step, not a substitute for checking
 the original-document link and character offsets. Before using these records
 as full sentence-level gold, validate that each item points to the intended
 source occurrence and that the target span agrees with its annotation.
+
+### Latest source-audit results
+
+The successful Run #132 source audit parsed 60,744 Word Sense XML judgments
+from 43,046 target occurrences and 15 annotators. It mapped 41,196 judgments
+(67.8%) to WordNet sense numbers. The remaining judgments are split into
+6,370 unmatched source codes/labels (10.5%) and 13,178 judgments without a
+usable round inventory (21.7%). The latter are concentrated in the Round 1
+XML package, which has no matching README inventory, and one Round 5 lemma
+without a sense table. The audit does not promote those labels to WordNet
+senses by guesswork.
+
+Round 2.2 now matches all 10 XML lemmas through the unique base-lemma fallback
+and maps 13,748 of its 16,924 judgments; the remaining 3,176 stay unmapped.
+Round 3 maps 7,676 of 8,363 judgments, Round 4 maps 13,093 of 14,332, and
+Round 5 maps 6,679 of 8,738. The 791 Round 5 judgments with no inventory
+remain explicitly separate. XML annotation outcomes remain 8,413 unanimous,
+1,092 majority-with-dissent, 2,799 tied disagreements and 30,742
+single-judgment occurrences. A further 495 judgments lack a source character
+span.
+
+The IAA package yielded 4,407 multi-judged occurrences: 2,491 unanimous,
+1,190 majority-with-dissent and 726 tied-disagreement outcomes. All 15,133
+available raw-table votes retain a linked rater identity; no rater-slot-only
+votes were needed. Round 5 contributes 494 set-valued MASI pairs, with mean
+similarity 0.639676. The parser keeps the source alpha metrics separate from
+these individual judgments.
+
+The archive contains 53 sentence-index files with 3,150 rows. The structural
+audit found 3 exact row-count matches, 34 comparisons differing by one row
+(possibly an annotator header), and 17 mismatches. The parser is stricter: it
+joins only tables whose data-row count matches after header removal. Its
+latest run joined 26 agreement tables and attached context records to 6,794
+individual votes; 28 table joins were rejected on row-count mismatch. Original
+document IDs and character spans still need verification before these contexts
+can be treated as fully aligned sentence-level gold.
+
 
 The first source audit confirmed that the official MASC download page exposes
 the Word Sense Sentence Corpus and MASC-CONLL assets, and the downloaded
@@ -137,10 +189,10 @@ source's license and the underlying text's rights.
 
 ## Evaluation protocol still required
 
-Before using this as a release gate, finish CI validation of the exact XML
-sense-inventory mappings and sentence-index joins, verify the original
-document links and target spans, review annotation coverage, and generate the
-final manifest. Then evaluate the Stage 2 adapter separately on:
+Before using this as a release gate, verify the original document links and
+target spans for the joined contexts, review remaining unmapped sense labels
+and source gaps, and generate the final manifest. Then evaluate the Stage 2
+adapter separately on:
 
 1. predicate detection and exact predicate-token accuracy;
 2. argument-span attachment precision/recall by predicate;
