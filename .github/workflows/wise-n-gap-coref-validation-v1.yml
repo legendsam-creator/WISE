@@ -163,13 +163,28 @@ jobs:
             --compact-model results/wise_linguistic_transfer_gap_validation.json \
             --output results/wise_document_candidate_ranker_v1.json
 
-      - name: Verify compact candidate ranker under inference memory caps
+      - name: Verify trained ranker matches packaged inference asset
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          trained = json.loads(Path("results/wise_document_candidate_ranker_v1.json").read_text())
+          packaged = json.loads(Path("wise_n/document_candidate_ranker_v1.json").read_text())
+          if trained["weights"] != packaged["weights"]:
+              raise RuntimeError("packaged candidate ranker differs from GAP development training output")
+          if packaged.get("blend") != 0.2:
+              raise RuntimeError("packaged candidate ranker blend is not the validated 0.2 setting")
+          print({"weights_match": True, "packaged_model_bytes": Path("wise_n/document_candidate_ranker_v1.json").stat().st_size})
+          PY
+
+      - name: Verify packaged candidate ranker under inference memory caps
         run: |
           ulimit -v 1572864
           python -m benchmarks.english_2gib_runtime_smoke_v1 \
             --iterations 250 \
             --max-rss-mib 512 \
-            --candidate-ranker-model results/wise_document_candidate_ranker_v1.json \
+            --candidate-ranker-model wise_n/document_candidate_ranker_v1.json \
             > results/wise_document_candidate_ranker_2gib_smoke_v1.json
 
       - name: Evaluate trained candidate ranker on untouched GAP validation
