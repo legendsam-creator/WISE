@@ -139,6 +139,35 @@ class DiscoveredSpanRoleLabeler(SemanticRoleLabeler):
             raise ValueError("no input-generated predicate/span candidates found")
         return self
 
+    def predict(self, candidate):
+        """Use a fixed uniform class prior to counter generated-span imbalance."""
+        from math import exp, log
+        from wise_n.semantic_role_labeler_v1 import RolePrediction, candidate_features
+
+        if not self.class_counts:
+            raise RuntimeError("fit the discovered-span labeler before prediction")
+        feature_values = set(candidate_features(candidate))
+        vocab_size = max(1, len(self.vocabulary))
+        class_total = max(1, len(self.class_counts))
+        log_scores = {}
+        for label in self.class_counts:
+            score = -log(class_total)
+            denominator = self.feature_totals[label] + self.smoothing * vocab_size
+            for feature in feature_values:
+                count = self.feature_counts[label].get(feature, 0)
+                score += log((count + self.smoothing) / denominator)
+            log_scores[label] = score
+        maximum = max(log_scores.values())
+        weights = {label: exp(value - maximum) for label, value in log_scores.items()}
+        total = sum(weights.values())
+        ranked = tuple(sorted(
+            ((label, weight / total) for label, weight in weights.items()),
+            key=lambda item: (-item[1], item[0]),
+        ))
+        top = ranked[0][0]
+        status = "no_role_candidate" if top == NO_ROLE else "role_candidate"
+        return RolePrediction(ranked_roles=ranked, status=status)
+
     def summary(self) -> dict:
         result = super().summary()
         result.update({
@@ -154,5 +183,7 @@ class DiscoveredSpanRoleLabeler(SemanticRoleLabeler):
             "input_generated_span_candidates": self.training_span_candidates,
             "gold_spans_outside_candidate_generator": self.training_gold_spans_outside_candidate_limit,
             "conflicting_span_labels": self.training_conflicting_spans,
+            "class_prior": "uniform_balanced",
+            "training_class_counts": dict(sorted(self.class_counts.items())),
         })
         return result
