@@ -32,6 +32,11 @@ _QUESTION_COMPLEMENT_TAKERS = frozenset({
     "evaluate", "assess", "verify", "check", "discover", "learn", "question",
     "test", "see", "decide", "establish", "find", "understand", "remember",
 })
+_BARE_COMPLEMENT_TAKERS = frozenset({
+    "say", "tell", "claim", "report", "reply", "explain", "argue",
+    "announce", "state", "write", "believe", "think", "know", "hope",
+    "expect", "hear", "remember", "forget", "insist", "admit", "deny",
+})
 _REPORTING = frozenset({
     "say", "tell", "ask", "wonder", "claim", "report", "reply", "explain", "argue",
     "announce", "state", "write", "believe", "think", "know", "hope", "expect",
@@ -765,7 +770,7 @@ def _clause_links(
     predicate_lookup = {item.predicate_id: item for item in meaning.predicates}
     for (left_id, left_token), (right_id, right_token) in zip(ordered_events, ordered_events[1:]):
         lemma = predicate_lookup[predicate_by_event[left_id]].lemma.casefold()
-        if lemma not in _REPORTING:
+        if lemma not in _BARE_COMPLEMENT_TAKERS:
             continue
         between = [
             item for item in rows
@@ -778,14 +783,29 @@ def _clause_links(
         if any(str(getattr(item, "upos", "")).upper() in {"CCONJ", "SCONJ"} for item in between):
             continue
         target_event = next(item for item in meaning.events if item.event_id == right_id)
-        if not target_event.participants:
+        # Require an independently represented subject for the embedded
+        # finite clause, located between the selector and the predicate.
+        # An arbitrary nearby event (or an object-only event frame) is not
+        # enough evidence to attach a zero-marker complement.
+        target_subjects = [
+            mention_by_id.get(participant.mention_id)
+            for participant in target_event.participants
+            if (participant.grammatical_role or "").split(":", 1)[0]
+            in {"nsubj", "csubj"}
+        ]
+        target_subjects = [
+            item for item in target_subjects
+            if item is not None
+            and int(left_token.end) <= item.start < int(right_token.start)
+        ]
+        if not target_subjects:
             continue
         evidence = add_evidence(MeaningEvidence(
             evidence_id=_stable_id("evidence-bare-complement", meaning.utterance_id, left_id, right_id),
             kind="bare_clause_complement_hypothesis",
             value=lemma,
             source="wise_document_clause_composer",
-            confidence=0.55,
+            confidence=0.48,
             start=int(left_token.start),
             end=int(right_token.end),
             source_ref=f"utterance:{meaning.utterance_id}",
