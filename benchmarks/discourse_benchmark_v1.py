@@ -671,12 +671,33 @@ def _evaluate_coreference(
     ambiguous_sources = 0
     no_candidate_sources = 0
     candidate_miss = 0
+    antecedent_error_examples: list[dict] = []
+    antecedent_correct_examples: list[dict] = []
     source_status: dict[str, list] = defaultdict(list)
     for item in candidates:
         source_gold = predicted_lookup.get(item.source_mention_id)
         target_gold = predicted_lookup.get(item.target_mention_id)
         if source_gold is not None:
             source_status[source_gold.mention_id].append((item, target_gold))
+
+    sentence_by_id = {item.sentence_id: item for item in document.sentences}
+
+    def mention_roles(gold_mention: GoldMention) -> list[str]:
+        meaning = meaning_by_sentence.get(gold_mention.sentence_id)
+        if meaning is None:
+            return []
+        roles = {
+            participant.grammatical_role
+            for event in meaning.events
+            for participant in event.participants
+            if participant.mention_id in {
+                mention.mention_id for mention in meaning.mentions
+                if (mention.start, mention.end) == (
+                    gold_mention.start_char, gold_mention.end_char
+                )
+            }
+        }
+        return sorted(roles)
 
     scored = 0
     for source in gold_ana:
@@ -705,8 +726,52 @@ def _evaluate_coreference(
             ),
         )
         top_target = ranked_options[0][1]
-        if top_target is not None and top_target.mention_id in valid_antecedents:
+        top_is_correct = (
+            top_target is not None and top_target.mention_id in valid_antecedents
+        )
+        if top_is_correct:
             candidate_top1_correct += 1
+        if source.surface.casefold().strip(".,!?;:()[]{}\\\"'“”‘’") in _THIRD_PERSON_PRONOUNS:
+            source_sentence = sentence_by_id.get(source.sentence_id)
+            source_text = source_sentence.text if source_sentence is not None else ""
+            context_start = max(0, source.start_char - 48)
+            context_end = min(len(source_text), source.end_char + 48)
+            example = {
+                "pronoun": source.surface,
+                "source_sentence_id": source.sentence_id,
+                "source_sentence_index": source.sentence_index,
+                "source_context": source_text[context_start:context_end],
+                "source_grammatical_roles": mention_roles(source),
+                "top1_correct": bool(top_is_correct),
+                "gold_antecedents": [
+                    {
+                        "surface": gold_by_id[mention_id].surface,
+                        "sentence_id": gold_by_id[mention_id].sentence_id,
+                        "sentence_index": gold_by_id[mention_id].sentence_index,
+                        "grammatical_roles": mention_roles(gold_by_id[mention_id]),
+                    }
+                    for mention_id in sorted(
+                        valid_antecedents,
+                        key=lambda key: (
+                            -gold_by_id[key].sentence_index,
+                            -gold_by_id[key].start_char,
+                        ),
+                    )[:4]
+                ],
+                "ranked_candidates": [
+                    {
+                        "surface": target.surface if target is not None else None,
+                        "sentence_id": target.sentence_id if target is not None else None,
+                        "sentence_index": target.sentence_index if target is not None else None,
+                        "confidence": candidate.confidence,
+                        "status": candidate.status,
+                        "reason": candidate.reason,
+                        "grammatical_roles": mention_roles(target) if target is not None else [],
+                    }
+                    for candidate, target in ranked_options[:4]
+                ],
+            }
+            (antecedent_correct_examples if top_is_correct else antecedent_error_examples).append(example)
         if any(item.status == "ambiguous" for item, _ in options):
             ambiguous_sources += 1
         selected_options = [
@@ -754,6 +819,8 @@ def _evaluate_coreference(
         "abstentions_without_candidates": no_candidate_sources,
         "candidate_misses": candidate_miss,
         "predicted_selected_links_all_sources": len(all_selected),
+        "antecedent_error_examples": antecedent_error_examples[:12],
+        "antecedent_correct_examples": antecedent_correct_examples[:8],
         "gold_cataphoric_mentions": sum(item.link_type == "cata" for item in all_mentions),
         "gold_split_antecedent_mentions": sum(item.split_antecedent for item in all_mentions),
         "oracle_mention_spans": True,
@@ -1329,6 +1396,8 @@ def evaluate_split(
         return _metric(sums["true_positive"], sums["false_positive"], sums["false_negative"])
 
     coref_counts = Counter()
+    coref_error_examples: list[dict] = []
+    coref_correct_examples: list[dict] = []
     act_counts = Counter()
     clause_counts = Counter()
     clause_gold_by_relation: Counter[str] = Counter()
@@ -1342,6 +1411,16 @@ def evaluate_split(
     quote_counts = Counter()
     for report in document_reports:
         coref = report["coreference"]
+        for example in coref.get("antecedent_error_examples", []):
+            coref_error_examples.append({
+                "document_id": report["document_id"],
+                **example,
+            })
+        for example in coref.get("antecedent_correct_examples", []):
+            coref_correct_examples.append({
+                "document_id": report["document_id"],
+                **example,
+            })
         for name in ("gold_anaphoric_mentions", "scored_anaphoric_mentions",
                      "selected_mentions", "selected_correct", "selected_wrong",
                      "candidate_sources", "candidate_sources_with_valid_antecedent",
@@ -1481,6 +1560,8 @@ def evaluate_split(
         "nonpronominal_anaphoric_mentions": coref_counts["nonpronominal_anaphoric_mentions"],
         "first_second_person_anaphoric_mentions": coref_counts["first_second_person_anaphoric_mentions"],
         "by_pronoun": by_pronoun_summary,
+        "antecedent_error_examples": coref_error_examples[:20],
+        "antecedent_correct_examples": coref_correct_examples[:12],
         "ambiguous_sources": coref_counts["ambiguous_sources"],
         "abstentions_without_candidates": coref_counts["abstentions_without_candidates"],
         "candidate_misses": coref_counts["candidate_misses"],
