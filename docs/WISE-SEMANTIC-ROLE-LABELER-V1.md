@@ -29,6 +29,40 @@ scores, not calibrated probabilities. Predictions remain candidates and are
 never auto-accepted into `UtteranceMeaning`. Integrating them into the meaning
 adapter requires a separate calibration and selective-risk study.
 
+## First MASC validation result
+
+Run #100 evaluated the dependency-path version on 148 validation sentences
+from six documents. Training used 1,946 sentences from 28 disjoint documents;
+603 test sentences remained reserved.
+
+| Measure | Validation result |
+|---|---:|
+| Candidate accuracy including NO_ROLE | 78.06% |
+| Macro F1 across observed semantic roles | 48.73% |
+| Correct candidate labels | 1,156 / 1,481 |
+| Training candidate examples | 21,018 |
+| Gold argument spans without a unique dependency head | 0 |
+| Training/validation document overlap | 0 |
+
+Frequent roles were substantially stronger than rare roles: A0 F1 78.90%,
+A1 75.64%, A2 69.37%, AM-TMP 72.57%, AM-MNR 81.08%, and SU 86.96%.
+The model did not correctly predict A3, AM-ADV, AM-DIR, AM-DIS or AM-NEG
+in this validation sample. The largest frequent confusion is A0 versus A1
+(67 A0 instances predicted as A1), followed by A1 versus A0 (28) and A2
+versus A1 (27).
+
+The earlier direct-child-only experiment scored 77.81% candidate accuracy
+and 29.43% macro F1, but it excluded many non-direct-child gold arguments.
+The candidate set changed in the dependency-path experiment, so these two
+macro-F1 values are not a controlled apples-to-apples model comparison.
+The new result is the more complete conditional evaluation.
+
+This is a useful first baseline, not yet a deployable semantic-role system.
+Scores are uncalibrated, role predictions remain candidates, and the
+evaluation uses gold predicate anchors and gold argument-span heads. It does
+not measure predicate detection, argument-boundary discovery, end-to-end
+meaning accuracy, or transfer to unrelated domains.
+
 ## Run
 
 ```bash
