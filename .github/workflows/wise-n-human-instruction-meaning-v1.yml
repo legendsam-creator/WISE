@@ -9,6 +9,7 @@ on:
       - "benchmarks/human_instruction_meaning_v1.py"
       - "benchmarks/massive_v11_benchmark.py"
       - "wise_n/human_instruction_meaning_v1.py"
+      - "wise_n/instruction_slot_tagger_v1.py"
       - "wise_n/sparse_language_v11.py"
       - "wise_n/utterance_meaning_v1.py"
       - "tests/test_human_instruction_meaning_v1.py"
