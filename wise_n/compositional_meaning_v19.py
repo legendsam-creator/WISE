@@ -312,6 +312,14 @@ def _tokens(value: str) -> frozenset[str]:
 
 
 def _candidate_terms(graph: WordNetLexicalGraph, synset_id: str, gloss: str, sense_id: str | None) -> frozenset[str]:
+    cache = getattr(graph, "_wise_meaning_term_cache", None)
+    if cache is None:
+        cache = {}
+        setattr(graph, "_wise_meaning_term_cache", cache)
+    key = (sense_id or "", synset_id, gloss)
+    cached = cache.get(key)
+    if cached is not None:
+        return cached
     terms = set(_tokens(gloss))
     if sense_id:
         for synonym in graph.synonyms_for_sense(sense_id):
@@ -319,7 +327,10 @@ def _candidate_terms(graph: WordNetLexicalGraph, synset_id: str, gloss: str, sen
         for parent, _depth in graph.related_synsets(sense_id, relation="hypernym", max_hops=1):
             for definition in parent.definitions:
                 terms.update(_tokens(definition))
-    return frozenset(terms)
+    result = frozenset(terms)
+    if len(cache) < 65_536:
+        cache[key] = result
+    return result
 
 
 def _wordnet_candidates(
@@ -686,15 +697,32 @@ def fit_meaning_evidence_model(
     *,
     forbidden_document_ids: Iterable[str] = (),
 ) -> tuple[LenticularEvidenceModel, dict[str, int]]:
-    training_examples, stats = build_meaning_training_examples(examples, graph)
-    model = LenticularEvidenceModel(alpha=1.0, min_documents_per_class=2)
-    model.fit(
-        training_examples,
-        forbidden_document_ids=forbidden_document_ids,
-    )
-    stats["training_documents"] = len(model.training_documents)
-    return model, stats
+    """Fit LSE from a lazy stream of candidate views rather than retaining them all."""
+    stats = defaultdict(int)
+    engine = CompositionalMeaningEngine(graph)
 
+    def training_rows():
+        for example in examples:
+            stats["annotations_seen"] += 1
+            case = build_meaning_case(example, graph, engine=engine)
+            if case is None:
+                stats["skipped_no_ambiguous_candidate_set"] += 1
+                continue
+            gold_view = f"sense:{example.gold_synset_id}"
+            if gold_view not in {view.view_id for view in case.views}:
+                stats["skipped_gold_not_candidate"] += 1
+                continue
+            stats["ambiguous_examples_used"] += 1
+            stats["candidate_views"] += len(case.views)
+            for view in case.views:
+                supported = view.view_id == gold_view
+                stats["positive_view_examples" if supported else "negative_view_examples"] += 1
+                yield ViewTrainingExample(example.document_id, view, supported)
+
+    model = LenticularEvidenceModel(alpha=1.0, min_documents_per_class=2)
+    model.fit(training_rows(), forbidden_document_ids=forbidden_document_ids)
+    stats["training_documents"] = len(model.training_documents)
+    return model, dict(stats)
 
 def evaluate_meaning_examples(
     examples: Sequence[WordSenseExample],
