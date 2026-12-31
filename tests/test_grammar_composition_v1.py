@@ -3,7 +3,10 @@ from __future__ import annotations
 from wise_n.grammar_chart_parser_v1 import (
     Alternative, GrammarChartParser, PackedForest,
 )
-from wise_n.grammar_composition_v1 import compose_grammar_meaning
+from wise_n.grammar_composition_v1 import (
+    compose_grammar_meaning,
+    parse_and_compose_grammar_meaning,
+)
 from wise_n.linguistic_transfer_v17 import (
     LINGUISTIC_TRANSFER_SCHEMA,
     LinguisticTransferAnalysis,
@@ -329,3 +332,39 @@ def test_controller_candidates_must_share_the_same_complete_parse_path():
         item.relation_type == "control_or_raising_subject_candidate"
         for item in result.meaning.relations
     )
+
+
+
+def test_public_parse_and_compose_entry_point_uses_fitted_chart_parser():
+    text = "Ruth arrived."
+    words = [
+        ("Ruth", "PROPN", "Ruth"),
+        ("arrived", "VERB", "arrive"),
+        (".", "PUNCT", "."),
+    ]
+    analysis = _analysis(text, words)
+    meaning = _meaning(
+        text, (("m-ruth", "Ruth"),),
+        (("p-arrive", "arrived", "arrive"),),
+    )
+    subject = _alt("api-subject", "NP|nsubj", 0, 1, 0)
+    predicate = _alt("api-predicate", "VERB", 1, 2, 1)
+    root = _alt("api-root", "START", 0, 3, 1, subject, predicate)
+    forest = _forest([item[0] for item in words], root, [subject, predicate])
+
+    class FakeFittedParser:
+        def __init__(self):
+            self.calls = 0
+
+        def parse_transfer(self, source_analysis):
+            assert source_analysis is analysis
+            self.calls += 1
+            return forest
+
+    parser = FakeFittedParser()
+    result = parse_and_compose_grammar_meaning(parser, meaning, analysis)
+
+    assert parser.calls == 1
+    assert result.forest is forest
+    assert result.meaning.utterance_id == meaning.utterance_id
+    assert result.executable is False
