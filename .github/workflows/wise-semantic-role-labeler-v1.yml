@@ -12,6 +12,7 @@ on:
       - "benchmarks/evaluate_semantic_role_labeler_v1.py"
       - "benchmarks/evaluate_semantic_role_decoder_v1.py"
       - "benchmarks/evaluate_semantic_role_span_candidates_v1.py"
+      - "benchmarks/evaluate_grammar_discovered_role_spans_v1.py"
       - "benchmarks/diagnose_semantic_role_senses_v1.py"
       - "benchmarks/evaluate_grammar_chart_parser_v1.py"
       - "benchmarks/human_authored_meaning_eval_v1.py"
@@ -85,6 +86,14 @@ jobs:
             --archive "$RUNNER_TEMP/wise-role/masc-conll.zip" \
             --max-span-tokens 5 \
             --report results/discovered-semantic-role-spans-validation.json
+      - name: Evaluate grammar chart parser discovered semantic spans
+        run: |
+          python -m benchmarks.evaluate_grammar_discovered_role_spans_v1 \
+            --archive "$RUNNER_TEMP/wise-role/masc-conll.zip" \
+            --top-k 4 \
+            --max-chart-items 20000 \
+            --max-tokens 80 \
+            --report results/grammar-discovered-semantic-role-spans-validation.json
       - name: Diagnose predicate-sense and role confusion on validation only
         run: |
           python -m benchmarks.diagnose_semantic_role_senses_v1 \
