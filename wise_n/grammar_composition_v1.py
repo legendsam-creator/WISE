@@ -170,27 +170,6 @@ def build_grammar_attachment_forest(
         if right is not None:
             stack.append(right)
 
-    # Map retained alternatives to the complete packed roots in which they
-    # occur. Higher-level controller/coordination candidates must be supported
-    # by one shared derivation path, not by unrelated chart alternatives.
-    roots_by_alternative: dict[str, set[str]] = defaultdict(set)
-    for root_id in forest.roots:
-        pending = [root_id]
-        visited: set[str] = set()
-        while pending:
-            alternative_id = pending.pop()
-            if alternative_id in visited:
-                continue
-            visited.add(alternative_id)
-            item = alternatives.get(alternative_id)
-            if item is None:
-                continue
-            roots_by_alternative[alternative_id].add(root_id)
-            if item.left_id is not None:
-                pending.append(item.left_id)
-            if item.right_id is not None:
-                pending.append(item.right_id)
-
     candidates: dict[
         tuple[int, int, str, str, str], GrammarAttachmentCandidate
     ] = {}
