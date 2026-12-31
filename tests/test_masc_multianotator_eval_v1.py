@@ -216,7 +216,7 @@ def test_multiple_nested_annotation_slots_share_one_occurrence_and_source_anchor
     assert len(votes) == 2
     assert votes[0]["occurrence_id"] == votes[1]["occurrence_id"]
     assert {v["annotator_id"] for v in votes} == {"107", "108"}
-    assert {v["label_kind"] for v in votes} == {"wordnet_sense"}
+    assert {v["label_kind"] for v in votes} == {"unmapped_source_sense_id"}
     assert {(v["start"], v["end"]) for v in votes} == {(240, 246)}
     assert result["diagnostics"]["outer_occurrences_seen"] == 1
     assert result["diagnostics"]["occurrences_with_character_span"] == 1
@@ -244,7 +244,8 @@ def test_scalar_values_nested_in_grapheme_value_nodes_are_decoded_and_classified
     vote = result["judgments"][0]
     assert vote["annotator_id"] == "107"
     assert vote["raw_sense_value"] == "6"
-    assert vote["label_kind"] == "wordnet_sense"
+    assert vote["label_kind"] == "unmapped_source_sense_id"
+    assert vote["sense_mapping_status"] == "no_round_inventory"
     assert (vote["start"], vote["end"]) == (310, 315)
     assert result["diagnostics"]["occurrences_with_source_path"] == 1
 
