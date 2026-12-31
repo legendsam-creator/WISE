@@ -380,58 +380,56 @@ def compose_document(utterances: Sequence[UtteranceMeaning], *,
         current_mentions = sorted(utterance.mentions, key=lambda m: (m.start, m.end))
         for mention in current_mentions:
             pronoun = mention.surface.casefold()
-            if pronoun not in _PRONOUNS or mention.mention_type == "predicate":
-                continue
-            candidates = []
-            for prior_index, prior_utterance, prior_mention in prior:
-                if getattr(prior_mention, "mention_type", "") == "predicate":
-                    continue
-                surface = prior_mention.surface.casefold()
-                if pronoun in _PLURAL_PRONOUNS and not (
-                    surface.endswith("s") or " and " in surface
-                ):
-                    # Do not invent plural agreement from an arbitrary singular.
-                    continue
-                distance = global_index - prior_index
-                score = 1.0 / (1.0 + 0.18 * distance)
-                candidates.append((score, prior_utterance, prior_mention))
-            candidates.sort(key=lambda row: (-row[0], row[1].utterance_id,
-                                             row[2].start, row[2].mention_id))
-            for rank, (score, target_u, target_m) in enumerate(candidates[:5], 1):
-                source_ev = _id("evidence-coref-source", utterance.utterance_id,
-                                mention.mention_id, target_u.utterance_id,
-                                target_m.mention_id)
-                evidence.append(MeaningEvidence(
-                    evidence_id=source_ev, kind="anaphora_candidate",
-                    value=f"pronoun={pronoun};rank={rank};antecedent_not_selected",
-                    source="WISE.DocumentComposition.v1", confidence=score,
-                    start=offsets[utterance.utterance_id] + mention.start,
-                    end=offsets[utterance.utterance_id] + mention.end,
-                    source_ref=f"mention:{mention.mention_id}",
-                ))
-                references.append(DiscourseReference(
-                    link_id=_id("discourse-candidate", utterance.utterance_id,
-                                mention.mention_id, target_u.utterance_id,
-                                target_m.mention_id),
-                    source_utterance_id=utterance.utterance_id,
-                    source_mention_id=mention.mention_id,
-                    target_utterance_id=target_u.utterance_id,
-                    target_mention_id=target_m.mention_id,
-                    relation="anaphora_candidate", rank=rank,
-                    confidence=round(score, 6), evidence_ids=(source_ev,),
-                ))
-            if not candidates:
-                unresolved_id = _id("evidence-coref-unresolved",
-                                    utterance.utterance_id, mention.mention_id)
-                evidence.append(MeaningEvidence(
-                    evidence_id=unresolved_id, kind="unresolved_anaphora",
-                    value=f"pronoun={pronoun};no_supported_prior_antecedent",
-                    source="WISE.DocumentComposition.v1", confidence=0.0,
-                    start=offsets[utterance.utterance_id] + mention.start,
-                    end=offsets[utterance.utterance_id] + mention.end,
-                    source_ref=f"mention:{mention.mention_id}",
-                ))
-        for mention in current_mentions:
+            if pronoun in _PRONOUNS and mention.mention_type != "predicate":
+                candidates = []
+                for prior_index, prior_utterance, prior_mention in prior:
+                    if getattr(prior_mention, "mention_type", "") == "predicate":
+                        continue
+                    surface = prior_mention.surface.casefold()
+                    if pronoun in _PLURAL_PRONOUNS and not (
+                        surface.endswith("s") or " and " in surface
+                    ):
+                        # Do not invent plural agreement from an arbitrary singular.
+                        continue
+                    distance = global_index - prior_index
+                    score = 1.0 / (1.0 + 0.18 * distance)
+                    candidates.append((score, prior_utterance, prior_mention))
+                candidates.sort(key=lambda row: (-row[0], row[1].utterance_id,
+                                                 row[2].start, row[2].mention_id))
+                for rank, (score, target_u, target_m) in enumerate(candidates[:5], 1):
+                    source_ev = _id("evidence-coref-source", utterance.utterance_id,
+                                    mention.mention_id, target_u.utterance_id,
+                                    target_m.mention_id)
+                    evidence.append(MeaningEvidence(
+                        evidence_id=source_ev, kind="anaphora_candidate",
+                        value=f"pronoun={pronoun};rank={rank};antecedent_not_selected",
+                        source="WISE.DocumentComposition.v1", confidence=score,
+                        start=offsets[utterance.utterance_id] + mention.start,
+                        end=offsets[utterance.utterance_id] + mention.end,
+                        source_ref=f"mention:{mention.mention_id}",
+                    ))
+                    references.append(DiscourseReference(
+                        link_id=_id("discourse-candidate", utterance.utterance_id,
+                                    mention.mention_id, target_u.utterance_id,
+                                    target_m.mention_id),
+                        source_utterance_id=utterance.utterance_id,
+                        source_mention_id=mention.mention_id,
+                        target_utterance_id=target_u.utterance_id,
+                        target_mention_id=target_m.mention_id,
+                        relation="anaphora_candidate", rank=rank,
+                        confidence=round(score, 6), evidence_ids=(source_ev,),
+                    ))
+                if not candidates:
+                    unresolved_id = _id("evidence-coref-unresolved",
+                                        utterance.utterance_id, mention.mention_id)
+                    evidence.append(MeaningEvidence(
+                        evidence_id=unresolved_id, kind="unresolved_anaphora",
+                        value=f"pronoun={pronoun};no_supported_prior_antecedent",
+                        source="WISE.DocumentComposition.v1", confidence=0.0,
+                        start=offsets[utterance.utterance_id] + mention.start,
+                        end=offsets[utterance.utterance_id] + mention.end,
+                        source_ref=f"mention:{mention.mention_id}",
+                    ))
             if mention.mention_type != "predicate":
                 prior.append((global_index, utterance, mention))
                 global_index += 1
