@@ -48,12 +48,27 @@ def evaluate(model, parser, rows):
     missed_predicate_arguments = 0
 
     for sentence in rows:
-        forest = parser.parse(sentence.tokens)
         parse_counts["sentences"] += 1
+        gold_by_index = {pred.token_index: pred for pred in sentence.predicates}
+        try:
+            forest = parser.parse(sentence.tokens)
+        except ValueError as exc:
+            if "sentence exceeds chart token limit" not in str(exc):
+                raise
+            parse_counts["token_limit_skips"] += 1
+            predicate_counts["gold"] += len(gold_by_index)
+            missed_predicate_arguments += sum(len(pred.arguments) for pred in gold_by_index.values())
+            gold_argument_count += sum(len(pred.arguments) for pred in gold_by_index.values())
+            for pred in gold_by_index.values():
+                for argument in pred.arguments:
+                    gold_records.add((
+                        pred.token_index, argument.role,
+                        argument.start_token, argument.end_token,
+                    ))
+            continue
         parse_counts["complete"] += int(forest.complete)
         parse_counts["truncated"] += int(forest.truncated)
         parse_counts["budget_exhausted"] += int(forest.budget_exhausted)
-        gold_by_index = {pred.token_index: pred for pred in sentence.predicates}
         detected = _forest_predicate_candidates(forest, len(sentence.tokens))
         detected_set = set(detected)
         gold_set = set(gold_by_index)
@@ -135,6 +150,7 @@ def evaluate(model, parser, rows):
             "complete_parse_rate": parse_counts["complete"] / max(1, parse_counts["sentences"]),
             "truncated_parses": parse_counts["truncated"],
             "budget_exhausted_parses": parse_counts["budget_exhausted"],
+            "token_limit_skipped_sentences": parse_counts["token_limit_skips"],
             "generated_phrase_span_candidates": generated_candidate_count,
             "gold_predicate_argument_spans": gold_argument_count,
             "gold_spans_proposed_by_chart_parser": len(eligible_gold_records),
