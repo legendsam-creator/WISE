@@ -73,8 +73,32 @@ class PackedForest:
     truncated: bool
 
     def spans(self) -> frozenset[tuple[int, int, str]]:
+        """Union of phrase spans across every retained derivation."""
         return frozenset((a.start, a.end, a.symbol) for a in self.alternatives
                          if a.symbol not in POS and not a.symbol.startswith("@"))
+
+    def best_spans(self) -> frozenset[tuple[int, int, str]]:
+        """Phrase spans in the highest-scoring complete derivation."""
+        by_id = {item.alternative_id: item for item in self.alternatives}
+        if not self.roots:
+            return frozenset()
+        spans = set()
+        visited = set()
+        def visit(identifier):
+            if identifier in visited:
+                return
+            visited.add(identifier)
+            item = by_id.get(identifier)
+            if item is None:
+                return
+            if item.symbol not in POS and not item.symbol.startswith("@"):
+                spans.add((item.start, item.end, item.symbol))
+            if item.left_id:
+                visit(item.left_id)
+            if item.right_id:
+                visit(item.right_id)
+        visit(self.roots[0])
+        return frozenset(spans)
 
 @dataclass(frozen=True)
 class Evaluation:
@@ -179,6 +203,19 @@ class GrammarChartParser:
         return tuple((tag,count/total) for tag,count in
                      sorted(self.pos_counts.items(), key=lambda x:(-x[1],x[0]))[:limit])
 
+    def parse_transfer(self, analysis) -> PackedForest:
+        """Parse transfer tokens while retaining grammar-supported POS alternatives."""
+        rows = []
+        for token in analysis.tokens:
+            candidates = dict(self.pos_candidates(token.surface))
+            if token.upos != "X":
+                prior = max(0.08, float(token.pos_confidence))
+                candidates[token.upos] = max(candidates.get(token.upos, 0.0), prior)
+            total = sum(candidates.values()) or 1.0
+            rows.append(tuple((tag, score / total) for tag, score in
+                              sorted(candidates.items(), key=lambda item:(-item[1],item[0]))[:6]))
+        return self.parse([token.surface for token in analysis.tokens], pos_candidates=rows)
+
     def parse(self, tokens: Sequence[str], pos_candidates=None) -> PackedForest:
         if not self.fitted: raise RuntimeError("fit parser before parsing")
         words = tuple(tokens)
@@ -278,9 +315,10 @@ def evaluate_projected_spans(parser: GrammarChartParser, sentences: Iterable[obj
         forest=parser.parse(sentence.tokens)
         complete+=int(forest.complete)
         gold=projected_gold_spans(sentence)
-        predicted=forest.spans()
+        predicted=forest.best_spans()
+        oracle_spans=forest.spans()
         gold_n+=len(gold); pred_n+=len(predicted)
-        match+=len(gold & predicted); oracle+=len(gold & predicted)
+        match+=len(gold & predicted); oracle+=len(gold & oracle_spans)
     precision=match/pred_n if pred_n else 0.0
     recall=match/gold_n if gold_n else 0.0
     f1=2*precision*recall/(precision+recall) if precision+recall else 0.0
