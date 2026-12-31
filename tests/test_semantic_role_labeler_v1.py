@@ -47,9 +47,9 @@ def _row(doc, split, tokens, pos, heads, rels, pred, args):
 
 def test_role_labeler_learns_role_contrasts_and_no_role_candidates():
     train = [
-        _row("train-a", "train", ["Ruth", "gave", "Ben", "book"],
-             ["PROPN", "VERB", "PROPN", "NOUN"], (1, -1, 1, 1),
-             ("nsubj", "iobj", "obj"), 1,
+        _row("train-a", "train", ["Ruth", "gave", "Ben", "book", "yesterday"],
+             ["PROPN", "VERB", "PROPN", "NOUN", "ADV"], (1, -1, 1, 1, 1),
+             ("nsubj", "iobj", "obj", "advmod"), 1,
              [("ARG0", 0, 0), ("ARG2", 2, 2), ("ARG1", 3, 3)]),
         _row("train-b", "train", ["Maya", "gave", "Lee", "parcel"],
              ["PROPN", "VERB", "PROPN", "NOUN"], (1, -1, 1, 1),
