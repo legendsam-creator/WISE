@@ -803,6 +803,10 @@ def _evaluate_coreference(
         "pronominal_gold_anaphoric_mentions": len(pronoun_ana),
         "pronominal_scored_anaphoric_mentions": pr_scored,
         "pronominal_candidate_sources": pr_candidate_sources,
+        "pronominal_candidate_sources_with_valid_antecedent": pr_candidate_cover,
+        "pronominal_candidate_source_coverage": (
+            round(pr_candidate_sources / pr_scored, 4) if pr_scored else 0.0
+        ),
         "pronominal_candidate_recall": (
             round(pr_candidate_cover / pr_scored, 4) if pr_scored else 0.0
         ),
@@ -1230,6 +1234,7 @@ def evaluate_split(
                      "candidate_sources", "candidate_sources_with_valid_antecedent",
                      "candidate_top1_correct", "pronominal_gold_anaphoric_mentions",
                      "pronominal_scored_anaphoric_mentions", "pronominal_candidate_sources",
+                     "pronominal_candidate_sources_with_valid_antecedent",
                      "pronominal_candidate_top1_correct", "pronominal_selected_mentions",
                      "pronominal_selected_correct", "pronominal_selected_wrong",
                      "nonpronominal_anaphoric_mentions", "first_second_person_anaphoric_mentions",
@@ -1282,8 +1287,12 @@ def evaluate_split(
         "pronominal_gold_anaphoric_mentions": coref_counts["pronominal_gold_anaphoric_mentions"],
         "pronominal_scored_anaphoric_mentions": coref_counts["pronominal_scored_anaphoric_mentions"],
         "pronominal_candidate_sources": coref_counts["pronominal_candidate_sources"],
-        "pronominal_candidate_recall": round(
+        "pronominal_candidate_source_coverage": round(
             coref_counts["pronominal_candidate_sources"] / coref_counts["pronominal_scored_anaphoric_mentions"], 4
+        ) if coref_counts["pronominal_scored_anaphoric_mentions"] else 0.0,
+        "pronominal_candidate_sources_with_valid_antecedent": coref_counts["pronominal_candidate_sources_with_valid_antecedent"],
+        "pronominal_candidate_recall": round(
+            coref_counts["pronominal_candidate_sources_with_valid_antecedent"] / coref_counts["pronominal_scored_anaphoric_mentions"], 4
         ) if coref_counts["pronominal_scored_anaphoric_mentions"] else 0.0,
         "pronominal_candidate_top1_correct": coref_counts["pronominal_candidate_top1_correct"],
         "pronominal_candidate_top1_precision": round(
