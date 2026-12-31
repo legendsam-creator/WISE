@@ -85,6 +85,8 @@ def _label_kind(value: str) -> str:
         return "missing_annotation"
     if value == "999":
         return "collocation"
+    if re.fullmatch(r"\d{1,4}(?:\.\d+)?", value):
+        return "wordnet_sense"
     return "wordnet_sense_or_unmapped_code"
 
 
@@ -137,127 +139,146 @@ def _region_node_links(root: ET.Element) -> tuple[dict[str, tuple[int, int]], di
     return regions, links
 
 
-def parse_graf_wordnet_xml(raw: bytes, *, source_path: str) -> dict:
-    """Read per-annotator feature structures from MASC GrAF WordNet XML.
+def _feature_values(root: ET.Element, wanted: set[str] | None = None) -> dict[str, list[str]]:
+    values: dict[str, list[str]] = defaultdict(list)
+    for element in root.iter():
+        if _local(element.tag) != "f":
+            continue
+        attrs = _attrs(element)
+        name = attrs.get("name") or attrs.get("key")
+        if not name or (wanted is not None and name.casefold() not in wanted):
+            continue
+        value = _scalar(element)
+        if value is not None:
+            values[name.casefold()].append(value)
+    return dict(values)
 
-    The MASC release stores votes as nested feature structures under features
-    named annotation0, annotation1, etc. These are not necessarily direct
-    features of the token node. We therefore inspect every feature-structure
-    element and pair annotator/sense fields within that same structure.
+
+def _direct_feature_values(fs: ET.Element) -> dict[str, list[str]]:
+    values: dict[str, list[str]] = defaultdict(list)
+    for element in list(fs):
+        if _local(element.tag) != "f":
+            continue
+        attrs = _attrs(element)
+        name = attrs.get("name") or attrs.get("key")
+        value = _scalar(element)
+        if name and value is not None:
+            values[name.casefold()].append(value)
+    return dict(values)
+
+
+def parse_graf_wordnet_xml(raw: bytes, *, source_path: str) -> dict:
+    """Parse MASC Full_set WordNet GrAF annotation sets.
+
+    MASC stores one outer feature structure per target occurrence. Its
+    annotation0..annotationN features each contain a nested feature structure
+    with the individual annotator and sense. The outer feature structure holds
+    target offsets and original-text location. Votes are grouped by this outer
+    occurrence structure, not by relying on unrelated GrAF node ancestry.
     """
     root = ET.fromstring(raw)
-    parent = {child: node for node in root.iter() for child in list(node)}
-    regions, node_regions = _region_node_links(root)
-    votes, diagnostics = [], Counter()
-    feature_names = Counter()
-    fs_seen = 0
+    diagnostics = Counter()
+    votes = []
+    parent = {child: element for element in root.iter() for child in list(element)}
+    slot_pattern = re.compile(r"^annotation\d+$", re.I)
+    outer_occurrence_count = 0
+    slot_count = Counter()
+    source_span_count = 0
+    source_path_count = 0
 
-    for fs in (element for element in root.iter() if _local(element.tag) == "fs"):
-        fs_seen += 1
-        features = _direct_fs_features(fs)
-        feature_names.update(features.keys())
-        annotators = features.get("annotator", [])
-        senses = features.get("sense", [])
-        if not annotators and not senses:
-            continue
-        if not annotators:
-            diagnostics["sense_feature_structures_without_annotator"] += 1
-            continue
-        if not senses:
-            diagnostics["annotator_feature_structures_without_sense"] += 1
-            continue
-
-        # In the source format a judgement is a single annotator/sense pair.
-        # If a malformed structure has multiple values, preserve the explicit
-        # pairings only when cardinalities match; otherwise record and skip it.
-        if len(annotators) != len(senses):
-            diagnostics["ambiguous_annotator_sense_cardinality"] += 1
+    all_fs = (element for element in root.iter() if _local(element.tag) == "fs")
+    for outer_index, outer_fs in enumerate(all_fs, 1):
+        slots = []
+        for child in list(outer_fs):
+            if _local(child.tag) != "f":
+                continue
+            attrs = _attrs(child)
+            name = attrs.get("name") or attrs.get("key") or ""
+            if slot_pattern.fullmatch(name):
+                slots.append((name, child))
+        if not slots:
             continue
 
-        node_id = None
-        ancestor_fs_features = []
-        ancestor = parent.get(fs)
-        nearest_node = None
-        while ancestor is not None:
-            if _local(ancestor.tag) == "node" and nearest_node is None:
-                nearest_node = ancestor
-                node_id = _element_id(ancestor)
-            if _local(ancestor.tag) == "fs":
-                ancestor_fs_features.append(_direct_fs_features(ancestor))
-            ancestor = parent.get(ancestor)
-
-        metadata = {}
-        for layer in reversed(ancestor_fs_features):
-            metadata.update(layer)
-        # Some GrAF serializations place alignment metadata in the token node's
-        # other FS. Extract those feature values without reading orig-text.
-        if nearest_node is not None:
-            for element in nearest_node.iter():
-                if _local(element.tag) != "f":
-                    continue
-                attrs = _attrs(element)
-                name = attrs.get("name") or attrs.get("key")
-                value = _scalar(element)
-                if name and value is not None and name.casefold() in {
-                    "path", "orig-text-location", "orig-start", "orig-end"
-                }:
-                    metadata.setdefault(name.casefold(), []).append(value)
-
-        start, end = None, None
-        try:
-            starts = metadata.get("orig-start", [])
-            ends = metadata.get("orig-end", [])
-            if starts and ends:
+        outer_occurrence_count += 1
+        direct = _direct_feature_values(outer_fs)
+        nested = _feature_values(outer_fs)
+        starts = direct.get("orig-start") or nested.get("orig-start", [])
+        ends = direct.get("orig-end") or nested.get("orig-end", [])
+        start = end = None
+        if starts and ends:
+            try:
                 start, end = int(starts[0]), int(ends[0])
-                if end < start:
+                if start < 0 or end < start:
                     start = end = None
-        except (TypeError, ValueError):
-            start = end = None
+            except (TypeError, ValueError):
+                start = end = None
+        if start is not None:
+            source_span_count += 1
+        else:
+            diagnostics["occurrences_without_character_span"] += 1
 
-        if start is None and node_id:
-            linked_regions = node_regions.get(node_id, [])
-            spans = [regions[x] for x in linked_regions if x in regions]
-            if spans:
-                start, end = spans[0]
-        if start is None:
-            diagnostics["judgments_without_character_span"] += len(annotators)
-
-        source_doc_values = metadata.get("path") or metadata.get("orig-text-location") or []
-        source_doc = source_doc_values[0] if source_doc_values else source_path
-        lemma = _lemma(source_path)
-        occurrence = _hash(
-            "MASC-GrAF-WN", source_doc, start, end,
-            node_id if start is None else None, lemma,
+        locations = direct.get("orig-text-location") or nested.get("orig-text-location", [])
+        paths = direct.get("path") or nested.get("path", [])
+        source_doc = paths[0] if paths else (
+            locations[0] if locations and locations[0] else source_path
         )
-        # Annotation slot is useful provenance: it can distinguish multiple
-        # annotators in round 1 without inventing an rater identity.
-        slot = "annotation_feature_structure"
-        slot_parent = parent.get(fs)
-        if slot_parent is not None and _local(slot_parent.tag) == "f":
-            slot = _attrs(slot_parent).get("name", slot)
+        if paths or locations:
+            source_path_count += 1
 
-        for annotator, sense in zip(annotators, senses):
-            kind = _label_kind(sense)
-            votes.append({
-                "occurrence_id": occurrence,
-                "annotator_id": annotator,
-                "label_set": [sense],
-                "label_kind": kind,
-                "source_path": source_path,
-                "source_document_ref": _hash("MASC-document", source_doc),
-                "lemma": lemma,
-                "round": _round(source_path),
-                "start": start,
-                "end": end,
-                "node_ref": _hash("MASC-GrAF-node", source_path, node_id) if node_id else None,
-                "annotation_slot": slot,
-            })
-            diagnostics["judgments_emitted"] += 1
+        # Keep a stable target identity even if the source span is unavailable.
+        # The fallback ordinal is scoped to one annotation file, and all nested
+        # annotator slots under this outer structure share the same identity.
+        node_id = None
+        ancestor = parent.get(outer_fs)
+        while ancestor is not None:
+            if _local(ancestor.tag) == "node":
+                node_id = _element_id(ancestor)
+                break
+            ancestor = parent.get(ancestor)
+        occurrence_id = _hash(
+            "MASC-GrAF-occurrence", source_doc, start, end,
+            node_id if node_id else f"{source_path}#outer-{outer_index}",
+        )
+        source_document_ref = _hash("MASC-document", source_doc)
 
-    if not diagnostics["judgments_emitted"]:
-        diagnostics["feature_structures_seen"] = fs_seen
-        diagnostics["feature_names_seen"] = dict(feature_names)
-        diagnostics["nodes_seen"] = sum(1 for x in root.iter() if _local(x.tag) == "node")
+        for slot_name, slot_element in slots:
+            slot_fs = next(
+                (child for child in list(slot_element) if _local(child.tag) == "fs"),
+                None,
+            )
+            if slot_fs is None:
+                slot_values = _direct_feature_values(outer_fs)
+            else:
+                slot_values = _feature_values(slot_fs)
+            annotators = slot_values.get("annotator", [])
+            senses = slot_values.get("sense", [])
+            if not annotators or not senses:
+                diagnostics["annotation_slots_missing_annotator_or_sense"] += 1
+                continue
+            if len(annotators) != len(senses):
+                diagnostics["ambiguous_annotator_sense_cardinality"] += 1
+                continue
+            for annotator, sense in zip(annotators, senses):
+                votes.append({
+                    "occurrence_id": occurrence_id,
+                    "annotator_id": annotator,
+                    "label_set": [sense],
+                    "label_kind": _label_kind(sense),
+                    "source_path": source_path,
+                    "source_document_ref": source_document_ref,
+                    "lemma": _lemma(source_path),
+                    "round": _round(source_path),
+                    "start": start,
+                    "end": end,
+                    "annotation_slot": slot_name,
+                })
+                diagnostics["judgments_emitted"] += 1
+            slot_count[slot_name] += 1
+
+    diagnostics["outer_occurrences_seen"] = outer_occurrence_count
+    diagnostics["occurrences_with_character_span"] = source_span_count
+    diagnostics["occurrences_with_source_path"] = source_path_count
+    diagnostics["annotation_slot_counts"] = dict(slot_count)
     return {"judgments": votes, "diagnostics": dict(diagnostics)}
 
 
