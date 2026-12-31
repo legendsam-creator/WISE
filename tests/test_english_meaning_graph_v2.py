@@ -49,14 +49,26 @@ def _graph():
 
 
 def _analyzer(graph=None):
-    rows = (
-        ConlluToken(1, "Nora", "Nora", "PROPN", "_", 2, "nsubj"),
-        ConlluToken(2, "repairs", "repair", "VERB", "Number=Sing|Person=3|Tense=Pres", 0, "root"),
-        ConlluToken(3, "engine", "engine", "NOUN", "_", 2, "obj"),
+    examples = (
+        (
+            ConlluToken(1, "Nora", "Nora", "PROPN", "_", 2, "nsubj"),
+            ConlluToken(2, "repairs", "repair", "VERB", "Number=Sing|Person=3|Tense=Pres", 0, "root"),
+            ConlluToken(3, "engine", "engine", "NOUN", "_", 2, "obj"),
+        ),
+        (
+            ConlluToken(1, "Milo", "Milo", "PROPN", "_", 2, "nsubj"),
+            ConlluToken(2, "plays", "play", "VERB", "Number=Sing|Person=3|Tense=Pres", 0, "root"),
+            ConlluToken(3, "music", "music", "NOUN", "_", 2, "obj"),
+        ),
+        (
+            ConlluToken(1, "Sam", "Sam", "PROPN", "_", 2, "nsubj"),
+            ConlluToken(2, "walks", "walk", "VERB", "Number=Sing|Person=3|Tense=Pres", 0, "root"),
+            ConlluToken(3, "road", "road", "NOUN", "_", 2, "obj"),
+        ),
     )
-    training = tuple(ConlluSentence(rows) for _ in range(3))
-    return EnglishLinguisticTransfer(graph=graph).fit(training)
-
+    return EnglishLinguisticTransfer(graph=graph).fit(
+        tuple(ConlluSentence(rows) for rows in examples)
+    )
 
 def test_raw_english_creates_mentions_predicate_event_and_grammatical_edges():
     analyzer = _analyzer()
