@@ -136,10 +136,7 @@ def build_grammar_attachment_forest(
     # Traverse retained root paths through direct child references as well as
     # the exported flat alternative list. Some compact/synthetic forests retain
     # a child object inline without repeating it in the flat tuple.
-    if forest.roots:
-        stack = [available[item_id] for item_id in forest.roots if item_id in available]
-    else:
-        stack = list(forest.alternatives)
+    stack = list(forest.alternatives)
     alternatives = {}
     while stack:
         item = stack.pop()
