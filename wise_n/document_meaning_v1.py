@@ -474,7 +474,9 @@ def compose_document(utterances: Sequence[UtteranceMeaning], *,
         for mention in current_mentions:
             pronoun = mention.surface.casefold()
             if pronoun in _PRONOUNS and mention.mention_type != "predicate":
-                candidates = []
+                local_candidates = []
+                paragraph_focus_candidates = []
+                background_candidates = []
                 for prior_index, prior_utterance, prior_mention, prior_paragraph, role, role_score in prior:
                     if getattr(prior_mention, "mention_type", "") == "predicate":
                         continue
@@ -485,24 +487,60 @@ def compose_document(utterances: Sequence[UtteranceMeaning], *,
                         # Plural agreement remains conservative without morphology.
                         continue
                     distance = global_index - prior_index
+                    paragraph_distance = current_paragraph - prior_paragraph
                     recency = 1.0 / (1.0 + 0.18 * distance)
-                    paragraph_bonus = 0.08 if prior_paragraph == current_paragraph else -0.04
+                    same_paragraph = paragraph_distance == 0
+                    paragraph_bonus = 0.06 if same_paragraph else 0.0
                     grounding_bonus = (
                         0.06 if getattr(prior_mention, "grounding_status", "") == "grounded"
                         else 0.0
                     )
+                    paragraph_decay = 0.015 * min(paragraph_distance, 4)
                     score = min(0.99, max(
-                        0.01, 0.55 * recency + role_score + paragraph_bonus + grounding_bonus
+                        0.01, 0.55 * recency + role_score + paragraph_bonus
+                        + grounding_bonus - paragraph_decay
                     ))
-                    candidates.append((
+                    focus_kind = "local" if same_paragraph else "background_memory"
+                    row = (
                         score, distance, prior_utterance, prior_mention,
-                        role, prior_paragraph == current_paragraph,
+                        role, same_paragraph, paragraph_distance, focus_kind,
+                    )
+                    if same_paragraph:
+                        local_candidates.append(row)
+                    elif role_score >= 0.08 or grounding_bonus:
+                        # Preserve salient earlier-paragraph mentions even when
+                        # newer mentions would otherwise crowd them out.
+                        row = row[:-1] + ("paragraph_memory",)
+                        paragraph_focus_candidates.append(row)
+                    else:
+                        background_candidates.append(row)
+
+                def _sort_candidates(rows):
+                    return sorted(rows, key=lambda row: (
+                        -row[0], row[1], row[2].utterance_id,
+                        row[3].start, row[3].mention_id,
                     ))
-                candidates.sort(key=lambda row: (
-                    -row[0], row[1], row[2].utterance_id,
-                    row[3].start, row[3].mention_id,
-                ))
-                for rank, (score, distance, target_u, target_m, role, same_paragraph) in enumerate(candidates[:5], 1):
+
+                local_candidates = _sort_candidates(local_candidates)
+                paragraph_focus_candidates = _sort_candidates(paragraph_focus_candidates)
+                background_candidates = _sort_candidates(background_candidates)
+
+                # Reserve three slots for local continuity and two for salient
+                # cross-paragraph discourse focus. Fill unused slots by score.
+                candidates = local_candidates[:3] + paragraph_focus_candidates[:2]
+                selected_ids = {row[3].mention_id for row in candidates}
+                if len(candidates) < 5:
+                    remainder = [
+                        row for row in (
+                            local_candidates[3:] + paragraph_focus_candidates[2:]
+                            + background_candidates
+                        )
+                        if row[3].mention_id not in selected_ids
+                    ]
+                    candidates.extend(_sort_candidates(remainder)[:5 - len(candidates)])
+                candidates = _sort_candidates(candidates)
+
+                for rank, (score, distance, target_u, target_m, role, same_paragraph, paragraph_distance, focus_kind) in enumerate(candidates, 1):
                     source_ev = _id("evidence-coref-source", utterance.utterance_id,
                                     mention.mention_id, target_u.utterance_id,
                                     target_m.mention_id)
@@ -511,6 +549,7 @@ def compose_document(utterances: Sequence[UtteranceMeaning], *,
                         value=(
                             f"pronoun={pronoun};rank={rank};mention_distance={distance};"
                             f"target_role={role};same_paragraph={str(same_paragraph).lower()};"
+                            f"paragraph_distance={paragraph_distance};focus={focus_kind};"
                             f"priority_score={score:.6f};not_a_probability;antecedent_not_selected"
                         ),
                         source="WISE.DocumentComposition.v1", confidence=score,
