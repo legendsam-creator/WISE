@@ -1,8 +1,8 @@
 """MASC WordNet GrAF and inter-annotator agreement parser.
 
-Individual votes are available through load_archive() for in-process WISE
-experiments. The CLI report is aggregate-only: no source sentence text or raw
-annotation rows are written to disk.
+Individual judgments remain available in-process for evaluation. The public
+CLI report contains aggregate counts only: it exports no sentence text, raw
+annotation rows, or individual annotator identities.
 """
 from __future__ import annotations
 
@@ -38,53 +38,28 @@ def _element_id(element: ET.Element) -> str | None:
     return _attrs(element).get("id")
 
 
-def _value(element: ET.Element) -> str | None:
+def _scalar(element: ET.Element) -> str | None:
     attrs = _attrs(element)
     for key in ("value", "val", "v"):
         if key in attrs:
             return attrs[key].strip()
-    values = []
-    for child in element.iter():
-        if child is element:
-            continue
-        child_attrs = _attrs(child)
-        found = child_attrs.get("value") or child_attrs.get("val")
-        if found is not None:
-            values.append(found.strip())
-        elif child.text and child.text.strip():
-            values.append(child.text.strip())
-    if not values and element.text and element.text.strip():
-        values.append(element.text.strip())
-    return " ".join(values) if values else None
+    if element.text and element.text.strip():
+        return element.text.strip()
+    return None
 
 
-def _features(node: ET.Element) -> dict[str, list[str]]:
+def _direct_fs_features(fs: ET.Element) -> dict[str, list[str]]:
+    """Return only direct f children; nested feature structures stay separate."""
     result: dict[str, list[str]] = defaultdict(list)
-    for element in node.iter():
-        if _local(element.tag) not in {"f", "feature"}:
+    for child in list(fs):
+        if _local(child.tag) != "f":
             continue
-        attrs = _attrs(element)
-        name, value = attrs.get("name") or attrs.get("key"), _value(element)
+        attrs = _attrs(child)
+        name = attrs.get("name") or attrs.get("key")
+        value = _scalar(child)
         if name and value is not None:
             result[name.casefold()].append(value)
     return dict(result)
-
-
-def _first(features: dict[str, list[str]], *names: str) -> str | None:
-    for name in names:
-        values = features.get(name.casefold(), [])
-        if values:
-            return values[0]
-    return None
-
-
-def _span(value: str | None) -> tuple[int, int] | None:
-    if value is None:
-        return None
-    nums = re.findall(r"\d+", value)
-    if len(nums) >= 2 and int(nums[1]) >= int(nums[0]):
-        return int(nums[0]), int(nums[1])
-    return None
 
 
 def _hash(*parts: object) -> str:
@@ -109,123 +84,254 @@ def _label_kind(value: str) -> str:
     if value in {"", "_", "-", "na", "n/a", "null"}:
         return "missing_annotation"
     if value == "999":
-        return "collocation_code"
+        return "collocation"
     return "wordnet_sense_or_unmapped_code"
 
 
-def parse_graf_wordnet_xml(raw: bytes, *, source_path: str) -> dict:
-    """Read annotator/sense features and resolve node-to-region spans."""
-    root = ET.fromstring(raw)
-    regions: dict[str, tuple[int, int]] = {}
+def _all_feature_values(root: ET.Element, names: set[str]) -> list[str]:
+    output = []
     for element in root.iter():
-        if _local(element.tag) != "region":
+        if _local(element.tag) != "f":
             continue
-        rid, attrs = _element_id(element), _attrs(element)
-        span = _span(attrs.get("anchors")) or _span(
-            f"{attrs.get('start', '')} {attrs.get('end', '')}"
-        )
-        if rid and span:
-            regions[rid.lstrip("#")] = span
+        attrs = _attrs(element)
+        if (attrs.get("name") or attrs.get("key") or "").casefold() in names:
+            value = _scalar(element)
+            if value is not None:
+                output.append(value)
+    return output
 
+
+def _region_node_links(root: ET.Element) -> tuple[dict[str, tuple[int, int]], dict[str, list[str]]]:
+    regions: dict[str, tuple[int, int]] = {}
     nodes = {
         _element_id(element)
         for element in root.iter()
         if _local(element.tag) == "node" and _element_id(element)
     }
-    node_regions: dict[str, list[str]] = defaultdict(list)
     for element in root.iter():
-        if _local(element.tag) not in {"link", "edge"}:
+        if _local(element.tag) != "region":
+            continue
+        attrs = _attrs(element)
+        rid = attrs.get("id")
+        raw = attrs.get("anchors") or (
+            f"{attrs.get('start', '')} {attrs.get('end', '')}"
+        )
+        nums = re.findall(r"\d+", raw)
+        if rid and len(nums) >= 2 and int(nums[1]) >= int(nums[0]):
+            regions[rid.lstrip("#")] = (int(nums[0]), int(nums[1]))
+
+    links: dict[str, list[str]] = defaultdict(list)
+    for element in root.iter():
+        if _local(element.tag) not in {"a", "link", "edge"}:
             continue
         attrs = _attrs(element)
         refs = []
-        for key in ("targets", "target", "from", "to", "source", "dest"):
-            refs.extend(x.lstrip("#") for x in re.split(r"[\s,]+", attrs.get(key, "")) if x)
-        for node_id in (x for x in refs if x in nodes):
-            node_regions[node_id].extend(x for x in refs if x in regions)
+        for key in ("targets", "target", "from", "to", "source", "dest", "ref", "label"):
+            refs.extend(
+                x.lstrip("#") for x in re.split(r"[\s,]+", attrs.get(key, "")) if x
+            )
+        node_refs = [x for x in refs if x in nodes]
+        region_refs = [x for x in refs if x in regions]
+        for node_id in node_refs:
+            links[node_id].extend(region_refs)
+    return regions, links
 
-    votes, diagnostics, feature_shapes, slot_counts = [], Counter(), defaultdict(Counter), Counter()
-    for node_no, node in enumerate((x for x in root.iter() if _local(x.tag) == "node"), 1):
-        diagnostics["nodes_seen"] += 1
-        node_id = _element_id(node) or f"node-{node_no}"
-        features = _features(node)
-        for name, values in features.items():
-            if name.startswith("annotation"):
-                slot_counts[name] += len(values)
-            if name in {"annotator", "sense", "path", "orig-start", "orig-end"} or name.startswith("annotation"):
-                for item in values:
-                    kind = "numeric" if re.fullmatch(r"\d+(?:\.\d+)?", item.strip()) else (
-                        "compact_label_or_id" if re.fullmatch(r"[A-Za-z0-9_.:%-]{1,96}", item.strip())
-                        else "redacted_non_label_text"
-                    )
-                    feature_shapes[name][kind] += 1
-        sense, annotator = _first(features, "sense", "wn-sense", "wordnet-sense"), _first(features, "annotator", "annotator-id", "rater")
-        if sense is None:
-            diagnostics["nodes_without_sense_feature"] += 1
+
+def parse_graf_wordnet_xml(raw: bytes, *, source_path: str) -> dict:
+    """Read per-annotator feature structures from MASC GrAF WordNet XML.
+
+    The MASC release stores votes as nested feature structures under features
+    named annotation0, annotation1, etc. These are not necessarily direct
+    features of the token node. We therefore inspect every feature-structure
+    element and pair annotator/sense fields within that same structure.
+    """
+    root = ET.fromstring(raw)
+    parent = {child: node for node in root.iter() for child in list(node)}
+    regions, node_regions = _region_node_links(root)
+    votes, diagnostics = [], Counter()
+    feature_names = Counter()
+    fs_seen = 0
+
+    for fs in (element for element in root.iter() if _local(element.tag) == "fs"):
+        fs_seen += 1
+        features = _direct_fs_features(fs)
+        feature_names.update(features.keys())
+        annotators = features.get("annotator", [])
+        senses = features.get("sense", [])
+        if not annotators and not senses:
             continue
-        if annotator is None:
-            diagnostics["sense_nodes_without_annotator"] += 1
+        if not annotators:
+            diagnostics["sense_feature_structures_without_annotator"] += 1
             continue
-        span = _span(_first(features, "orig-start", "start") or "")
-        end = _first(features, "orig-end", "end")
-        if span is None and end is not None:
-            start = _first(features, "orig-start", "start")
-            try:
-                a, b = int(start), int(end)
-                if b >= a:
-                    span = (a, b)
-            except (TypeError, ValueError):
-                pass
-        if span is None:
-            linked = [regions[x] for x in node_regions.get(node_id, []) if x in regions]
-            if linked:
-                span = linked[0]
-        if span is None:
-            diagnostics["judgments_without_span"] += 1
-        source_doc = _first(features, "path", "orig-text-location") or source_path
+        if not senses:
+            diagnostics["annotator_feature_structures_without_sense"] += 1
+            continue
+
+        # In the source format a judgement is a single annotator/sense pair.
+        # If a malformed structure has multiple values, preserve the explicit
+        # pairings only when cardinalities match; otherwise record and skip it.
+        if len(annotators) != len(senses):
+            diagnostics["ambiguous_annotator_sense_cardinality"] += 1
+            continue
+
+        node_id = None
+        ancestor_fs_features = []
+        ancestor = parent.get(fs)
+        nearest_node = None
+        while ancestor is not None:
+            if _local(ancestor.tag) == "node" and nearest_node is None:
+                nearest_node = ancestor
+                node_id = _element_id(ancestor)
+            if _local(ancestor.tag) == "fs":
+                ancestor_fs_features.append(_direct_fs_features(ancestor))
+            ancestor = parent.get(ancestor)
+
+        metadata = {}
+        for layer in reversed(ancestor_fs_features):
+            metadata.update(layer)
+        # Some GrAF serializations place alignment metadata in the token node's
+        # other FS. Extract those feature values without reading orig-text.
+        if nearest_node is not None:
+            for element in nearest_node.iter():
+                if _local(element.tag) != "f":
+                    continue
+                attrs = _attrs(element)
+                name = attrs.get("name") or attrs.get("key")
+                value = _scalar(element)
+                if name and value is not None and name.casefold() in {
+                    "path", "orig-text-location", "orig-start", "orig-end"
+                }:
+                    metadata.setdefault(name.casefold(), []).append(value)
+
+        start, end = None, None
+        try:
+            starts = metadata.get("orig-start", [])
+            ends = metadata.get("orig-end", [])
+            if starts and ends:
+                start, end = int(starts[0]), int(ends[0])
+                if end < start:
+                    start = end = None
+        except (TypeError, ValueError):
+            start = end = None
+
+        if start is None and node_id:
+            linked_regions = node_regions.get(node_id, [])
+            spans = [regions[x] for x in linked_regions if x in regions]
+            if spans:
+                start, end = spans[0]
+        if start is None:
+            diagnostics["judgments_without_character_span"] += len(annotators)
+
+        source_doc_values = metadata.get("path") or metadata.get("orig-text-location") or []
+        source_doc = source_doc_values[0] if source_doc_values else source_path
         lemma = _lemma(source_path)
-        occurrence = _hash("MASC-WN", source_doc, span, lemma) if span else _hash("MASC-WN-node", source_path, node_id)
-        votes.append({
-            "occurrence_id": occurrence, "annotator_id": annotator, "label_set": [sense],
-            "label_kind": _label_kind(sense), "source_path": source_path,
-            "source_document_ref": _hash("MASC-document", source_doc), "lemma": lemma,
-            "round": _round(source_path), "start": span[0] if span else None,
-            "end": span[1] if span else None,
-        })
-        diagnostics["judgments_emitted"] += 1
-    return {
-        "judgments": votes, "diagnostics": dict(diagnostics),
-        "feature_value_classes": {k: dict(v) for k, v in feature_shapes.items()},
-        "annotation_slot_counts": dict(slot_counts), "region_count": len(regions),
-        "node_region_link_count": sum(map(len, node_regions.values())),
-    }
+        occurrence = _hash(
+            "MASC-GrAF-WN", source_doc, start, end,
+            node_id if start is None else None, lemma,
+        )
+        # Annotation slot is useful provenance: it can distinguish multiple
+        # annotators in round 1 without inventing an rater identity.
+        slot = "annotation_feature_structure"
+        for child in list(parent.get(fs, [])) if parent.get(fs) is not None else []:
+            if child is fs and _local(child.tag) == "f":
+                slot = _attrs(child).get("name", slot)
+                break
+
+        for annotator, sense in zip(annotators, senses):
+            kind = _label_kind(sense)
+            votes.append({
+                "occurrence_id": occurrence,
+                "annotator_id": annotator,
+                "label_set": [sense],
+                "label_kind": kind,
+                "source_path": source_path,
+                "source_document_ref": _hash("MASC-document", source_doc),
+                "lemma": lemma,
+                "round": _round(source_path),
+                "start": start,
+                "end": end,
+                "node_ref": _hash("MASC-GrAF-node", source_path, node_id) if node_id else None,
+                "annotation_slot": slot,
+            })
+            diagnostics["judgments_emitted"] += 1
+
+    if not diagnostics["judgments_emitted"]:
+        diagnostics["feature_structures_seen"] = fs_seen
+        diagnostics["feature_names_seen"] = dict(feature_names)
+        diagnostics["nodes_seen"] = sum(1 for x in root.iter() if _local(x.tag) == "node")
+    return {"judgments": votes, "diagnostics": dict(diagnostics)}
 
 
 def _fields(line: str) -> list[str]:
     value = line.strip()
     if not value:
         return []
-    return [x.strip() for x in (value.split("\t") if "\t" in value else value.split("|"))] if ("\t" in value or "|" in value) else re.split(r"\s+", value)
+    if "\t" in value:
+        return [x.strip() for x in value.split("\t")]
+    if "|" in value:
+        return [x.strip() for x in value.split("|")]
+    return re.split(r"\s+", value)
 
 
-def _readme(files: dict[str, bytes], round_dir: str) -> list[str]:
-    name = next((p for p in files if p.casefold().startswith(round_dir.casefold() + "/") and PurePosixPath(p).name.casefold().startswith("readme.data.")), None)
+def _readme_metadata(files: dict[str, bytes], round_dir: str) -> tuple[list[str], dict[str, dict[str, dict]]]:
+    """Parse annotator IDs and source sense-ID -> WordNet sense mappings."""
+    name = next((
+        path for path in files
+        if path.casefold().startswith(round_dir.casefold() + "/")
+        and PurePosixPath(path).name.casefold().startswith("readme.data.")
+    ), None)
     if not name:
-        return []
+        return [], {}
     text = files[name].decode("utf-8-sig", errors="replace")
+    annotators: list[str] = []
+    match = re.search(r"annotators\s*:\s*([^\r\n]+)", text, re.I)
+    if match:
+        annotators = re.findall(r"\d+", match.group(1))
+
+    sense_maps: dict[str, dict[str, dict]] = defaultdict(dict)
+    current_lemma: str | None = None
+    inside_map = False
     for line in text.splitlines():
-        match = re.search(r"annotators\s*:\s*(.+)", line, re.I)
-        if match:
-            return re.findall(r"\d+", match.group(1))
-    return []
+        header = re.search(r"senses\s*[, ]\s*([A-Za-z0-9_-]+)\s*:", line, re.I)
+        if header:
+            current_lemma = header.group(1).casefold()
+            inside_map = False
+            continue
+        if current_lemma is None:
+            continue
+        if "masc_sense_id" in line.casefold() and "wn_sensenum" in line.casefold():
+            inside_map = True
+            continue
+        if not inside_map:
+            continue
+        row = _fields(line)
+        if len(row) >= 2 and re.fullmatch(r"\d+", row[0]) and re.fullmatch(r"\d+", row[1]):
+            source_id, wn_id = row[0], row[1]
+            display = row[2] if len(row) >= 3 else ""
+            sense_maps[current_lemma][source_id] = {
+                "wordnet_sense_number": wn_id,
+                "display_label": display[:120],
+                "label_kind": _label_kind(display) if display else (
+                    "collocation" if source_id == "999" else "wordnet_sense"
+                ),
+            }
+        elif line.strip() and not line.lstrip().startswith("#") and "|" not in line:
+            inside_map = False
+    return annotators, dict(sense_maps)
 
 
-def _vote_set(value: str) -> tuple[str, ...]:
-    value = value.strip().strip("{}")
-    if not value or value in {"_", "-"}:
-        return ()
-    if "," in value or ";" in value:
-        return tuple(sorted({x.strip() for x in re.split(r"[,;]", value) if x.strip()}))
-    return (value,)
+def _mapped_labels(raw_value: str, sense_map: dict[str, dict]) -> tuple[list[str], list[str]]:
+    values = [x.strip() for x in re.split(r"[,;]", raw_value.strip().strip("{}[]")) if x.strip()]
+    labels, kinds = [], []
+    for value in values:
+        mapped = sense_map.get(value)
+        if mapped:
+            labels.append(mapped["wordnet_sense_number"])
+            kinds.append(mapped["label_kind"])
+        else:
+            labels.append(value)
+            kinds.append(_label_kind(value) if _label_kind(value) != "wordnet_sense_or_unmapped_code" else "unmapped_source_sense_id")
+    return labels, kinds
 
 
 def _masi(left: tuple[str, ...], right: tuple[str, ...]) -> float:
@@ -246,7 +352,8 @@ def _masi(left: tuple[str, ...], right: tuple[str, ...]) -> float:
 
 def _parse_iaa(files: dict[str, bytes]) -> dict:
     votes, metrics, diagnostics = [], [], Counter()
-    special, masi_scores, masi_exact, masi_disjoint = Counter(), [], 0, 0
+    special, masi_scores = Counter(), []
+    masi_exact = masi_disjoint = 0
     table_files = Counter()
     for path, raw in files.items():
         low, name = path.casefold(), PurePosixPath(path).name
@@ -256,43 +363,58 @@ def _parse_iaa(files: dict[str, bytes]) -> dict:
         if not match:
             continue
         round_id, round_dir = match.group(1), path[:match.end() - 1]
-        raters = _readme(files, round_dir)
+        raters, maps_by_lemma = _readme_metadata(files, round_dir)
         if name.casefold().startswith("readme") or name.casefold().endswith("-sentences.txt"):
             continue
         text = raw.decode("utf-8-sig", errors="replace")
+        lemma = re.sub(r"\.\d+ann$", "", PurePosixPath(name).stem, flags=re.I)
+        sense_map = maps_by_lemma.get(lemma.casefold(), {})
+
         if ".alpha-scores." in low:
-            metric_start = len(metrics)
+            before = len(metrics)
             for line in text.splitlines():
                 row = _fields(line)
                 if len(row) >= 2:
                     nums = [float(x) for x in row[1:] if re.fullmatch(r"[-+]?\d+(?:\.\d+)?", x)]
                     if nums:
                         metrics.append({"round": round_id, "lemma_or_label": row[0], "values": nums})
-            diagnostics["alpha_metric_rows"] += len(metrics) - metric_start
+            diagnostics["alpha_metric_rows"] += len(metrics) - before
             continue
+
         if ".masi." in low:
-            lemma = name.split(".masi", 1)[0]
             ids = raters if len(raters) == 2 else ["rater_slot_1", "rater_slot_2"]
+            seen = 0
             for index, line in enumerate(text.splitlines(), 1):
                 row = _fields(line)
                 if len(row) < 3:
                     diagnostics["masi_rows_skipped"] += 1
                     continue
-                left, right = _vote_set(row[-2]), _vote_set(row[-1])
+                left, left_kinds = _mapped_labels(row[-2], sense_map)
+                right, right_kinds = _mapped_labels(row[-1], sense_map)
                 if not left or not right:
                     diagnostics["masi_rows_with_missing_vote"] += 1
                     continue
-                score = _masi(left, right)
+                left_set, right_set = tuple(sorted(set(left))), tuple(sorted(set(right)))
+                score = _masi(left_set, right_set)
                 masi_scores.append(score)
-                masi_exact += left == right
-                masi_disjoint += not bool(set(left) & set(right))
+                masi_exact += left_set == right_set
+                masi_disjoint += not bool(set(left_set) & set(right_set))
                 item_id = row[0] or str(index)
-                for rater, labels in zip(ids, (left, right)):
-                    votes.append({"occurrence_id": _hash("MASC-IAA-MASI", round_id, lemma, item_id), "annotator_id": rater,
-                                  "label_set": list(labels), "label_kind": "set_valued_wordnet_senses", "source_path": path,
-                                  "lemma": lemma, "round": round_id, "item_index": index})
-            diagnostics["masi_rows_seen"] += len(text.splitlines())
+                occurrence = _hash("MASC-IAA-MASI", round_id, lemma, item_id)
+                for rater, labels, kinds in zip(ids, (left, right), (left_kinds, right_kinds)):
+                    label_kind = "set_valued_wordnet_senses" if len(labels) > 1 else kinds[0]
+                    if any(x.startswith("explicit_") for x in kinds):
+                        special.update(x for x in kinds if x.startswith("explicit_"))
+                    votes.append({
+                        "occurrence_id": occurrence, "annotator_id": rater,
+                        "label_set": sorted(set(labels)), "label_kind": label_kind,
+                        "source_path": path, "lemma": lemma, "round": round_id,
+                        "item_index": index, "rater_identity_linked": len(raters) == 2,
+                    })
+                seen += 1
+            diagnostics["masi_rows_seen"] += seen + diagnostics["masi_rows_skipped"]
             continue
+
         if not (low.endswith(".txt") or re.search(r"\.\d+ann\.", low)):
             continue
         suffix = re.search(r"\.(\d+)ann\.", low)
@@ -301,16 +423,13 @@ def _parse_iaa(files: dict[str, bytes]) -> dict:
             continue
         requested = int(suffix.group(1)) if suffix else len(raters)
         width = len(rows[0][1])
-        # The README format starts with the annotator IDs, followed by one row
-        # per item. Round 2.1 has no round-specific README, so the numeric
-        # annotator header itself is also accepted as the identity source.
         header_ids = []
         first = rows[0][1]
         if first and all(re.fullmatch(r"\d{2,4}", value) for value in first):
             known = set(raters)
             matches_known = bool(known) and set(first).issubset(known)
             plausible_ids = all(int(value) >= 50 for value in first)
-            expected_header_width = (requested == 0 or len(first) == requested or matches_known)
+            expected_header_width = requested == 0 or len(first) == requested or matches_known
             if expected_header_width and (matches_known or (not known and plausible_ids)):
                 header_ids = first
                 rows = rows[1:]
@@ -324,8 +443,9 @@ def _parse_iaa(files: dict[str, bytes]) -> dict:
             diagnostics["bad_width_tables"] += 1
             continue
         linked = bool(header_ids) or (len(raters) == vote_width and bool(raters))
-        rater_ids = header_ids if header_ids else (raters if linked else [f"rater_slot_{i+1}" for i in range(vote_width)])
-        lemma = re.sub(r"\.\d+ann$", "", PurePosixPath(name).stem, flags=re.I)
+        rater_ids = header_ids if header_ids else (
+            raters if linked else [f"rater_slot_{i+1}" for i in range(vote_width)]
+        )
         table_files[round_id] += 1
         for line_no, row in rows:
             if len(row) != width:
@@ -335,19 +455,28 @@ def _parse_iaa(files: dict[str, bytes]) -> dict:
             labels = row[1:] if item_column else row
             occurrence = _hash("MASC-IAA", round_id, lemma, item_id)
             for rater, raw_label in zip(rater_ids, labels):
-                label_set = _vote_set(raw_label)
-                if not label_set:
+                if raw_label.strip() in {"", "_", "-"}:
                     diagnostics["missing_vote_cells"] += 1
                     continue
-                for label in label_set:
-                    kind = _label_kind(label)
+                mapped_labels, kinds = _mapped_labels(raw_label, sense_map)
+                if not mapped_labels:
+                    diagnostics["unparsed_vote_cells"] += 1
+                    continue
+                for kind in kinds:
                     if kind.startswith("explicit_"):
                         special[kind] += 1
-                votes.append({"occurrence_id": occurrence, "annotator_id": rater, "label_set": list(label_set),
-                              "label_kind": "set_valued_wordnet_senses" if len(label_set) > 1 else _label_kind(label_set[0]),
-                              "source_path": path, "lemma": lemma, "round": round_id,
-                              "item_index": line_no, "rater_identity_linked": linked})
+                    elif kind == "collocation":
+                        special["collocation"] += 1
+                votes.append({
+                    "occurrence_id": occurrence, "annotator_id": rater,
+                    "label_set": sorted(set(mapped_labels)),
+                    "label_kind": "set_valued_wordnet_senses" if len(mapped_labels) > 1 else kinds[0],
+                    "raw_masc_sense_ids": [x.strip() for x in re.split(r"[,;]", raw_label.strip().strip("{}[]")) if x.strip()],
+                    "source_path": path, "lemma": lemma, "round": round_id,
+                    "item_index": line_no, "rater_identity_linked": linked,
+                })
         diagnostics["table_files_parsed"] += 1
+
     by_item: dict[str, list[dict]] = defaultdict(list)
     for vote in votes:
         by_item[vote["occurrence_id"]].append(vote)
@@ -363,39 +492,50 @@ def _parse_iaa(files: dict[str, bytes]) -> dict:
                 outcomes["tied_disagreement"] += 1
         elif labels:
             outcomes["single_judgment_only"] += 1
-    return {"judgments": votes, "agreement_metrics": metrics, "diagnostics": dict(diagnostics),
-            "special_label_counts": dict(special), "occurrence_outcomes": dict(outcomes),
-            "unique_occurrences": len(by_item), "multi_judged_occurrences": sum(len(v) > 1 for v in by_item.values()),
-            "masi_pair_count": len(masi_scores), "masi_exact_set_agreements": masi_exact,
-            "masi_disjoint_set_pairs": masi_disjoint,
-            "masi_similarity_mean": sum(masi_scores) / len(masi_scores) if masi_scores else None,
-            "masi_distance_mean": 1 - sum(masi_scores) / len(masi_scores) if masi_scores else None,
-            "iaa_files_by_round": dict(table_files)}
+    return {
+        "judgments": votes, "agreement_metrics": metrics, "diagnostics": dict(diagnostics),
+        "special_label_counts": dict(special), "occurrence_outcomes": dict(outcomes),
+        "unique_occurrences": len(by_item),
+        "multi_judged_occurrences": sum(len(v) > 1 for v in by_item.values()),
+        "masi_pair_count": len(masi_scores), "masi_exact_set_agreements": masi_exact,
+        "masi_disjoint_set_pairs": masi_disjoint,
+        "masi_similarity_mean": sum(masi_scores) / len(masi_scores) if masi_scores else None,
+        "masi_distance_mean": 1 - sum(masi_scores) / len(masi_scores) if masi_scores else None,
+        "iaa_files_by_round": dict(table_files),
+        "rater_identity_linked_vote_count": sum(bool(x.get("rater_identity_linked")) for x in votes),
+        "unlinked_rater_slot_vote_count": sum(not bool(x.get("rater_identity_linked")) for x in votes),
+    }
 
 
 def load_archive(path: str) -> dict:
-    """Return individual human judgments for use inside WISE evaluation code."""
+    """Return all individual judgments for in-process WISE experiments."""
     with zipfile.ZipFile(path) as archive:
-        files = {x.filename: archive.read(x) for x in archive.infolist() if not x.is_dir()
-                 and "__MACOSX/" not in x.filename and not PurePosixPath(x.filename).name.startswith("._")}
-    xml_votes, xml_diag, feature_shapes, slot_counts, failures = [], Counter(), defaultdict(Counter), Counter(), []
-    xml_files = [(p, b) for p, b in files.items() if p.casefold().endswith("-wn.xml") and "/data/full_set/" in p.casefold()]
+        files = {
+            item.filename: archive.read(item)
+            for item in archive.infolist()
+            if not item.is_dir() and "__MACOSX/" not in item.filename
+            and not PurePosixPath(item.filename).name.startswith("._")
+        }
+    xml_votes, xml_diag, failures = [], Counter(), []
+    xml_files = [
+        (name, raw) for name, raw in files.items()
+        if name.casefold().endswith("-wn.xml")
+        and "/data/full_set/" in name.casefold()
+    ]
     for name, raw in xml_files:
         try:
             result = parse_graf_wordnet_xml(raw, source_path=name)
             xml_votes.extend(result["judgments"])
             xml_diag.update(result["diagnostics"])
-            slot_counts.update(result["annotation_slot_counts"])
-            for field, counts in result["feature_value_classes"].items():
-                feature_shapes[field].update(counts)
         except (ET.ParseError, ValueError, UnicodeError) as exc:
             failures.append({"path": name, "error_type": type(exc).__name__})
     iaa = _parse_iaa(files)
-    return {"xml_judgments": xml_votes, "iaa_judgments": iaa["judgments"],
-            "agreement_metrics": iaa["agreement_metrics"], "iaa": iaa,
-            "xml_files_seen": len(xml_files), "xml_files_failed": failures,
-            "xml_diagnostics": dict(xml_diag), "xml_annotation_slot_counts": dict(slot_counts),
-            "xml_feature_value_classes": {k: dict(v) for k, v in feature_shapes.items()}}
+    return {
+        "xml_judgments": xml_votes, "iaa_judgments": iaa["judgments"],
+        "agreement_metrics": iaa["agreement_metrics"], "iaa": iaa,
+        "xml_files_seen": len(xml_files), "xml_files_failed": failures,
+        "xml_diagnostics": dict(xml_diag),
+    }
 
 
 def _vote_summary(votes: list[dict]) -> dict:
@@ -414,23 +554,37 @@ def _vote_summary(votes: list[dict]) -> dict:
                 outcomes["tied_disagreement"] += 1
         elif labels:
             outcomes["single_judgment_only"] += 1
-    return {"judgment_count": len(votes), "unique_occurrence_count": len(grouped),
-            "annotator_count": len({x["annotator_id"] for x in votes}),
-            "label_kind_counts": dict(Counter(x["label_kind"] for x in votes)),
-            "occurrence_outcomes": dict(outcomes)}
+    return {
+        "judgment_count": len(votes), "unique_occurrence_count": len(grouped),
+        "annotator_count": len({x["annotator_id"] for x in votes}),
+        "label_kind_counts": dict(Counter(x["label_kind"] for x in votes)),
+        "occurrence_outcomes": dict(outcomes),
+        "judgments_without_source_character_span": sum(x.get("start") is None for x in votes),
+    }
 
 
 def parse_archive(path: str) -> dict:
     loaded = load_archive(path)
     iaa = loaded["iaa"]
-    return {"schema": SCHEMA, "raw_text_exported": False, "raw_judgments_exported": False,
-            "xml_wordnet": {**_vote_summary(loaded["xml_judgments"]), "files_seen": loaded["xml_files_seen"],
-                            "files_failed": loaded["xml_files_failed"], "diagnostics": loaded["xml_diagnostics"],
-                            "annotation_slot_counts": loaded["xml_annotation_slot_counts"],
-                            "feature_value_classes": loaded["xml_feature_value_classes"]},
-            "iaa": {k: v for k, v in iaa.items() if k not in {"judgments"}},
-            "agreement_metric_note": "Source-reported alpha metrics and computed round-5 MASI comparisons remain separate from individual vote records.",
-            "interpretation_note": "Ties and dissent are disagreement outcomes, not source-annotated abstentions. Missing votes are not converted to unresolved labels."}
+    return {
+        "schema": SCHEMA, "raw_text_exported": False, "raw_judgments_exported": False,
+        "xml_wordnet": {
+            **_vote_summary(loaded["xml_judgments"]),
+            "files_seen": loaded["xml_files_seen"], "files_failed": loaded["xml_files_failed"],
+            "diagnostics": loaded["xml_diagnostics"],
+        },
+        "iaa": {k: v for k, v in iaa.items() if k not in {"judgments"}},
+        "agreement_metric_note": (
+            "Source-reported alpha metrics and computed round-5 MASI comparisons "
+            "remain distinct from individual vote records."
+        ),
+        "interpretation_note": (
+            "Ties and dissent are disagreement outcomes, not source-annotated abstentions. "
+            "Missing votes are not converted to unresolved labels. Round-specific sense "
+            "inventories are used when the source README supplies a mapping; unmapped "
+            "source IDs remain explicitly unmapped instead of being called WordNet senses."
+        ),
+    }
 
 
 def main() -> int:
@@ -439,14 +593,24 @@ def main() -> int:
     ap.add_argument("--report", required=True)
     args = ap.parse_args()
     report = parse_archive(args.archive)
-    with open(args.report, "w", encoding="utf-8") as f:
-        json.dump(report, f, ensure_ascii=False, indent=2)
-        f.write("\n")
-    print(json.dumps({"schema": report["schema"], "xml_wordnet": {k: report["xml_wordnet"][k] for k in
-        ("judgment_count", "unique_occurrence_count", "annotator_count", "occurrence_outcomes", "files_seen", "files_failed", "diagnostics")},
-        "iaa": {k: report["iaa"].get(k) for k in ("unique_occurrences", "multi_judged_occurrences", "occurrence_outcomes",
-        "special_label_counts", "masi_pair_count", "masi_similarity_mean", "masi_distance_mean", "agreement_metrics", "iaa_files_by_round", "diagnostics")},
-        "raw_text_exported": False, "raw_judgments_exported": False}, ensure_ascii=False, indent=2))
+    with open(args.report, "w", encoding="utf-8") as handle:
+        json.dump(report, handle, ensure_ascii=False, indent=2)
+        handle.write("\n")
+    print(json.dumps({
+        "schema": report["schema"],
+        "xml_wordnet": {k: report["xml_wordnet"][k] for k in (
+            "judgment_count", "unique_occurrence_count", "annotator_count",
+            "occurrence_outcomes", "files_seen", "files_failed", "diagnostics"
+        )},
+        "iaa": {k: report["iaa"].get(k) for k in (
+            "unique_occurrences", "multi_judged_occurrences", "occurrence_outcomes",
+            "special_label_counts", "masi_pair_count", "masi_similarity_mean",
+            "masi_distance_mean", "agreement_metrics", "iaa_files_by_round",
+            "diagnostics", "rater_identity_linked_vote_count",
+            "unlinked_rater_slot_vote_count"
+        )},
+        "raw_text_exported": False, "raw_judgments_exported": False,
+    }, ensure_ascii=False, indent=2))
     return 0
 
 
