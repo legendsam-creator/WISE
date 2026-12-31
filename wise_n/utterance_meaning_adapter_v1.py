@@ -478,11 +478,28 @@ def adapt_prepared_sentence(
     semantic_relations: list[SemanticRelation] = []
     scope_operators: list[ScopeOperator] = []
 
-    for head_index in sorted(head_arguments):
+    # Event recognition must not depend on an argument being confidently
+    # attached. In particular, infinitival predicates can be argumentless
+    # ("They tried to leave") or have arguments that the transfer layer has
+    # not yet resolved. Retain a bounded predicate candidate when the lexical
+    # POS or explicit verbal morphology supports it; the discourse layer can
+    # then rank its attachment without inventing participants.
+    event_head_indices = set(head_arguments)
+    event_head_indices.update(
+        index for index, token in tokens.items()
+        if token.upos == "VERB"
+        and (
+            float(getattr(token, "pos_confidence", 0.0)) >= 0.50
+            or str(getattr(token, "morphology", "")).casefold()
+            in {"past", "gerund", "participle", "present_participle", "past_participle"}
+            or "verbform=" in str(getattr(token, "morphology", "")).casefold()
+        )
+    )
+    for head_index in sorted(event_head_indices):
         head_token = tokens.get(head_index)
         if head_token is None:
             continue
-        rows = head_arguments[head_index]
+        rows = head_arguments.get(head_index, [])
         complement = next((
             tokens[item.child_index]
             for item, _mention_id, _evidence_id in rows
