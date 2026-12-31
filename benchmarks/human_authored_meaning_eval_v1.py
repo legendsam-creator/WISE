@@ -322,10 +322,10 @@ def parse_masc_conll08(text: str, *, source_path: str) -> tuple[GoldSentence, ..
         if value.startswith("#"):
             continue
         fields = line.split()
-        if len(fields) < 15:
+        if len(fields) < 11:
             raise ValueError(
                 f"{source_path}:{line_number}: malformed CoNLL-2008 row "
-                f"({len(fields)} columns)"
+                f"({len(fields)} columns; expected at least 11)"
             )
         rows.append(fields)
     flush()
