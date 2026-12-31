@@ -259,24 +259,29 @@ def masc_conll2008_experiences(
         # CoNLL-2008 has 14 structural columns followed by one APRED
         # column per predicate. MASC exports may omit trailing empty APRED
         # fields, and predicate-free sentences legitimately have 14 columns.
-        if any(len(row) < 14 for row in current):
+        # The gold dependency columns end at DEPREL (index 10). Optional
+        # predicted columns and trailing FILLPRED/PRED/APRED fields may be
+        # omitted when their values are all empty, so rows can be ragged.
+        if any(len(row) < 11 for row in current):
             widths = dict(sorted(Counter(len(row) for row in current).items()))
             raise ValueError(
-                f"MASC CoNLL row is missing one of the 14 structural columns; "
+                f"MASC CoNLL row is missing a required gold dependency column; "
                 f"observed whitespace-column widths={widths}"
             )
-        predicates = [
-            (i, row[13]) for i, row in enumerate(current)
-            if row[12] == "Y"
-        ]
-        if any(not roleset or roleset == "_" for _, roleset in predicates):
-            raise ValueError("MASC predicate is missing its roleset")
+        predicates = []
+        for index, row in enumerate(current):
+            fillpred = row[12] if len(row) > 12 else "_"
+            if fillpred == "Y":
+                roleset = row[13] if len(row) > 13 else "_"
+                if not roleset or roleset == "_":
+                    raise ValueError("MASC predicate is missing its roleset")
+                predicates.append((index, roleset))
         required_width = 14 + len(predicates)
         observed_width = max(len(row) for row in current)
         if observed_width > required_width:
             raise ValueError("MASC row has more APRED columns than declared predicates")
-        if len(predicates) and observed_width < required_width:
-            raise ValueError("MASC predicate sentence is missing one or more APRED columns")
+        if len(predicates) and observed_width < 14:
+            raise ValueError("MASC predicate sentence is missing its PRED column")
         for row in current:
             row.extend(["_"] * (required_width - len(row)))
         arc_rows = []

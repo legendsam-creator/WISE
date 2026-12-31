@@ -241,6 +241,18 @@ def _read_ud(
     }
 
 
+def _masc_conll_member_names(names: Iterable[str]) -> tuple[str, ...]:
+    """Select real CoNLL files, excluding macOS AppleDouble sidecars."""
+    selected = (
+        name for name in names
+        if not name.endswith("/")
+        and name.casefold().endswith(".conll")
+        and "__MACOSX/" not in name
+        and not Path(name).name.startswith("._")
+    )
+    return tuple(sorted(selected))
+
+
 def _read_masc(path: Path, store: LearningStore) -> dict[str, Any]:
     if not zipfile.is_zipfile(path):
         raise ValueError("MASC-CONLL archive is not a ZIP file")
@@ -248,10 +260,7 @@ def _read_masc(path: Path, store: LearningStore) -> dict[str, Any]:
     if archive_digest != MASC_ARCHIVE_SHA256:
         raise ValueError("MASC-CONLL archive SHA-256 does not match the pinned release asset")
     with zipfile.ZipFile(path) as archive:
-        names = sorted(
-            name for name in archive.namelist()
-            if not name.endswith("/") and name.casefold().endswith(".conll")
-        )
+        names = _masc_conll_member_names(archive.namelist())
         if len(names) < 10:
             raise ValueError(f"MASC-CONLL archive contains only {len(names)} .conll documents")
         docs, examples = Counter(), {"train": Counter(), "dev": Counter()}

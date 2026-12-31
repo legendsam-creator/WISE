@@ -121,6 +121,37 @@ def test_masc_conll_preserves_roleset_and_predicate_specific_apred_labels():
     assert any(not x.target["attached"] for x in arcs)
 
 
+def test_masc_conll_accepts_ragged_rows_with_omitted_optional_columns():
+    plain = "\n".join([
+        "# sent_id = short-no-predicate",
+        "\t".join(_masc_row(1, "Ruth", "Ruth", "NNP", 2, "SBJ", "_", "_", "_").split("\t")[:11]),
+        "\t".join(_masc_row(2, "arrived", "arrive", "VBD", 0, "ROOT", "_", "_", "_").split("\t")[:11]),
+        "",
+    ])
+    rows = masc_conll2008_experiences(
+        plain, document_id="masc-short-columns", split="train",
+    )
+    arcs = [x for x in rows if x.objective == "masc_dependency_attachment"]
+    assert arcs
+    assert any(x.target["attached"] for x in arcs)
+
+
+def test_masc_conll_pads_optional_fields_around_predicate_role_columns():
+    rows_text = [
+        "# sent_id = ragged-predicate",
+        "\t".join(_masc_row(1, "Ruth", "Ruth", "NNP", 2, "SBJ", "_", "_", "_").split("\t")[:11]),
+        "\t".join(_masc_row(2, "gave", "give", "VBD", 0, "ROOT", "Y", "give.01", "V").split("\t")),
+        "\t".join(_masc_row(3, "books", "book", "NNS", 2, "OBJ", "_", "_", "A1").split("\t")[:15]),
+        "",
+    ]
+    rows = masc_conll2008_experiences(
+        "\n".join(rows_text), document_id="masc-ragged-role", split="train",
+    )
+    roles = [x for x in rows if x.objective == "masc_predicate_role"]
+    assert len(roles) == 1
+    assert roles[0].target == {"roleset": "give.01", "role": "A1"}
+
+
 def test_masc_conll_accepts_predicate_free_sentences_and_pads_omitted_apred():
     def base(i, form, lemma, penn, head, deprel, fillpred="_", pred="_"):
         return [

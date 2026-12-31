@@ -100,3 +100,19 @@ def test_semcor_baseline_is_lemma_and_pos_conditioned_mfs():
     assert baseline.predict(model, {"lemma": "bank", "part_of_speech": "v"}) == {
         "synset_id": "bank.v.01"
     }
+
+
+
+def test_masc_archive_member_filter_excludes_appledouble_sidecars():
+    from benchmarks.run_corpus_shared_learning_v1 import _masc_conll_member_names
+
+    names = (
+        "masc-conll/data/written/110CYL067.conll",
+        "__MACOSX/masc-conll/data/written/._110CYL067.conll",
+        "masc-conll/data/written/._110CYL067.conll",
+        "masc-conll/README.txt",
+        "masc-conll/data/written/",
+    )
+    assert _masc_conll_member_names(names) == (
+        "masc-conll/data/written/110CYL067.conll",
+    )
