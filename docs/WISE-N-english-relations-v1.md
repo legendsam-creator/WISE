@@ -71,7 +71,9 @@ WISE must represent these as separate typed relations or operators. Treating all
 
 ## Existing data sources and gaps
 
-- **Open English WordNet 2026** is already present on the `development` ancestry as `wise_n/wordnet_semantics_v15.py`. The new helper performs bounded, on-demand lookups and returns candidate edges only. It does not load the whole lexical graph into the rule engine or select a sense. The repository's v1.5 documentation records its release inventory and licensing obligations.
+- **Open English WordNet 2026** is already present on the `development` ancestry as `wise_n/wordnet_semantics_v15.py`. The new helper performs bounded, on-demand lookups and returns candidate edges only. It does not load the whole lexical graph into the rule engine or select a sense.
+
+**Important implementation boundary:** the current `UtteranceMeaning.v1` adapter does not extract a complete semantic relation graph from raw English. It creates predicate/event and participant hypotheses from prepared dependency analyses, while relation labels in source records are deliberately not read as predicted meaning. The new reasoner therefore operates on reviewed `SemanticRelation` edges or future independently validated relation extraction. The tests construct such graphs directly. The path from ordinary raw English through parsing, sense disambiguation and relation construction remains an open implementation milestone. The repository's v1.5 documentation records its release inventory and licensing obligations.
 - **Universal Dependencies English treebanks** already support WISE's grammar evidence layer. Dependency labels are grammatical evidence, not semantic roles.
 - **VerbNet, FrameNet and PropBank** are candidate predicate-frame/role sources. They need individual license, schema, provenance and annotation-compatibility review before data is imported.
 - **MASC, SemCor and other human-annotated corpora** can test alternate senses, roles, disagreement and ambiguity. Corpus source rights and annotation rights must be reviewed separately.
