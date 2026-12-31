@@ -62,6 +62,134 @@ def span_candidates(sentence, predicate_index: int, *, max_span_tokens: int = 5)
             )
 
 
+
+def grammar_span_candidates(sentence, predicate_index: int, forest):
+    """Yield phrase spans from WISE's trained chart parser."""
+    for start, end_exclusive, category in sorted(forest.spans()):
+        end = end_exclusive - 1
+        if start < 0 or end < start or end >= len(sentence.tokens):
+            continue
+        if start <= predicate_index <= end:
+            continue
+        surface = " ".join(sentence.tokens[start:end_exclusive])
+        midpoint = (start + end) / 2.0
+        distance = int(round(midpoint - predicate_index))
+        yield (
+            start, end,
+            RoleCandidate(
+                predicate_lemma=sentence.tokens[predicate_index].casefold(),
+                predicate_pos="VERB",
+                argument_lemma=surface.casefold(),
+                argument_pos=str(category).upper(),
+                grammatical_relation=f"phrase_{str(category).casefold()}",
+                token_distance=distance,
+                direction="left" if midpoint < predicate_index else "right",
+                dependency_path=(),
+            ),
+        )
+
+
+def _forest_predicate_candidates(forest, token_count: int) -> tuple[int, ...]:
+    """Detect verb candidates from the chart parser's own lexical POS proposals."""
+    best = {}
+    for item in forest.alternatives:
+        if item.rule_id != "LEX" or item.end != item.start + 1:
+            continue
+        previous = best.get(item.start)
+        if previous is None or item.score > previous[0]:
+            best[item.start] = (item.score, item.symbol)
+    return tuple(
+        index for index in range(token_count)
+        if index in best and is_predicate_pos(best[index][1])
+    )
+
+
+class GrammarSpanRoleLabeler(DiscoveredSpanRoleLabeler):
+    """Semantic role model trained on WISE chart-parser phrase proposals."""
+
+    schema = "WISE.GrammarSpanRoleLabeler.v1"
+
+    def fit(self, sentences: Sequence[object], parser) -> "GrammarSpanRoleLabeler":
+        if not sentences:
+            raise ValueError("training sentences are required")
+        if any(getattr(row, "split", None) != "train" for row in sentences):
+            raise ValueError("fit accepts training-split sentences only")
+        if any(not getattr(row, "document_id", None) for row in sentences):
+            raise ValueError("every training sentence needs a document_id")
+
+        self.class_counts.clear()
+        self.feature_counts.clear()
+        self.feature_totals.clear()
+        self.vocabulary.clear()
+        self.training_documents = frozenset(str(row.document_id) for row in sentences)
+        self.training_sentences = len(sentences)
+        self.training_candidates = 0
+        self.unaligned_gold_arguments = 0
+        self.conflicting_gold_candidates = 0
+        self.training_predicate_candidates = 0
+        self.training_gold_predicates_found = 0
+        self.training_gold_predicates_missed = 0
+        self.training_span_candidates = 0
+        self.training_gold_spans_outside_candidate_limit = 0
+        self.training_conflicting_spans = 0
+        self.training_parse_failures = 0
+        self.training_complete_parses = 0
+
+        for sentence in sentences:
+            forest = parser.parse(sentence.tokens)
+            self.training_complete_parses += int(forest.complete)
+            self.training_parse_failures += int(not forest.complete)
+            detected = _forest_predicate_candidates(forest, len(sentence.tokens))
+            gold_by_index = {pred.token_index: pred for pred in sentence.predicates}
+            self.training_predicate_candidates += len(detected)
+            self.training_gold_predicates_found += sum(i in gold_by_index for i in detected)
+            self.training_gold_predicates_missed += sum(i not in gold_by_index for i in gold_by_index)
+
+            for predicate_index in detected:
+                gold_predicate = gold_by_index.get(predicate_index)
+                labels_by_span = defaultdict(set)
+                if gold_predicate is not None:
+                    for argument in gold_predicate.arguments:
+                        if argument.start_token <= predicate_index <= argument.end_token:
+                            self.training_gold_spans_outside_candidate_limit += 1
+                            continue
+                        labels_by_span[(argument.start_token, argument.end_token)].add(argument.role)
+
+                for start, end, candidate in grammar_span_candidates(
+                    sentence, predicate_index, forest
+                ):
+                    labels = labels_by_span.get((start, end), set())
+                    if len(labels) > 1:
+                        self.training_conflicting_spans += 1
+                        continue
+                    label = next(iter(labels)) if labels else NO_ROLE
+                    self._observe(label, candidate_features(candidate))
+                    self.training_span_candidates += 1
+                    self.training_candidates += 1
+
+        if not self.class_counts:
+            raise ValueError("chart parser produced no predicate/span candidates")
+        self.parser_summary = parser.summary()
+        return self
+
+    def summary(self) -> dict:
+        result = super().summary()
+        result.update({
+            "schema": self.schema,
+            "candidate_generation": "WISE_grammar_chart_phrase_spans",
+            "uses_gold_argument_boundaries_for_candidate_generation": False,
+            "uses_gold_argument_heads_for_candidate_generation": False,
+            "uses_gold_dependency_tree_for_candidate_generation": False,
+            "uses_gold_pos_for_predicate_detection": False,
+            "class_prior": "uniform_balanced",
+            "training_class_counts": dict(sorted(self.class_counts.items())),
+            "training_parse_failures": self.training_parse_failures,
+            "training_complete_parses": self.training_complete_parses,
+            "grammar_parser": self.parser_summary,
+        })
+        return result
+
+
 class DiscoveredSpanRoleLabeler(SemanticRoleLabeler):
     """Naive Bayes trained on input-generated spans, not gold argument heads."""
 
