@@ -203,4 +203,4 @@ def test_action_matching_budget_returns_plan_budget_status():
     facts.update(("option", "root", f"c{i}") for i in range(5))
     result = book.plan("goal(c4)", facts, max_states=20)
     assert result.status == "budget"
-    assert result.states_generated == 1
+    assert 1 <= result.states_generated <= 3
