@@ -218,6 +218,33 @@ def test_predicate_role_frames_do_not_cross_contaminate_different_verbs():
     assert [item.role for item in learner.candidates("admire", "obj", "NOUN")] == ["ARG0"]
 
 
+def test_compact_linguistic_transfer_model_roundtrip_preserves_inference():
+    analyzer = _analyzer()
+    payload = analyzer.to_compact_dict()
+    assert payload["schema"] == "WISE.EnglishLinguisticTransferModel.v1"
+    assert "Nora repairs engine" not in repr(payload)
+
+    restored = EnglishLinguisticTransfer.from_compact_dict(payload)
+    for text in (
+        "Nora repairs engine",
+        "Nora and Milo repair engine",
+        "Nora repairs engine and machine",
+        "The device was repaired",
+    ):
+        original = analyzer.analyze(text)
+        loaded = restored.analyze(text)
+        assert loaded.tokens == original.tokens
+        assert loaded.arguments == original.arguments
+        assert loaded.features == original.features
+    assert restored.graph is None
+    assert restored.summary()["training_sentences"] == analyzer.summary()["training_sentences"]
+
+    corrupted = dict(payload)
+    corrupted["edge_counts"] = [["VERB", "NOUN", "right", "obj", 0]]
+    with pytest.raises(ValueError):
+        EnglishLinguisticTransfer.from_compact_dict(corrupted)
+
+
 def test_coordinated_nominal_participants_are_preserved_as_hypotheses():
     analyzer = _analyzer(_graph())
 

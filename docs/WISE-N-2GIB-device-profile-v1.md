@@ -10,13 +10,14 @@ ordinary desktop workloads on a 2 GiB machine.
 
 ## Constrained inference path
 
-Use `EnglishLinguisticTransfer(graph=None)` and omit the SemCor
-`sense_disambiguator`. This keeps Open English WordNet XML, the WordNet role
-index, SemCor training features, and corpus archives out of the device process.
-Use `PredicateRoleFrameLearner.to_compact_dict()` to export the small
-predicate-specific frame inventory and `from_compact_dict()` to load it.
-The compact model contains support counts and opaque hashes, not raw corpus
-document IDs or sentences.
+Use `EnglishLinguisticTransfer.to_compact_dict()` /
+`from_compact_dict()` to export and load the UD-trained morphology, POS,
+dependency-pattern, and predicate-valency tables. The device loader uses
+`graph=None`, so it does not load Open English WordNet XML, its role index,
+SemCor training features, or corpus archives. Load the separately compacted
+predicate-specific role frame with `PredicateRoleFrameLearner.to_compact_dict()`
+/ `from_compact_dict()`. Both assets retain counts and opaque evidence hashes,
+not raw document IDs or sentence text.
 
 The participant-POS backoff only applies to the same predicate lemma and
 grammatical relation. It does not transfer PropBank roles across verbs or
@@ -27,9 +28,10 @@ executable.
 ## Required smoke gate
 
 CI runs `benchmarks.english_2gib_runtime_smoke_v1` for 250 repeated inferences
-under a 1.5 GiB virtual-memory cap and a 512 MiB peak RSS budget. It checks
-coordinated argument hypotheses, evidence integrity, compact role-model
-round-tripping, zero accepted semantic roles, and zero executable results.
+under a 1.5 GiB virtual-memory cap and a 512 MiB peak RSS budget. It loads
+both exported training assets, checks coordinated argument hypotheses,
+evidence integrity, compact-model round-tripping, zero accepted semantic
+roles, and zero executable results.
 
 This verifies the lightweight meaning-graph path, not the complete WISE
 application or all Windows background services. Actual acceptance still

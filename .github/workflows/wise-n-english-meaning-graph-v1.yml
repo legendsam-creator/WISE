@@ -128,12 +128,15 @@ jobs:
             --ud-train "$RUNNER_TEMP/en_ewt-ud-train.conllu" \
             --wordnet "$RUNNER_TEMP/english-wordnet-2026.xml.gz" \
             --output results/wise_english_meaning_graph_v1.json \
-            --role-frame-model-output results/wise_predicate_role_frames_v1.json
+            --role-frame-model-output results/wise_predicate_role_frames_v1.json \
+            --linguistic-model-output results/wise_linguistic_transfer_v1.json
 
       - name: Verify the 2 GiB device inference profile
         run: |
           ulimit -v 1572864
-          python -m benchmarks.english_2gib_runtime_smoke_v1 --iterations 250 --max-rss-mib 512 --role-frame-model results/wise_predicate_role_frames_v1.json
+          python -m benchmarks.english_2gib_runtime_smoke_v1 --iterations 250 --max-rss-mib 512 \
+            --role-frame-model results/wise_predicate_role_frames_v1.json \
+            --linguistic-model results/wise_linguistic_transfer_v1.json
 
       - name: Upload aggregate reports only
         uses: actions/upload-artifact@v4
@@ -143,4 +146,5 @@ jobs:
             results/human_authored_source_inventory.json
             results/wise_english_meaning_graph_v1.json
             results/wise_predicate_role_frames_v1.json
+            results/wise_linguistic_transfer_v1.json
           if-no-files-found: error

@@ -741,6 +741,9 @@ def run(
     semcor_archive: Path,
     ud_train: Path,
     wordnet_path: Path,
+    *,
+    linguistic_model_output: Path | None = None,
+    role_frame_model_output: Path | None = None,
 ) -> dict:
     started = time.perf_counter()
     peak_memory_by_stage: dict[str, float] = {}
@@ -771,6 +774,20 @@ def run(
         raise ValueError("Open English WordNet failed graph integrity validation")
     record_peak("after_wordnet_and_ud_load")
     analyzer = EnglishLinguisticTransfer(graph=graph).fit(ud_sentences)
+    linguistic_training_sentences = analyzer.training_sentences
+    linguistic_training_tokens = analyzer.training_tokens
+    if linguistic_model_output is not None:
+        if analyzer.graph is not None:
+            # A device pack must not accidentally serialize the full lexical graph.
+            analyzer.graph = None
+        linguistic_model_output.parent.mkdir(parents=True, exist_ok=True)
+        with linguistic_model_output.open("w", encoding="utf-8") as stream:
+            json.dump(
+                analyzer.to_compact_dict(), stream, ensure_ascii=False, sort_keys=True
+            )
+            stream.write("\n")
+        # Restore the graph for the cloud-side held-out evaluation.
+        analyzer.graph = graph
     sense_model, sense_parameters, sense_training_report = _fit_semcor_context_model(
         semcor_splits, graph
     )
@@ -787,6 +804,14 @@ def run(
         sense_model_parameters=sense_parameters,
     )
     compact_role_frame_model = masc_report.pop("compact_role_frame_model")
+    if role_frame_model_output is not None:
+        role_frame_model_output.parent.mkdir(parents=True, exist_ok=True)
+        with role_frame_model_output.open("w", encoding="utf-8") as stream:
+            json.dump(
+                compact_role_frame_model, stream, ensure_ascii=False, sort_keys=True
+            )
+            stream.write("\n")
+    del compact_role_frame_model
     record_peak("after_masc_graph_evaluation")
     del sentences, ud_sentences
     gc.collect()
@@ -820,8 +845,16 @@ def run(
         "semcor_lexical_sense_graph": semcor_report,
         "semcor_context_model_training": sense_training_report,
         "deployment_assets": {
-            "predicate_role_frame_model": compact_role_frame_model,
-            "schema": "WISE.PredicateRoleFrameModel.v1",
+            "linguistic_transfer": {
+                "schema": "WISE.EnglishLinguisticTransferModel.v1",
+                "exported": linguistic_model_output is not None,
+                "training_sentences": linguistic_training_sentences,
+                "training_tokens": linguistic_training_tokens,
+            },
+            "predicate_role_frames": {
+                "schema": "WISE.PredicateRoleFrameModel.v1",
+                "exported": role_frame_model_output is not None,
+            },
             "raw_training_document_ids_exported": False,
         },
         "data_handling": {
@@ -849,8 +882,13 @@ def main() -> None:
         default=Path("results/wise_english_meaning_graph_v1.json"),
     )
     parser.add_argument("--role-frame-model-output", type=Path, default=None)
+    parser.add_argument("--linguistic-model-output", type=Path, default=None)
     args = parser.parse_args()
-    report = run(args.masc_conll, args.semcor, args.ud_train, args.wordnet)
+    report = run(
+        args.masc_conll, args.semcor, args.ud_train, args.wordnet,
+        linguistic_model_output=args.linguistic_model_output,
+        role_frame_model_output=args.role_frame_model_output,
+    )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(
         json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) + "\n",

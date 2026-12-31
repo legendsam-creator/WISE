@@ -67,6 +67,7 @@ def run(
     iterations: int = 250,
     max_rss_mib: float = 512.0,
     role_frame_model: str | None = None,
+    linguistic_model: str | None = None,
 ) -> dict:
     if isinstance(iterations, bool) or not isinstance(iterations, int) or iterations < 1:
         raise ValueError("iterations must be a positive integer")
@@ -74,7 +75,14 @@ def run(
         raise ValueError("peak RSS budget must be positive")
 
     started = time.perf_counter()
-    analyzer = EnglishLinguisticTransfer(graph=None).fit(_training_sentences())
+    if linguistic_model is not None:
+        from pathlib import Path
+        linguistic_payload = json.loads(
+            Path(linguistic_model).read_text(encoding="utf-8")
+        )
+        analyzer = EnglishLinguisticTransfer.from_compact_dict(linguistic_payload)
+    else:
+        analyzer = EnglishLinguisticTransfer(graph=None).fit(_training_sentences())
     if role_frame_model is not None:
         from pathlib import Path
         payload = json.loads(Path(role_frame_model).read_text(encoding="utf-8"))
@@ -138,6 +146,7 @@ def run(
         "semcor_loaded": False,
         "raw_corpora_loaded": False,
         "compact_role_model_roundtrip": True,
+        "trained_linguistic_model_loaded": linguistic_model is not None,
         "trained_role_frame_model_loaded": role_frame_model is not None,
         "candidate_attachments": attachment_count,
         "predicate_role_candidates": role_candidate_count,
@@ -155,9 +164,13 @@ def main() -> None:
     parser.add_argument("--iterations", type=int, default=250)
     parser.add_argument("--max-rss-mib", type=float, default=512.0)
     parser.add_argument("--role-frame-model", default=None)
+    parser.add_argument("--linguistic-model", default=None)
     args = parser.parse_args()
     print(json.dumps(
-        run(args.iterations, args.max_rss_mib, args.role_frame_model),
+        run(
+            args.iterations, args.max_rss_mib,
+            args.role_frame_model, args.linguistic_model,
+        ),
         indent=2, sort_keys=True,
     ))
 
