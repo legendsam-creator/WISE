@@ -12,7 +12,7 @@ FIELDS = [
 
 
 def _write_gap(path, *, text="Ann met Bob because she called.", pronoun="she",
-               pronoun_offset=21, a="Ann", a_offset=0, a_coref="TRUE",
+               pronoun_offset=20, a="Ann", a_offset=0, a_coref="TRUE",
                b="Bob", b_offset=8, b_coref="FALSE"):
     with path.open("w", encoding="utf-8", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=FIELDS, delimiter="\t")
@@ -29,7 +29,7 @@ def test_gap_loader_validates_character_offsets_and_labels(tmp_path):
     path = tmp_path / "gap.tsv"
     _write_gap(path)
     records = read_gap_tsv(path, "validation")
-    assert records[0]["pronoun_span"] == (21, 24)
+    assert records[0]["pronoun_span"] == (20, 23)
     assert records[0]["a_span"] == (0, 3)
     assert records[0]["b_span"] == (8, 11)
     assert records[0]["a_coref"] is True
@@ -38,7 +38,7 @@ def test_gap_loader_validates_character_offsets_and_labels(tmp_path):
 
 def test_gap_loader_rejects_misaligned_offsets(tmp_path):
     path = tmp_path / "gap.tsv"
-    _write_gap(path, pronoun_offset=20)
+    _write_gap(path, pronoun_offset=19)
     with pytest.raises(ValueError, match="Pronoun offset does not align"):
         read_gap_tsv(path, "validation")
 
@@ -61,8 +61,8 @@ def test_evaluator_scores_candidates_without_selecting_an_antecedent(tmp_path):
         return {
             "mention_spans": ((0, 3), (8, 11), (21, 24)),
             "links": (
-                (21, 24, 0, 3, 1),
-                (21, 24, 8, 11, 2),
+                (20, 23, 0, 3, 1),
+                (20, 23, 8, 11, 2),
             ),
         }
 
