@@ -820,7 +820,7 @@ def build_utterance_meaning_v2(
                 tuple(sorted(getattr(sense_disambiguator, "training_keys", ()), key=repr)),
                 tuple(sorted(getattr(sense_disambiguator, "fit_stats", {}).items())),
             )
-            semcor_model_fingerprint = hashlib.sha256(
+            semcor_state_fingerprint = hashlib.sha256(
                 repr((
                     "WISE.SparseSenseDisambiguator.v1",
                     getattr(graph, "version", "none"),
@@ -831,7 +831,7 @@ def build_utterance_meaning_v2(
                 sum(counts.values()) for counts in semcor_sense_counts.values()
             )
             semcor_snapshot = (
-                semcor_model_fingerprint,
+                semcor_state_fingerprint,
                 len(semcor_sense_counts),
                 model_training_examples,
             )
@@ -841,16 +841,26 @@ def build_utterance_meaning_v2(
                 semcor_snapshot,
             )
         (
-            semcor_model_fingerprint,
+            semcor_state_fingerprint,
             semcor_training_lemma_pos_pairs,
             model_training_examples,
         ) = semcor_snapshot
+        scoring_parameters = tuple(sorted(
+            (sense_model_parameters or {}).items(), key=lambda item: item[0]
+        ))
+        semcor_model_fingerprint = hashlib.sha256(
+            repr((
+                "WISE.SparseSenseDisambiguator.Scoring.v1",
+                semcor_state_fingerprint,
+                scoring_parameters,
+            )).encode("utf-8")
+        ).hexdigest()[:24]
         semcor_model_evidence_id = add_evidence(
             "semcor_context_model_snapshot",
             f"training_lemma_pos_pairs={semcor_training_lemma_pos_pairs};"
             f"training_sense_annotations={model_training_examples};"
             f"snapshot={semcor_model_fingerprint};"
-            f"parameters={tuple(sorted((sense_model_parameters or {}).items()))}",
+            f"parameters={scoring_parameters}",
             "WISE.SparseSenseDisambiguator.v1 / SemCor train document split",
             source_ref=f"semcor_model_snapshot:{semcor_model_fingerprint}",
             confidence=None,
