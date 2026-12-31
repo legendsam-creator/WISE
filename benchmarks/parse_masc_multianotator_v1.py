@@ -342,20 +342,29 @@ def parse_graf_wordnet_xml(
                 continue
             for annotator, sense in zip(annotators, senses):
                 sense_shapes[_sense_value_shape(sense)] += 1
-                mapped_labels, mapped_kinds = _mapped_labels(sense, sense_map or {})
-                source_ids = [
-                    item.strip()
-                    for item in re.split(r"[,;]", sense.strip().strip("{}[]"))
-                    if item.strip()
-                ]
-                matched_ids = sum(1 for item in source_ids if item in (sense_map or {}))
-                if sense_map and matched_ids == len(source_ids):
+                active_sense_map = sense_map or {}
+                mapped_labels, mapped_kinds = _mapped_labels(sense, active_sense_map)
+                source_ids = _sense_value_parts(sense, active_sense_map)
+                gloss_index = _gloss_sense_index(active_sense_map)
+                matched_items = sum(
+                    1 for item in source_ids
+                    if item in active_sense_map
+                    or _normalize_sense_label(item) in gloss_index
+                )
+                if active_sense_map and matched_items == len(source_ids):
                     mapping_status = "mapped"
-                elif matched_ids:
+                elif matched_items:
                     mapping_status = "partially_mapped"
-                elif not sense_map:
+                elif not active_sense_map:
                     mapping_status = "no_round_inventory"
-                elif any(kind == "unmapped_source_sense_id" for kind in mapped_kinds):
+                elif any(
+                    kind in {
+                        "unmapped_source_sense_id",
+                        "unmapped_sense_label",
+                        "unmapped_sense_code",
+                    }
+                    for kind in mapped_kinds
+                ):
                     mapping_status = "unmapped"
                 else:
                     mapping_status = "explicit_non_sense"
