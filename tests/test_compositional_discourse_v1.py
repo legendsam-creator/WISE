@@ -1429,3 +1429,164 @@ def test_modal_auxiliary_supports_finite_left_clause_in_parataxis():
         and item.target_event_id == "e-tell-modal-parataxis"
         for item in document.clause_links
     )
+
+
+
+def test_fronted_infinitive_can_be_subject_of_auxiliary_governed_matrix_clause():
+    text = "To apply the major questions doctrine to override that clear text would deny borrowers relief."
+    meaning = _meaning(
+        "u-csubj-fronted-infinitive",
+        text,
+        unresolved_mentions=(
+            ("m-major-questions-csubj", "major questions"),
+            ("m-clear-text-csubj", "that clear text"),
+            ("m-borrowers-csubj", "borrowers"),
+        ),
+        event_specs=(
+            ("e-apply-csubj", "apply", "apply",
+             (("m-major-questions-csubj", "obj"),), "asserted"),
+            ("e-override-csubj", "override", "override",
+             (("m-clear-text-csubj", "obj"),), "asserted"),
+            ("e-deny-csubj", "deny", "deny",
+             (("m-clear-text-csubj", "nsubj"),
+              ("m-borrowers-csubj", "obj")), "asserted"),
+        ),
+    )
+    tokens = tuple(
+        replace(
+            token,
+            upos="AUX" if token.surface == "would" else
+                 "VERB" if token.surface in {"apply", "override", "deny"} else token.upos,
+            morphology=(
+                "VerbForm=Fin" if token.surface == "deny"
+                else "VerbForm=Inf" if token.surface in {"apply", "override"}
+                else token.morphology
+            ),
+        )
+        for token in _tokens(text)
+    )
+
+    document = compose_document([meaning], token_sequences=[tokens])
+
+    assert any(
+        item.relation == "clausal_subject_candidate"
+        and item.source_event_id == "e-deny-csubj"
+        and item.target_event_id == "e-apply-csubj"
+        and item.marker == "to"
+        for item in document.clause_links
+    )
+
+
+def test_for_np_to_infinitive_is_csubj_of_impersonal_takes():
+    text = "It takes around a million years for evolutionary change to happen."
+    meaning = _meaning(
+        "u-csubj-for-infinitive",
+        text,
+        unresolved_mentions=(
+            ("m-it-csubj-for", "It"),
+            ("m-evolutionary-change", "evolutionary change"),
+        ),
+        event_specs=(
+            ("e-take-csubj-for", "take", "takes",
+             (("m-it-csubj-for", "nsubj"),), "asserted"),
+            ("e-happen-csubj-for", "happen", "happen",
+             (("m-evolutionary-change", "nsubj"),), "asserted"),
+        ),
+    )
+    tokens = tuple(
+        replace(
+            token,
+            upos="VERB",
+            morphology="VerbForm=Fin" if token.surface == "takes" else
+                       "VerbForm=Inf" if token.surface == "happen" else token.morphology,
+        )
+        if token.surface in {"takes", "happen"} else token
+        for token in _tokens(text)
+    )
+
+    document = compose_document([meaning], token_sequences=[tokens])
+
+    assert any(
+        item.relation == "clausal_subject_candidate"
+        and item.source_event_id == "e-take-csubj-for"
+        and item.target_event_id == "e-happen-csubj-for"
+        and item.marker == "for"
+        for item in document.clause_links
+    )
+
+
+def test_whether_clause_after_open_question_is_csubj():
+    text = "It remains an open question whether the construct should be expanded."
+    meaning = _meaning(
+        "u-csubj-whether-question",
+        text,
+        unresolved_mentions=(
+            ("m-it-whether", "It"),
+            ("m-open-question", "an open question"),
+            ("m-construct-whether", "the construct"),
+        ),
+        event_specs=(
+            ("e-remain-whether", "remain", "remains",
+             (("m-it-whether", "nsubj"), ("m-open-question", "obj")), "asserted"),
+            ("e-expand-whether", "expand", "expanded",
+             (("m-construct-whether", "nsubj"),), "asserted"),
+        ),
+    )
+    tokens = tuple(
+        replace(token, upos="VERB", morphology="VerbForm=Fin")
+        if token.surface == "remains"
+        else replace(token, upos="VERB", morphology="VerbForm=Part|Voice=Pass")
+        if token.surface == "expanded" else token
+        for token in _tokens(text)
+    )
+
+    document = compose_document([meaning], token_sequences=[tokens])
+
+    assert any(
+        item.relation == "clausal_subject_candidate"
+        and item.source_event_id == "e-remain-whether"
+        and item.target_event_id == "e-expand-whether"
+        and item.marker == "whether"
+        for item in document.clause_links
+    )
+
+
+def test_passive_that_clause_can_be_clausal_subject():
+    text = "It is asserted by the Crown that both parents knew this."
+    meaning = _meaning(
+        "u-csubj-passive-that",
+        text,
+        unresolved_mentions=(
+            ("m-it-asserted", "It"),
+            ("m-crown-asserted", "the Crown"),
+            ("m-parents-asserted", "both parents"),
+        ),
+        event_specs=(
+            ("e-assert-csubj", "assert", "asserted",
+             (("m-it-asserted", "nsubj"), ("m-crown-asserted", "obl")), "asserted"),
+            ("e-know-csubj", "know", "knew",
+             (("m-parents-asserted", "nsubj"),), "asserted"),
+        ),
+    )
+    tokens = tuple(
+        replace(
+            token, upos="VERB",
+            morphology=(
+                "VerbForm=Part|Voice=Pass" if token.surface == "asserted"
+                else "VerbForm=Fin" if token.surface == "knew"
+                else token.morphology
+            ),
+        )
+        if token.surface in {"asserted", "knew"} else token
+        for token in _tokens(text)
+    )
+
+    document = compose_document([meaning], token_sequences=[tokens])
+
+    assert any(
+        item.relation == "clausal_subject_candidate"
+        and item.source_event_id == "e-assert-csubj"
+        and item.target_event_id == "e-know-csubj"
+        and item.marker == "that"
+        for item in document.clause_links
+    )
