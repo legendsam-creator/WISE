@@ -531,12 +531,16 @@ class MathReasoner:
         # SemanticFrame validation is the shared schema gate for all entry paths.
         frame = problem.to_frame()
         problem = MathProblem.from_frame(frame)
-        expression = _parse_expression(problem.expression)
-        bindings = _to_fraction_map(problem.bindings)
         operation = problem.operation
+        bindings = _to_fraction_map(problem.bindings)
+        expression = (
+            None if operation in {"solve_linear", "solve_quadratic"}
+            else _parse_expression(problem.expression)
+        )
         steps: list[str] = [f"Parsed a whitelisted expression for operation '{operation}'."]
 
         if operation == "evaluate":
+            assert expression is not None
             value = _eval_expression(expression, bindings)
             independently_checked = _eval_reference(expression, bindings) == value
             return MathResult(
@@ -546,6 +550,7 @@ class MathReasoner:
             )
 
         if operation == "simplify":
+            assert expression is not None
             poly = _to_polynomial(expression)
             rendered = _render_polynomial(poly)
             verified = _verify_polynomial_against_expression(expression, poly)
@@ -611,7 +616,7 @@ class MathReasoner:
 
         if operation in {"differentiate", "integrate"}:
             variable = problem.variable
-            assert variable is not None
+            assert variable is not None and expression is not None
             poly = _to_polynomial(expression)
             if operation == "differentiate":
                 result_poly = _differentiate_polynomial(poly, variable)
