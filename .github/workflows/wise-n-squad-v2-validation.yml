@@ -9,6 +9,9 @@ on:
       - "benchmarks/export_compact_analyzer_v1.py"
       - "benchmarks/passage_qa_eval_v1.py"
       - "benchmarks/squad_v2_adapter_v1.py"
+      - "wise_n/sentence_segmentation_v1.py"
+      - "tests/test_sentence_segmentation_v1.py"
+      - "tests/test_source_offsets_v1.py"
       - "tests/test_compact_analyzer_export_v1.py"
       - "tests/test_passage_qa_eval_v1.py"
       - "tests/test_mrs_drs_v1.py"
@@ -19,7 +22,10 @@ on:
       - "wise_n/shared_semantic_system_v1.py"
       - "wise_n/passage_question_reasoner_v1.py"
       - "wise_n/document_meaning_v1.py"
+      - "wise_n/sentence_segmentation_v1.py"
       - "wise_n/utterance_meaning_v1.py"
+      - "tests/test_squad_v2_adapter_v1.py"
+      - "tests/test_passage_question_reasoner_v1.py"
       - "requirements.txt"
   workflow_dispatch:
 
@@ -48,8 +54,8 @@ jobs:
           cache-dependency-path: requirements.txt
       - name: Install runtime dependencies
         run: python -m pip install -r requirements.txt
-      - name: Test compact export and passage-QA contracts
-        run: python -m pytest -q tests/test_compact_analyzer_export_v1.py tests/test_passage_qa_eval_v1.py tests/test_passage_question_reasoner_v1.py
+      - name: Test segmentation, source offsets, compact export and passage-QA contracts
+        run: python -m pytest -q tests/test_sentence_segmentation_v1.py tests/test_source_offsets_v1.py tests/test_squad_v2_adapter_v1.py tests/test_compact_analyzer_export_v1.py tests/test_passage_qa_eval_v1.py tests/test_passage_question_reasoner_v1.py
       - name: Run full repository regression suite
         run: python -m pytest -q
 
