@@ -1810,6 +1810,62 @@ def _clause_links(
                 ))
                 break
 
+    # Nominal gerund subjects sometimes arrive without an object-role
+    # projection ("Ending inflation means ..."). Recover only when a
+    # sentence-initial gerund is followed by a nominal matrix subject before
+    # the finite predicate, with no punctuation or clause-boundary marker.
+    if ordered_event_tokens:
+        first_id, first_token = ordered_event_tokens[0]
+        first_surface = _surface(first_token, meaning.text).casefold()
+        first_morphology = str(
+            getattr(first_token, "morphology", "")
+        ).casefold()
+        is_fronted_gerund = (
+            int(first_token.start) <= 1
+            and str(getattr(first_token, "upos", "")).upper() == "VERB"
+            and (
+                "verbform=ger" in first_morphology
+                or first_surface.endswith("ing")
+            )
+        )
+        if is_fronted_gerund:
+            for matrix_id, matrix_token in ordered_event_tokens[1:]:
+                if not event_has_finite_support(matrix_token):
+                    continue
+                matrix_event = event_by_id.get(matrix_id)
+                if matrix_event is None:
+                    continue
+                matrix_subject_mentions = [
+                    mention_by_id.get(item.mention_id)
+                    for item in matrix_event.participants
+                    if (item.grammatical_role or "").split(":", 1)[0] == "nsubj"
+                ]
+                matrix_subject_mentions = [
+                    mention for mention in matrix_subject_mentions
+                    if mention is not None
+                    and int(first_token.end) <= mention.start
+                    and mention.end <= int(matrix_token.start)
+                    and mention.surface.casefold() not in _PRONOUNS
+                ]
+                between = [
+                    item for item in rows
+                    if int(first_token.end) <= int(item.start)
+                    and int(item.end) <= int(matrix_token.start)
+                ]
+                if not matrix_subject_mentions or any(
+                    _surface(item, meaning.text) in _HARD_BOUNDARIES
+                    or str(getattr(item, "upos", "")).upper() in {"CCONJ", "SCONJ"}
+                    for item in between
+                ):
+                    continue
+                subject = matrix_subject_mentions[0]
+                add_clausal_subject_candidate(
+                    matrix_id, first_id, "", 0.54,
+                    "fronted_gerund_with_postverbal_matrix_predicate_subject",
+                    int(first_token.start), int(matrix_token.end),
+                )
+                break
+
     def add_clausal_subject_candidate(
         matrix_id: str,
         target_id: str,
@@ -1885,18 +1941,28 @@ def _clause_links(
                     if int(first_token.end) <= int(item.start)
                     and int(item.end) <= int(matrix_token.start)
                 ]
-                if any(
-                    _surface(item, meaning.text) in _HARD_BOUNDARIES
-                    or str(getattr(item, "upos", "")).upper() in {"CCONJ", "SCONJ"}
-                    for item in between
-                ):
-                    continue
-                auxiliary_before_matrix = any(
-                    str(getattr(item, "upos", "")).upper() == "AUX"
-                    and 0 < int(matrix_token.index) - int(item.index) <= 3
-                    for item in rows
-                )
-                if not auxiliary_before_matrix:
+                def is_clause_boundary(item: object) -> bool:
+                    surface = _surface(item, meaning.text).casefold()
+                    item_upos = str(getattr(item, "upos", "")).upper()
+                    if surface in _HARD_BOUNDARIES or item_upos == "CCONJ":
+                        return True
+                    if item_upos == "SCONJ":
+                        # "that clear text" is a determiner phrase, not a
+                        # subordinate-clause boundary, even if the shallow
+                        # tagger has labelled "that" as SCONJ.
+                        following = next((
+                            other for other in rows
+                            if int(other.index) > int(item.index)
+                            and str(getattr(other, "upos", "")).upper() != "PUNCT"
+                        ), None)
+                        if surface == "that" and following is not None and (
+                            str(getattr(following, "upos", "")).upper()
+                            in {"ADJ", "NOUN", "PROPN", "NUM"}
+                        ):
+                            return False
+                        return True
+                    return False
+                if any(is_clause_boundary(item) for item in between):
                     continue
                 matrix_event = event_by_id.get(matrix_id)
                 matrix_subjects = {
@@ -1916,9 +1982,15 @@ def _clause_links(
                     if (item.grammatical_role or "").split(":", 1)[0]
                     in {"obj", "iobj", "obl"}
                 }
-                if not (first_arguments or matrix_subjects):
-                    continue
-                if not matrix_subjects.intersection(embedded_object_ids):
+                postverbal_matrix_subject = any(
+                    mention_by_id.get(mention_id) is not None
+                    and mention_by_id[mention_id].start >= int(matrix_token.end)
+                    for mention_id in matrix_subjects
+                )
+                if not (
+                    matrix_subjects.intersection(embedded_object_ids)
+                    or postverbal_matrix_subject
+                ):
                     continue
                 add_clausal_subject_candidate(
                     matrix_id, first_id, "to", 0.58,
