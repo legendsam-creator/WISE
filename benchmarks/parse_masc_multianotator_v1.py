@@ -352,10 +352,10 @@ def parse_graf_wordnet_xml(
                     mapping_status = "mapped"
                 elif matched_ids:
                     mapping_status = "partially_mapped"
-                elif any(kind == "unmapped_source_sense_id" for kind in mapped_kinds):
-                    mapping_status = "unmapped"
                 elif not sense_map:
                     mapping_status = "no_round_inventory"
+                elif any(kind == "unmapped_source_sense_id" for kind in mapped_kinds):
+                    mapping_status = "unmapped"
                 else:
                     mapping_status = "explicit_non_sense"
                 mapping_statuses[mapping_status] += 1
@@ -522,7 +522,13 @@ def _mapped_labels(raw_value: str, sense_map: dict[str, dict]) -> tuple[list[str
             kinds.append(mapped["label_kind"])
         else:
             labels.append(value)
-            kinds.append(_label_kind(value) if _label_kind(value) != "wordnet_sense_or_unmapped_code" else "unmapped_source_sense_id")
+            raw_kind = _label_kind(value)
+            # MASC table/XML numbers are source inventory IDs, not proven
+            # WordNet sense numbers. Only a round+lemma README mapping can
+            # promote them into the canonical WordNet namespace.
+            if raw_kind == "wordnet_sense_or_unmapped_code" or re.fullmatch(r"\\d{1,4}(?:\\.\\d+)?", value):
+                raw_kind = "unmapped_source_sense_id"
+            kinds.append(raw_kind)
     return labels, kinds
 
 
