@@ -2,11 +2,13 @@
 
 ## Scope
 
-The 2 GiB target applies to **on-device inference for the lightweight English
-meaning graph**, not to fitting or evaluating the full research corpora. The
-full MASC/SemCor/UD/WordNet research benchmark is a CI/cloud job; its latest
-measured process peak was about 1,358 MiB and it should not be run alongside
-ordinary desktop workloads on a 2 GiB machine.
+The 2 GiB target applies **only to the final on-device WISE inference
+runtime**. It is not a training or research-pipeline limit. MASC, SemCor, UD,
+and Open English WordNet fitting/evaluation run in the cloud/CI training
+environment without an artificial per-process memory cap. Their measured peak
+RSS is reported for capacity planning; it is not used to constrain training.
+Training may use more RAM, additional corpora, or larger intermediate models
+when that improves the final exported model.
 
 ## Constrained inference path
 
@@ -27,8 +29,11 @@ executable.
 
 ## Required smoke gate
 
-CI runs `benchmarks.english_2gib_runtime_smoke_v1` for 250 repeated inferences
-under a 1.5 GiB virtual-memory cap and a 512 MiB peak RSS budget. It loads
+After cloud training completes and exports the compact assets, CI runs
+`benchmarks.english_2gib_runtime_smoke_v1` in a separate process for 250
+repeated inferences under a 1.5 GiB virtual-memory cap and a 512 MiB peak RSS
+budget. These limits apply only to the deployable inference process, not to
+training, corpus loading, fitting, or held-out evaluation. The smoke test loads
 both exported training assets, checks coordinated argument hypotheses,
 evidence integrity, compact-model round-tripping, zero accepted semantic
 roles, and zero executable results.
