@@ -16,6 +16,7 @@ from .objectives import (
     build_wordnet_lexical_examples,
     build_wordnet_relation_examples,
 )
+from .repeat_ablation import compare_repeat_allocation_on_semcor
 from .trainer import (
     compare_adaptive_to_random_on_semcor,
     compare_semcor_sampling_ablations,
@@ -48,4 +49,5 @@ __all__ = [
     "compare_sample_efficiency",
     "compare_adaptive_to_random_on_semcor",
     "compare_semcor_sampling_ablations",
+    "compare_repeat_allocation_on_semcor",
 ]
