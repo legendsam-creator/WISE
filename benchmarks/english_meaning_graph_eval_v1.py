@@ -29,6 +29,7 @@ from wise_n.english_meaning_graph_v2 import (
     PredicateRoleFrameLearner,
     build_utterance_meaning_v2,
 )
+from wise_n.utterance_rulebook_v1 import UtteranceRuleReasoner
 from wise_n.linguistic_analysis_v15 import read_conllu
 from wise_n.linguistic_transfer_v17 import EnglishLinguisticTransfer
 from wise_n.wordnet_semantics_v15 import WordNetLexicalGraph, normalize_lemma
@@ -438,6 +439,8 @@ def evaluate_masc(
     role_frames = PredicateRoleFrameLearner(
         min_support_documents=2, max_candidates=8
     ).fit_gold_sentences(train)
+    evidence_reasoner = UtteranceRuleReasoner()
+    evidence_totals = Counter()
 
     gold_predicates: set = set()
     predicted_predicates: set = set()
@@ -464,6 +467,30 @@ def evaluate_masc(
             sense_model_parameters=sense_model_parameters,
         )
         pred, attach, roles = _graph_predictions(sentence, meanings)
+        reasoning = evidence_reasoner.reason(meanings)
+        audit = reasoning.evidence_audit
+        evidence_totals["graphs_audited"] += 1
+        evidence_totals["evidence_records"] += audit.input_evidence_count
+        evidence_totals["evidence_referenced"] += audit.referenced_evidence_count
+        evidence_totals["truth_bearing_facts"] += audit.truth_bearing_fact_count
+        evidence_totals["candidate_claims"] += audit.candidate_claim_count
+        evidence_totals["orphan_evidence_ids"] += len(audit.orphan_evidence_ids)
+        evidence_totals["graphs_with_orphan_evidence"] += int(
+            bool(audit.orphan_evidence_ids)
+        )
+        evidence_totals["generated_semantic_role_facts"] += sum(
+            item.predicate == "semantic_role" for item in reasoning.derived_facts
+        )
+        evidence_totals["generated_syntax_participant_facts"] += sum(
+            item.predicate == "participant_in" for item in reasoning.derived_facts
+        )
+        evidence_totals["semantic_role_candidates"] += sum(
+            item.kind == "semantic_role" for item in reasoning.candidate_claims
+        )
+        evidence_totals["relations_without_source_evidence"] += sum(
+            not item.evidence_ids for item in meanings.relations
+        )
+        evidence_totals["executable_results"] += int(reasoning.executable)
         offsets = _token_offsets(sentence)
         local_gold_predicates = set()
         local_gold_attachments = set()
@@ -509,6 +536,18 @@ def evaluate_masc(
         "split_policy": "document-disjoint stable SHA-256; test split is never used for fitting",
         "document_split": _document_split_report(sentences),
         "role_frame_training": role_frames.summary(),
+        "evidence_layer_audit": {
+            **dict(evidence_totals),
+            "evidence_reference_coverage": (
+                evidence_totals["evidence_referenced"] / evidence_totals["evidence_records"]
+                if evidence_totals["evidence_records"] else 0.0
+            ),
+            "all_graphs_non_executable": evidence_totals["executable_results"] == 0,
+            "semantic_roles_remain_candidates": (
+                evidence_totals["generated_semantic_role_facts"] == 0
+            ),
+            "candidate_and_syntax_evidence_are_audited": True,
+        },
         "lexical_sense_model": "SemCor train document split only",
         "lexical_sense_model_parameters": sense_model_parameters or {},
         "test_sentences": per_sentence,
