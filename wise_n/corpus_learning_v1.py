@@ -944,10 +944,10 @@ class BridgingRelationAdapter(SparseCategoricalCorpusAdapter):
         return {
             "representation": model["representation"],
             "typed_relation_classes": len(model["relation_names"]),
-            "training_link_label_counts": {
-                json.loads(label): count
-                for label, count in model["link_model"]["labels"].items()
-            },
+            "training_link_label_counts": [
+                {"target": json.loads(label), "count": count}
+                for label, count in sorted(model["link_model"]["labels"].items())
+            ],
             "typed_relation_metrics": {
                 relation: {
                     **stats,

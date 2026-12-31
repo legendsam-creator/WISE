@@ -324,6 +324,47 @@ def test_split_manifest_keeps_official_document_assignments(tmp_path):
     assert read_corpus_split_manifest(manifest, "test") == ("GUM_bio_test",)
 
 
+def test_bridging_diagnostics_serialize_structured_link_labels_as_rows():
+    def example(example_id, document_id, relation, feature):
+        return LearningExperience(
+            example_id=example_id,
+            objective="bridging_relation",
+            inputs={"features": [feature]},
+            target={"relation": relation},
+            source="GUM-WebAnno-Bridging",
+            source_ref=f"{document_id}/{example_id}",
+            document_id=document_id,
+            split="train",
+            evidence=(LearningEvidence(
+                evidence_id=f"ev-{example_id}",
+                kind="human_gold",
+                source="GUM-WebAnno-Bridging",
+                source_ref=f"{document_id}/{example_id}",
+                confidence=1.0,
+            ),),
+        )
+
+    training = (
+        example("positive-a", "doc-positive-a", "part-whole", "candidate=positive"),
+        example("positive-b", "doc-positive-b", "part-whole", "candidate=positive"),
+        example("negative-a", "doc-negative-a", "__NO_BRIDGE__", "candidate=negative"),
+        example("negative-b", "doc-negative-b", "__NO_BRIDGE__", "candidate=negative"),
+    )
+    adapter = BridgingRelationAdapter(
+        min_support_documents=1, min_confidence=0.51, min_margin=0.0,
+    )
+    model = adapter.fit(training)
+    diagnostics = adapter.validation_diagnostics(model, training)
+
+    link_counts = diagnostics["training_link_label_counts"]
+    assert isinstance(link_counts, list)
+    assert {
+        (item["target"]["has_bridge"], item["count"])
+        for item in link_counts
+    } == {(True, 2), (False, 2)}
+    assert diagnostics["examples"] == len(training)
+
+
 def test_corpus_adapters_register_with_shared_coordinator_and_preserve_objectives():
     store = type("MemoryOnlyStore", (), {})()
     coordinator = SharedLearningCoordinator(store)
