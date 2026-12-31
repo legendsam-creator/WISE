@@ -619,7 +619,12 @@ def build_utterance_meaning_v2(
         kind: str, value: str, source: str, *, token: TransferToken | None = None,
         source_ref: str | None = None, confidence: float | None = None,
     ) -> str:
-        identifier = _stable_id("evidence", wid, kind, value, source, source_ref)
+        occurrence_span = (
+            (token.start, token.end) if token is not None else None
+        )
+        identifier = _stable_id(
+            "evidence", wid, kind, value, source, source_ref, occurrence_span
+        )
         item = MeaningEvidence(
             evidence_id=identifier,
             kind=kind,
