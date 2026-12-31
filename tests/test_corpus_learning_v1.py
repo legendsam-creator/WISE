@@ -65,7 +65,7 @@ def test_ud_conllu_creates_morphology_and_candidate_attachment_examples():
     text = "\n".join([
         "# newdoc id = ewt-doc-1",
         "# sent_id = ewt-doc-1-s1",
-        _conllu_row(1, "Ruth", "Ruth", "PROPN", "_", 2, "nsubj"),
+        _conllu_row(1, "Ruth", "Ruth", "PROPN", "_", 2, "nsubj:outer"),
         _conllu_row(2, "liked", "like", "VERB", "Tense=Past", 0, "root"),
         _conllu_row(3, "books", "book", "NOUN", "Number=Plur", 2, "obj"),
         "",
@@ -88,7 +88,7 @@ def test_ud_conllu_creates_morphology_and_candidate_attachment_examples():
     assert {x.target["attached"] for x in arcs} == {True, False}
     assert all(set(x.target) == {"attached"} for x in arcs)
     assert len(relations) == 5
-    assert {x.target["relation"] for x in relations} == {"nsubj", "root", "obj"}
+    assert {x.target["relation"] for x in relations} == {"nsubj:outer", "nsubj", "root", "obj"}
     assert all(x.metadata["gold_arc_only"] for x in relations)
     assert any(feature.startswith("dependent_context_") for feature in relations[0].inputs["features"])
     assert all(x.evidence[0].source == "UD-English-EWT" for x in arcs + relations)
@@ -107,7 +107,7 @@ def test_masc_conll_preserves_roleset_and_predicate_specific_arg_labels():
         "# sent_id = masc-s1",
         _masc_row(1, "Ruth", "Ruth", "NNP", 2, "SBJ", "_", "A0"),
         _masc_row(2, "gave", "give", "VBD", 0, "ROOT", "give.01", "V"),
-        _masc_row(3, "books", "book", "NNS", 2, "OBJ", "_", "A1"),
+        _masc_row(3, "books", "book", "NNS", 2, "DEP-GAP", "_", "A1"),
         "",
     ])
     rows = masc_conll2008_experiences(
@@ -128,7 +128,7 @@ def test_masc_conll_preserves_roleset_and_predicate_specific_arg_labels():
     assert any(x.target["attached"] for x in arcs)
     assert any(not x.target["attached"] for x in arcs)
     assert len(relations) == 3
-    assert {x.target["relation"] for x in relations} == {"SBJ", "ROOT", "OBJ"}
+    assert {x.target["relation"] for x in relations} == {"SBJ", "ROOT", "DEP-GAP"}
 
 
 def test_masc_conll_pads_short_rows_without_shifting_arg_columns():
