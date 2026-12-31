@@ -759,6 +759,7 @@ def run(
     *,
     linguistic_model_output: Path | None = None,
     role_frame_model_output: Path | None = None,
+    sense_model_output: Path | None = None,
 ) -> dict:
     started = time.perf_counter()
     peak_memory_by_stage: dict[str, float] = {}
@@ -807,6 +808,22 @@ def run(
         semcor_splits, graph
     )
     record_peak("after_semcor_model_fit")
+    if sense_model_output is not None:
+        sense_model_output.parent.mkdir(parents=True, exist_ok=True)
+        bundle = {
+            "schema": "WISE.SemCorSenseModelBundle.v1",
+            "semcor_commit": "8512d600358e22e383a777d22872b42f4487bcaf",
+            "wordnet_release": graph.version,
+            "training_split": "SemCor train documents",
+            "selection_split": "SemCor development documents",
+            "test_documents_used_for_training_or_selection": 0,
+            "fit_stats": sense_training_report["fit"],
+            "selected_parameters": sense_parameters,
+            "model": sense_model.to_compact_dict(),
+        }
+        with sense_model_output.open("w", encoding="utf-8") as stream:
+            json.dump(bundle, stream, ensure_ascii=False, sort_keys=True)
+            stream.write("\n")
     semcor_document_split = semcor_model_stats["split"]
     # The fitted model contains aggregated training statistics. Retain only
     # held-out test examples after training and parameter selection.
@@ -898,11 +915,13 @@ def main() -> None:
     )
     parser.add_argument("--role-frame-model-output", type=Path, default=None)
     parser.add_argument("--linguistic-model-output", type=Path, default=None)
+    parser.add_argument("--sense-model-output", type=Path, default=None)
     args = parser.parse_args()
     report = run(
         args.masc_conll, args.semcor, args.ud_train, args.wordnet,
         linguistic_model_output=args.linguistic_model_output,
         role_frame_model_output=args.role_frame_model_output,
+        sense_model_output=args.sense_model_output,
     )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(
