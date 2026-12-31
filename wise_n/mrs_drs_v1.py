@@ -452,6 +452,10 @@ def build_mrs(meaning: UtteranceMeaning) -> MRSRepresentation:
         )
 
     for operator in meaning.scope_operators:
+        # Pre-register scope handles so nested operators can refer to parents
+        # regardless of their serialization order.
+        scope_handle = add_variable(operator.operator_id + ":label", "h", operator.evidence_ids)
+        node_variables[operator.operator_id] = scope_handle
         target_var = node_variables.get(operator.target_id)
         if target_var is None:
             target_var = handle_for_source.get(operator.target_id)
@@ -590,6 +594,7 @@ def build_drs(document: DocumentMeaning) -> DRSRepresentation:
     event_ref: dict[tuple[str, str], str] = {}
     utterance_boxes: dict[str, str] = {}
     scope_boxes: dict[tuple[str, str], str] = {}
+    scope_target_boxes: dict[tuple[str, str], str] = {}
     quote_boxes: dict[tuple[str, int, int], str] = {}
     document_offsets: dict[str, int] = {}
     cursor = 0
@@ -667,6 +672,7 @@ def build_drs(document: DocumentMeaning) -> DRSRepresentation:
                 )
                 parent_by_scope[scope_id] = box_id
                 scope_boxes[(utterance.utterance_id, scope_id)] = box_id
+                scope_target_boxes[(utterance.utterance_id, target_id)] = box_id
                 conditions.append(DRSCondition(
                     _id("drs-scope-condition", scope_id), "scope_candidate",
                     parent, (scope_id,), relation=kind, value=value,
@@ -717,14 +723,9 @@ def build_drs(document: DocumentMeaning) -> DRSRepresentation:
                 owner_scope = scoped_event_mentions[mention.mention_id][0]
                 owner_box = scope_boxes[(utterance.utterance_id, owner_scope)]
             else:
-                direct_scope = next((
-                    item for (uid, _), item in scope_boxes.items()
-                    if uid == utterance.utterance_id
-                    and any(
-                        op.target_id == mention.mention_id and op.operator_id == _
-                        for op in utterance.scope_operators
-                    )
-                ), None)
+                direct_scope = scope_target_boxes.get(
+                    (utterance.utterance_id, mention.mention_id)
+                )
                 owner_box = direct_scope or utterance_boxes[utterance.utterance_id]
 
             variable_id = (
@@ -732,7 +733,7 @@ def build_drs(document: DocumentMeaning) -> DRSRepresentation:
                 if mention.entity_id is not None
                 else _id("drs-mention", utterance.utterance_id, mention.mention_id)
             )
-            referent_id = _id("drs-referent", variable_id, owner_box)
+            referent_id = _id("drs-referent", utterance.utterance_id, mention.mention_id)
             status = (
                 "grounded" if mention.grounding_status == "grounded"
                 else "ambiguous" if mention.grounding_status == "ambiguous"
@@ -756,6 +757,18 @@ def build_drs(document: DocumentMeaning) -> DRSRepresentation:
                 scope_boxes[(utterance.utterance_id, operators[0].operator_id)]
                 if operators else utterance_boxes[utterance.utterance_id]
             )
+            predicate = next(item for item in utterance.predicates if item.predicate_id == event.predicate_id)
+            predicate_mention = next((
+                item for item in utterance.mentions
+                if predicate.mention_id is not None and item.mention_id == predicate.mention_id
+            ), None)
+            if predicate_mention is not None:
+                quote_box = next((
+                    box_id for start, end, box_id in quote_ranges
+                    if start <= predicate_mention.start and predicate_mention.end <= end
+                ), None)
+                if quote_box is not None and not operators:
+                    owner_box = quote_box
             ref_id = _id("drs-event-referent", utterance.utterance_id, event.event_id)
             referents[ref_id] = DRSReferent(
                 ref_id, _id("drs-event", utterance.utterance_id, event.event_id),
@@ -782,6 +795,20 @@ def build_drs(document: DocumentMeaning) -> DRSRepresentation:
                 scope_boxes[(utterance.utterance_id, operator.operator_id)]
                 if operator else utterance_boxes[utterance.utterance_id]
             )
+            predicate = next(item for item in utterance.predicates if item.predicate_id == event.predicate_id)
+            predicate_mention = next((
+                item for item in utterance.mentions
+                if predicate.mention_id is not None and item.mention_id == predicate.mention_id
+            ), None)
+            if predicate_mention is not None and not operator:
+                offset = document_offsets[utterance.utterance_id]
+                quote_box = next((
+                    box_id for (uid, start, end), box_id in quote_boxes.items()
+                    if uid == utterance.utterance_id
+                    and start <= predicate_mention.start and predicate_mention.end <= end
+                ), None)
+                if quote_box is not None:
+                    owner_box = quote_box
             participant_refs = mention_ref_ids(
                 utterance.utterance_id,
                 (item.mention_id for item in event.participants),
