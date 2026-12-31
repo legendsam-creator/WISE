@@ -1159,3 +1159,28 @@ def test_event_span_alignment_recovers_unique_verbal_lemma_after_span_mismatch()
     mapped = _event_token_map(meaning, tokens)
 
     assert mapped["e-investigate-recovery"].surface == "investigate"
+
+
+
+def test_coordination_does_not_cross_a_subordinator_after_the_coordinator():
+    text = "They stopped taking classes and when immersed, they moved."
+    meaning = _meaning(
+        "u-coordination-subordinator-after-marker",
+        text,
+        unresolved_mentions=(("m-classes-cross", "classes"),
+                             ("m-setting-cross", "immersed")),
+        event_specs=(
+            ("e-taking-cross", "take", "taking",
+             (("m-classes-cross", "obj"),), "asserted"),
+            ("e-immerse-cross", "immerse", "immersed",
+             (("m-setting-cross", "nsubj"),), "asserted"),
+        ),
+    )
+    document = compose_document([meaning], token_sequences=[_tokens(text)])
+
+    assert not any(
+        item.relation == "coordinate_clause_candidate"
+        and item.source_event_id == "e-taking-cross"
+        and item.target_event_id == "e-immerse-cross"
+        for item in document.clause_links
+    )
