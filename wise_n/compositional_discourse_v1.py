@@ -33,7 +33,7 @@ _QUESTION_COMPLEMENT_TAKERS = frozenset({
     "test", "see", "decide", "establish", "find", "understand", "remember",
 })
 _REPORTING = frozenset({
-    "say", "tell", "ask", "claim", "report", "reply", "explain", "argue",
+    "say", "tell", "ask", "wonder", "claim", "report", "reply", "explain", "argue",
     "announce", "state", "write", "believe", "think", "know", "hope", "expect",
     "hear", "see", "notice", "realize", "remember", "forget", "want", "need",
     "remark", "whisper", "shout", "yell", "mutter", "reply", "respond",
@@ -616,7 +616,7 @@ def _clause_links(
                 (item for item in meaning.predicates if left_event and item.predicate_id == left_event.predicate_id),
                 None,
             )
-            if left_predicate is not None and left_predicate.lemma.casefold() in _QUESTION_COMPLEMENT_TAKERS:
+            if left_predicate is not None and left_predicate.lemma.casefold() in _REPORTING:
                 relation = "embedded_polar_question_candidate"
         if left is None or right is None:
             # Fronted adverbial and relative clauses can precede the matrix
@@ -690,28 +690,25 @@ def _clause_links(
             if (
                 str(getattr(left[1], "upos", "")).upper() not in {"VERB", "AUX"}
                 or str(getattr(right[1], "upos", "")).upper() not in {"VERB", "AUX"}
-                or abs(int(left[1].index) - int(token.index)) > 3
-                or abs(int(right[1].index) - int(token.index)) > 3
             ):
                 continue
-            between_left = [
-                item for item in rows
-                if min(int(left[1].index), int(token.index))
-                < int(item.index) < max(int(left[1].index), int(token.index))
-            ]
             between_right = [
                 item for item in rows
-                if min(int(right[1].index), int(token.index))
-                < int(item.index) < max(int(right[1].index), int(token.index))
+                if int(token.index) < int(item.index) < int(right[1].index)
             ]
-            allowed_gap_pos = {"ADV", "AUX", "PART", "PUNCT"}
-            if any(
+            # Allow short clause-initial modifiers or subjects after the
+            # coordinator ("and then ran", "and when he arrived"), but not a
+            # noun phrase followed by an infinitival modifier ("and specialists
+            # to discuss"). We leave longer or structurally mixed spans
+            # unresolved rather than force a coordination attachment.
+            allowed_gap_pos = {"ADV", "AUX", "PART", "PUNCT", "SCONJ", "PRON", "DET"}
+            if len(between_right) > 4 or any(
                 str(getattr(item, "upos", "")).upper() not in allowed_gap_pos
                 or (
                     str(getattr(item, "upos", "")).upper() == "PUNCT"
                     and _surface(item, meaning.text) in _HARD_BOUNDARIES
                 )
-                for item in (*between_left, *between_right)
+                for item in between_right
             ):
                 continue
             evidence_by_id = {item.evidence_id: item for item in meaning.evidence}
