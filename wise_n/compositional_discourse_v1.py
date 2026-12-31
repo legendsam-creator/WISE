@@ -1056,9 +1056,14 @@ def _clause_links(
                     ),
                     None,
                 )
+                # A gerund-taking matrix predicate blocks a reduced-relative
+                # hypothesis only when it precedes and can govern the participial
+                # event ("enjoys testing"). A later matrix predicate ("students
+                # arriving were admitted") cannot license that complement reading.
                 if (
                     matrix_predicate is not None
                     and matrix_predicate.lemma.casefold() in _GERUND_COMPLEMENT_TAKERS
+                    and int(matrix_token.index) < int(target_token.index)
                 ):
                     continue
                 lo, hi = sorted((int(matrix_token.index), int(target_token.index)))
