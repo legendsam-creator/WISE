@@ -543,9 +543,28 @@ def _gold_clause_edges(sentence: GumSentence) -> tuple[GoldClauseEdge, ...]:
         if base not in _CLAUSE_LABELS or child.upos not in {"VERB", "AUX"}:
             continue
         parent = by_id.get(child.head)
-        if parent is None or parent.upos not in {"VERB", "AUX"}:
+        if parent is None:
             continue
-        if base == "conj" and parent.upos not in {"VERB", "AUX"}:
+        # Relative clauses are UD acl:relcl children of an antecedent noun.
+        # For the event-to-event comparison, canonicalize that noun to its
+        # nearest governing finite/auxiliary event (e.g. dog -> ran).
+        if parent.upos not in {"VERB", "AUX"} and base == "acl":
+            seen = set()
+            governor = parent
+            while governor.head and governor.head not in seen:
+                seen.add(governor.head)
+                ancestor = by_id.get(governor.head)
+                if ancestor is None:
+                    break
+                if ancestor.upos in {"VERB", "AUX"}:
+                    parent = ancestor
+                    break
+                governor = ancestor
+            else:
+                ancestor = None
+            if parent.upos not in {"VERB", "AUX"}:
+                continue
+        elif parent.upos not in {"VERB", "AUX"}:
             continue
         marker = ""
         for dependent in children_by_head.get(child.token_id, ()):
@@ -877,7 +896,11 @@ def _evaluate_speech_acts(document: GumDocument, outer_frames: dict[str, object]
     }
 
 
-def _evaluate_quotes(document: GumDocument, meaning_by_sentence: dict) -> dict:
+def _evaluate_quotes(
+    document: GumDocument,
+    meaning_by_sentence: dict,
+    quote_frames_by_sentence: dict[str, Sequence[object]],
+) -> dict:
     gold_open: set[tuple[str, int]] = set()
     gold_close: set[tuple[str, int]] = set()
     predicted_open: set[tuple[str, int]] = set()
@@ -898,7 +921,7 @@ def _evaluate_quotes(document: GumDocument, meaning_by_sentence: dict) -> dict:
         if item is None:
             continue
         meaning, predicted_tokens = item
-        for frame in meaning.speech_acts:
+        for frame in quote_frames_by_sentence.get(sentence.sentence_id, ()):
             if frame.scope != "quoted":
                 continue
             open_token = next((
@@ -1006,7 +1029,15 @@ def _run_document(
     )
     clauses = _evaluate_clause_links(document, paired)
     speech = _evaluate_speech_acts(document, outer_by_sentence)
-    quotes = _evaluate_quotes(document, paired)
+    quote_frames_by_sentence = {
+        utterance_to_sentence[frame.utterance_id]: tuple(
+            item for item in discourse.speech_acts
+            if item.utterance_id == frame.utterance_id and item.scope == "quoted"
+        )
+        for frame in discourse.speech_acts
+        if frame.utterance_id in utterance_to_sentence
+    }
+    quotes = _evaluate_quotes(document, paired, quote_frames_by_sentence)
     aligned_gold = sum(
         1 for mention in document.mentions
         if (mention.sentence_id, mention.start_char, mention.end_char) in source_span_map
