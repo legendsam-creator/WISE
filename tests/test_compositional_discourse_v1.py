@@ -713,7 +713,7 @@ def test_bare_complement_abstains_when_target_has_no_embedded_subject():
     assert not any(
         item.relation == "bare_complement_clause_candidate"
         for item in document.clause_links
-    )
+    ), document.clause_links
 
 
 def test_zero_marker_object_relative_is_a_low_confidence_candidate():
