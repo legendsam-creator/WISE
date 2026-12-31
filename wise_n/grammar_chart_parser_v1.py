@@ -7,7 +7,7 @@ from __future__ import annotations
 import hashlib
 import math
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Iterable, Sequence
 
 POS = frozenset("NOUN PROPN PRON VERB AUX ADJ ADV ADP DET CCONJ SCONJ NUM PART INTJ PUNCT X".split())
@@ -63,8 +63,8 @@ class Alternative:
     right_id: str | None = None
     pos_tag: str | None = None
     # Direct child references preserve derivations after chart-cell pruning.
-    left: "Alternative | None" = None
-    right: "Alternative | None" = None
+    left: "Alternative | None" = field(default=None, compare=False, repr=False)
+    right: "Alternative | None" = field(default=None, compare=False, repr=False)
 
 @dataclass(frozen=True)
 class PackedForest:
