@@ -582,7 +582,7 @@ def compose_document(utterances: Sequence[UtteranceMeaning], *,
                     elif role_score >= 0.14 or grounding_bonus:
                         # Preserve salient earlier-paragraph mentions even when
                         # newer mentions would otherwise crowd them out.
-                        row = row[:-1] + ("paragraph_memory",)
+                        row = row[:-2] + ("paragraph_memory", row[-1])
                         paragraph_focus_candidates.append(row)
                     else:
                         background_candidates.append(row)
