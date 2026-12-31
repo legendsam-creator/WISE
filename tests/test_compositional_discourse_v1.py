@@ -1091,3 +1091,32 @@ def test_coordination_uses_independent_subjects_on_opposite_sides_of_marker():
     assert coordinated.confidence >= 0.72
     assert "independent_clause_subjects" in evidence_kinds
     assert "subject_evidence_incomplete" not in evidence_kinds
+
+
+
+def test_reduced_relative_uses_matrix_nominal_head_when_subject_projection_is_nonlocal():
+    text = "The report described mechanisms underlying learning."
+    meaning = _meaning(
+        "u-reduced-relative-nonlocal-subject",
+        text,
+        unresolved_mentions=(("m-report-nonlocal", "report"),
+                             ("m-mechanisms-nonlocal", "mechanisms")),
+        event_specs=(
+            ("e-describe-nonlocal", "describe", "described",
+             (("m-report-nonlocal", "nsubj"),
+              ("m-mechanisms-nonlocal", "obj")), "asserted"),
+            # The current argument projection incorrectly carries the matrix
+            # subject into the reduced participial event. The matrix object
+            # remains the stronger nominal antecedent.
+            ("e-underlie-nonlocal", "underlie", "underlying",
+             (("m-report-nonlocal", "nsubj"),), "asserted"),
+        ),
+    )
+    document = compose_document([meaning], token_sequences=[_tokens(text)])
+
+    assert any(
+        item.relation == "relative_clause_candidate"
+        and item.source_event_id == "e-describe-nonlocal"
+        and item.target_event_id == "e-underlie-nonlocal"
+        for item in document.clause_links
+    )
