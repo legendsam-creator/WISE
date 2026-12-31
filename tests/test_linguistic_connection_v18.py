@@ -372,10 +372,12 @@ def test_bounded_role_contexts_keep_predicate_and_cue_evidence_with_argument_pai
     from wise_n.linguistic_connection_v18 import _bounded_role_contexts
 
     contexts = _bounded_role_contexts((
+        "frame:shared_predicate",
         "argpair:nsubj_obj",
         "argpair:nsubj_obl",
         "syntax:svo",
         "marker:with",
+        "marker:for",
         "predicate:evaluate",
         "cue:called",
         "cue:for",
@@ -386,8 +388,8 @@ def test_bounded_role_contexts_keep_predicate_and_cue_evidence_with_argument_pai
     assert "syntax:svo" in contexts
     assert "marker:with" in contexts
     assert "predicate:evaluate" in contexts
-    assert "cue:called" in contexts
     assert "cue:for" in contexts
+    assert "cue:called" not in contexts
     assert "distance:near" not in contexts
     assert len(contexts) <= 7
 
@@ -474,3 +476,77 @@ def test_copular_nominal_frame_aligns_subject_and_prepositional_entity_arguments
         prepared.pair_context[(0, 1)]
     )
     assert diagnostics.gold_relations_with_argument_pair_alignment == 1
+
+
+def test_object_and_oblique_mentions_are_grounded_to_the_same_predicate():
+    typer = DocumentAwareEntityTypeLearner().fit(_type_training_records())
+    grounder = MultiSourceMentionGrounder(typer)
+    analyzer = EnglishLinguisticTransfer().fit([_training_sentence()])
+    record = SciERRecord(
+        "object-oblique-doc", "object-oblique-sentence",
+        "Researchers use models for translation.",
+        (SciERMention("models", "Method", "object-oblique:m0"),
+         SciERMention("translation", "Task", "object-oblique:m1")),
+        (SciERRelation("models", "Used-For", "translation", "object-oblique:r0"),),
+    )
+    prepared = prepare_records([record], analyzer, grounder, exclude_current_document=False)[0]
+    context = set(prepared.pair_context[(0, 1)])
+    assert "frame:shared_predicate" in context
+    assert "argpair:obj_obl" in context
+    assert "syntax:object_oblique" in context
+    assert "predicate:use" in context
+    assert "cue_path:use_for" in context
+    positive = next(x for x in build_relation_examples([prepared], ["used-for"], training=False)["used-for"] if x.positive)
+    assert "argument_role:obj" in positive.subject.categories
+    assert "argument_role:obl" in positive.object.categories
+    assert "frame:shared_predicate" in positive.context_categories
+
+
+def test_nearby_words_and_roles_from_different_predicates_do_not_ground_a_pair():
+    typer = DocumentAwareEntityTypeLearner().fit(_type_training_records())
+    grounder = MultiSourceMentionGrounder(typer)
+    sentence = "Methods improve accuracy while researchers evaluate datasets."
+    surfaces = [
+        ("Methods", "method", "NOUN"), ("improve", "improve", "VERB"),
+        ("accuracy", "accuracy", "NOUN"), ("while", "while", "SCONJ"),
+        ("researchers", "researcher", "NOUN"), ("evaluate", "evaluate", "VERB"),
+        ("datasets", "dataset", "NOUN"), (".", ".", "PUNCT"),
+    ]
+    tokens, cursor = [], 0
+    for index, (surface, lemma, upos) in enumerate(surfaces):
+        start = sentence.index(surface, cursor)
+        end = start + len(surface)
+        cursor = end
+        tokens.append(TransferToken(index, surface, lemma, upos, start, end, "unspecified", 1.0, 1.0))
+    analysis = LinguisticTransferAnalysis(
+        schema="WISE.LinguisticTransfer.v1", text=sentence, tokens=tuple(tokens),
+        arguments=(
+            ArgumentHypothesis(1, 0, "nsubj", 0.90, "test_dependency"),
+            ArgumentHypothesis(1, 2, "obj", 0.90, "test_dependency"),
+            ArgumentHypothesis(5, 4, "nsubj", 0.90, "test_dependency"),
+            ArgumentHypothesis(5, 6, "obj", 0.90, "test_dependency"),
+        ),
+        features=(), morphology_coverage=0.0, pos_coverage=1.0, semantic_grounding_coverage=0.0,
+    )
+    class FixedAnalyzer:
+        def analyze(self, text):
+            assert text == sentence
+            return analysis
+    record = SciERRecord(
+        "nearby-decoy-doc", "nearby-decoy-sentence", sentence,
+        (SciERMention("Methods", "Method", "nearby:m0"),
+         SciERMention("accuracy", "Task", "nearby:m1"),
+         SciERMention("researchers", "Person", "nearby:m2"),
+         SciERMention("datasets", "Dataset", "nearby:m3")),
+        (SciERRelation("Methods", "Used-For", "datasets", "nearby:r0"),),
+    )
+    diagnostics = GroundingDiagnostics()
+    prepared = prepare_records([record], FixedAnalyzer(), grounder, exclude_current_document=False, diagnostics=diagnostics)[0]
+    pair_context = set(prepared.pair_context[(0, 3)])
+    assert "frame:shared_predicate" not in pair_context
+    assert not any(x.startswith(("argpair:", "predicate:", "cue:", "cue_path:")) for x in pair_context)
+    positive = next(x for x in build_relation_examples([prepared], ["used-for"], training=False)["used-for"] if x.positive)
+    assert not any(c.startswith("argument_role:") for c in positive.subject.categories | positive.object.categories)
+    assert positive.context_categories == frozenset()
+    assert diagnostics.gold_relations_without_shared_predicate == 1
+    assert diagnostics.gold_relations_with_argument_pair_alignment == 0

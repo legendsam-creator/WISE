@@ -127,6 +127,9 @@ def _example_counts(examples) -> dict:
         "negative_documents": len({
             item.document_id for item in examples if not item.positive
         }),
+        "positive_shared_predicate": sum(item.positive and "frame:shared_predicate" in item.context_categories for item in examples),
+        "positive_without_shared_predicate": sum(item.positive and "frame:shared_predicate" not in item.context_categories for item in examples),
+        "negative_shared_predicate": sum((not item.positive) and "frame:shared_predicate" in item.context_categories for item in examples),
     }
 
 
@@ -285,6 +288,7 @@ def _relation_stage(
                 min_validation_recall=min_validation_recall,
                 min_validation_coverage=0.01,
                 max_validation_false_acceptance_rate=0.02,
+                required_context_category="frame:shared_predicate",
             )
             try:
                 proposal = learner.propose(relation, train)
@@ -703,6 +707,8 @@ def run(
             "training_mention_type_prediction": "leave-current-document-out lexical evidence",
             "validation_and_test_entity_type_prediction": "training-only entity-type learner",
             "relation_learning": "gold relation labels supervise positive examples only",
+            "required_prediction_context": "frame:shared_predicate; both aligned participants must attach to one predicate head",
+            "unanchored_pair_policy": "proximity and intervening lexical cues are diagnostics only; no prediction without a shared predicate",
             "negative_examples": (
                 "other ordered entity pairs within the same sentence that have no "
                 "annotated relation of any type; capped and hard-negative ranked in training"

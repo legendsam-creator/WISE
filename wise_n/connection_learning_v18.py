@@ -308,6 +308,7 @@ class PromotedConnectionRule:
     fingerprint: str
     training_document_ids: tuple[str, ...]
     _seal: object = field(default=None, repr=False, compare=False)
+    required_context_category: str | None = None
 
     @property
     def validated(self) -> bool:
@@ -320,6 +321,8 @@ class PromotedConnectionRule:
         if not self.validated:
             raise PermissionError("connection rule has not passed validation promotion")
         normalized_context = tuple(_category(item) for item in context_categories)
+        if self.required_context_category and self.required_context_category not in normalized_context:
+            return ()
         return tuple(
             item for item in self.patterns
             if item.matches(subject, object, normalized_context)
@@ -329,14 +332,21 @@ class PromotedConnectionRule:
         self, subject: ConceptProfile, object: ConceptProfile,
         context_categories: Sequence[str] = (),
     ) -> ConnectionPrediction:
+        normalized_context = {_category(item) for item in context_categories}
         matched = self._matching_patterns(subject, object, context_categories)
         supported = bool(matched)
+        disposition = (
+            "hypothesis" if supported else
+            "abstain_missing_required_context"
+            if self.required_context_category and self.required_context_category not in normalized_context else
+            "abstain_no_matching_role_pattern"
+        )
         return ConnectionPrediction(
             relation=self.relation,
             subject_id=subject.concept_id,
             object_id=object.concept_id,
             supported=supported,
-            disposition="hypothesis" if supported else "abstain_no_matching_role_pattern",
+            disposition=disposition,
             matched_patterns=tuple(
                 f"{item.subject_category}->{item.object_category}"
                 + (f"@{item.context_category}" if item.context_category else "")
@@ -368,6 +378,7 @@ class ConnectionPatternLearner:
         min_validation_recall: float = 0.70,
         min_validation_coverage: float = 0.01,
         max_validation_false_acceptance_rate: float = 0.02,
+        required_context_category: str | None = None,
     ) -> None:
         if min_pattern_support_documents < 2:
             raise ValueError("min_pattern_support_documents must be at least two")
@@ -387,19 +398,26 @@ class ConnectionPatternLearner:
         self.min_validation_recall = min_validation_recall
         self.min_validation_coverage = min_validation_coverage
         self.max_validation_false_acceptance_rate = max_validation_false_acceptance_rate
+        self.required_context_category = _category(required_context_category) if required_context_category else None
         self._issued_certificates: set[str] = set()
 
     @staticmethod
-    def _fingerprint(relation: str, patterns: Sequence[RolePattern]) -> str:
+    def _fingerprint(
+        relation: str, patterns: Sequence[RolePattern],
+        required_context_category: str | None = None,
+    ) -> str:
         return _digest({
             "schema": CONNECTION_LEARNING_SCHEMA,
             "relation": relation,
             "patterns": [item.to_dict() for item in patterns],
+            "required_context_category": required_context_category,
         })
 
-    @staticmethod
-    def _matches(patterns, subject, object, context_categories=()) -> bool:
-        return any(item.matches(subject, object, context_categories) for item in patterns)
+    def _matches(self, patterns, subject, object, context_categories=()) -> bool:
+        normalized_context = {_category(item) for item in context_categories}
+        if self.required_context_category and self.required_context_category not in normalized_context:
+            return False
+        return any(item.matches(subject, object, normalized_context) for item in patterns)
 
     def propose(
         self, relation: str, training: Sequence[ConnectionExample]
@@ -413,6 +431,8 @@ class ConnectionPatternLearner:
         positive_coverage: dict[tuple[str, str, str], set[int]] = {}
         for index in positives:
             example = training[index]
+            if self.required_context_category and self.required_context_category not in example.context_categories:
+                continue
             context_options = ("", *sorted(example.context_categories))
             for subject_category in example.subject.categories:
                 for object_category in example.object.categories:
@@ -422,6 +442,8 @@ class ConnectionPatternLearner:
 
         blocked_patterns: set[tuple[str, str, str]] = set()
         for example in negatives:
+            if self.required_context_category and self.required_context_category not in example.context_categories:
+                continue
             context_options = ("", *example.context_categories)
             for subject_category in example.subject.categories:
                 for object_category in example.object.categories:
@@ -457,7 +479,7 @@ class ConnectionPatternLearner:
         ])
         if train_metrics.false_positive:
             raise AssertionError("negative screening allowed a training false positive")
-        fingerprint = self._fingerprint(normalized_relation, patterns)
+        fingerprint = self._fingerprint(normalized_relation, patterns, self.required_context_category)
         return ConnectionProposal(
             normalized_relation, patterns, train_metrics, fingerprint,
             _document_ids(training), len(candidates),
@@ -471,7 +493,7 @@ class ConnectionPatternLearner:
         _assert_disjoint(
             proposal.training_document_ids, validation_documents, "training/validation"
         )
-        if proposal.fingerprint != self._fingerprint(proposal.relation, proposal.patterns):
+        if proposal.fingerprint != self._fingerprint(proposal.relation, proposal.patterns, self.required_context_category):
             raise ValueError("connection proposal fingerprint is invalid")
         if any(item.relation != proposal.relation for item in validation):
             raise ValueError("validation examples contain a different relation")
@@ -530,6 +552,7 @@ class ConnectionPatternLearner:
         return PromotedConnectionRule(
             proposal.relation, proposal.patterns, validation, proposal.fingerprint,
             proposal.training_document_ids, _CONNECTION_SEAL,
+            self.required_context_category,
         )
 
     def evaluate_heldout(

@@ -150,3 +150,31 @@ therefore applies the following changes before repeating the same split:
 These revisions reduce combinatorial search and make participant alignment
 measurable. They do not guarantee transfer; a rule that fails any validation
 gate remains unpromoted.
+
+
+## Predicate-grounded participant pairing (revision)
+
+The natural-language relation learner requires \`frame:shared_predicate\` for
+prediction. It is emitted only when two distinct aligned mention arguments
+attach to the same predicate head. Subject/object, subject/oblique,
+object/oblique, and reverse ordered role pairs are represented separately;
+copular complement predicates use the complement lemma rather than the
+generic copula.
+
+Argument roles are projected per ordered mention pair instead of copying
+sentence-wide roles into every pair containing the same mention. Exact
+mention-head alignment takes precedence over span-overlap fallback. Words
+merely occurring between two mentions, including nearby verbs and prepositions
+from another clause, do not produce relation-learning cues. Proximity is
+retained only as a diagnostic.
+
+The bounded selector preserves the shared-frame requirement, role pair,
+syntactic pattern, predicate and licensed predicate-marker paths. Raw cue
+words are accepted only when they match a marker attached to one of the two
+participants in that same frame. The natural-language benchmark abstains when
+shared-predicate evidence is missing.
+
+New report fields count ordered mention pairs with and without a shared
+predicate, plus annotated relations that could not be grounded to one. An
+annotated relation without a shared frame remains an uncovered positive in
+evaluation; it is not removed to inflate accuracy.

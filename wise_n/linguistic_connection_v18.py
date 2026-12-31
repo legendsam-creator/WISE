@@ -111,6 +111,10 @@ class GroundingDiagnostics:
     mentions_with_argument_roles: int = 0
     gold_relations: int = 0
     gold_relations_with_argument_pair_alignment: int = 0
+    ordered_mention_pairs: int = 0
+    pairs_with_shared_predicate: int = 0
+    pairs_without_shared_predicate: int = 0
+    gold_relations_without_shared_predicate: int = 0
 
     def to_dict(self) -> dict:
         sources = {
@@ -145,6 +149,13 @@ class GroundingDiagnostics:
             ),
             "gold_relations": self.gold_relations,
             "gold_relations_with_argument_pair_alignment": self.gold_relations_with_argument_pair_alignment,
+            "ordered_mention_pairs": self.ordered_mention_pairs,
+            "pairs_with_shared_predicate": self.pairs_with_shared_predicate,
+            "pairs_without_shared_predicate": self.pairs_without_shared_predicate,
+            "gold_relations_without_shared_predicate": self.gold_relations_without_shared_predicate,
+            "shared_predicate_pair_coverage": (
+                self.pairs_with_shared_predicate / self.ordered_mention_pairs if self.ordered_mention_pairs else 0.0
+            ),
             "gold_relation_argument_pair_alignment_coverage": (
                 self.gold_relations_with_argument_pair_alignment / self.gold_relations
                 if self.gold_relations else 0.0
@@ -458,188 +469,123 @@ class MultiSourceMentionGrounder:
 
 
 def _participant_learning_profile(
-    profile: ConceptProfile, *, include_argument_roles: bool = True
+    profile: ConceptProfile, *, include_argument_roles: bool = True,
+    allowed_argument_roles: Sequence[str] | None = None,
 ) -> ConceptProfile:
-    """Project rich mention evidence onto a compact, stable role vocabulary.
-
-    Inflectional morphology and raw lexical cues remain available as grounding
-    diagnostics but are excluded from participant-type pattern generation.
-    """
-    entity_types = sorted(
+    """Project mention evidence to pair-grounded participant categories."""
+    entity_types = sorted(c for c in profile.categories if c.startswith("entity_type:"))
+    allowed = {f"argument_role:{item}" for item in allowed_argument_roles} if allowed_argument_roles is not None else None
+    roles = [
         category for category in profile.categories
-        if category.startswith("entity_type:")
-    )
-    roles = sorted(
-        (category for category in profile.categories
-         if category.startswith("argument_role:")),
-        key=lambda value: (
-            {"nsubj": 0, "obj": 1, "obl": 2}.get(value.split(":", 1)[1], 9),
-            value,
-        ),
-    ) if include_argument_roles else []
+        if category.startswith("argument_role:") and (allowed is None or category in allowed)
+    ] if include_argument_roles else []
+    roles = sorted(roles, key=lambda value: (
+        {"nsubj": 0, "obj": 1, "obl": 2}.get(value.split(":", 2)[1], 9), value
+    ))
     selected = set(entity_types[:1]) | set(roles[:3])
     if not selected:
-        selected.add(
-            "participant:untyped_nominal"
-            if "syntax:nominal" in profile.categories
-            else "participant:unresolved"
-        )
-    return ConceptProfile(
-        profile.concept_id, profile.label, frozenset(selected), profile.provenance
-    )
+        selected.add("participant:untyped_nominal" if "syntax:nominal" in profile.categories else "participant:unresolved")
+    return ConceptProfile(profile.concept_id, profile.label, frozenset(selected), profile.provenance)
+
+
+def _pair_argument_roles(context_categories: Sequence[str]) -> tuple[frozenset[str], frozenset[str]]:
+    """Get ordered mention roles from argument edges attached to one predicate."""
+    if "frame:shared_predicate" not in context_categories:
+        return frozenset(), frozenset()
+    first_roles, second_roles = set(), set()
+    for item in context_categories:
+        if item.startswith("argpair:") and "_" in item[len("argpair:"):]:
+            first, second = item[len("argpair:"):].split("_", 1)
+            first_roles.add(first)
+            second_roles.add(second)
+    return frozenset(first_roles), frozenset(second_roles)
 
 
 def _bounded_role_contexts(context_categories: Sequence[str]) -> tuple[str, ...]:
-    """Keep bounded structural and lexical evidence for relation-role induction.
-
-    Ordered predicate-marker paths preserve constructions such as
-    "evaluate with", "use for", and "method of" that are lost when cues are
-    treated as unrelated words. These remain candidate features only;
-    document-disjoint validation still controls rule promotion.
-    """
-    argument_pairs = sorted(
-        item for item in context_categories if item.startswith("argpair:")
-    )
-    syntax = sorted(item for item in context_categories if item in {
-        "syntax:svo", "syntax:subject_oblique", "syntax:reverse_svo",
-    })
-    markers = sorted(item for item in context_categories if item in {
-        "marker:for", "marker:with", "marker:by", "marker:as",
-        "marker:from", "marker:to", "marker:into", "marker:on",
-        "marker:in", "marker:of", "marker:at",
-    })
-    predicates = sorted(
-        item for item in context_categories if item.startswith("predicate:")
-    )
-    cue_paths = sorted(
-        item for item in context_categories if item.startswith("cue_path:")
-    )
-    cues = sorted(
-        item for item in context_categories if item.startswith("cue:")
-    )
-    # Keep at most seven candidate dimensions. The connection learner screens
-    # each one against training negatives and independent validation.
-    selected = (
-        argument_pairs[:2] + syntax[:1] + markers[:1]
-        + predicates[:1] + cue_paths[:2] + cues[:1]
-    )
+    """Keep bounded features only when both mentions share a predicate frame."""
+    categories = set(context_categories)
+    if "frame:shared_predicate" not in categories:
+        return ()
+    pairs = sorted(x for x in categories if x.startswith("argpair:"))
+    syntax = sorted(x for x in categories if x.startswith("syntax:"))
+    predicates = sorted(x for x in categories if x.startswith("predicate:"))
+    paths = sorted(x for x in categories if x.startswith("cue_path:"))
+    markers = sorted(x for x in categories if x.startswith("marker:"))
+    marker_values = {x.split(":", 1)[1] for x in markers}
+    cues = sorted(x for x in categories if x.startswith("cue:") and x.split(":", 1)[1] in marker_values)
+    selected = ["frame:shared_predicate"] + pairs[:2] + syntax[:1] + predicates[:1]
+    remaining = max(0, 7 - len(selected))
+    if paths and remaining:
+        selected.extend(paths[:1 if cues else min(2, remaining)])
+    remaining = max(0, 7 - len(selected))
+    selected.extend(cues[:min(1, remaining)])
+    represented = {f"marker:{x.split(':', 1)[1]}" for x in cues}
+    selected.extend(x for x in markers if x not in represented)
     return tuple(selected[:7])
 
 
 def _context_for_pair(
-    first: AlignedMention,
-    second: AlignedMention,
+    first: AlignedMention, second: AlignedMention,
     analysis: LinguisticTransferAnalysis,
 ) -> tuple[str, ...]:
-    first_set = set(first.token_indices)
-    second_set = set(second.token_indices)
-    left_end = min(first.char_end, second.char_end)
-    right_start = max(first.char_start, second.char_start)
-    between = [
-        token for token in analysis.tokens
-        if token.start >= left_end and token.end <= right_start
-        and token.index not in first_set and token.index not in second_set
-    ]
-    context: set[str] = set()
-    for token in between:
-        lemma = normalize_lemma(token.lemma)
-        if (
-            lemma and (token.upos == "ADP" or lemma not in _STOP) and token.upos in
-            {"VERB", "AUX", "ADP", "ADJ", "ADV"}
-        ):
-            context.add(f"cue:{lemma}")
-    arguments_by_head: dict[int, list] = defaultdict(list)
+    """Create relation context only from two argument edges with one predicate head.
+
+    Exact mention heads win over span-overlap fallbacks; intervening lexical
+    material never creates a shared-predicate link.
+    """
+    by_head: dict[int, list] = defaultdict(list)
     for argument in analysis.arguments:
-        arguments_by_head[argument.head_index].append(argument)
-    token_by_index = {token.index: token for token in analysis.tokens}
-    for head_index, arguments in arguments_by_head.items():
-        first_arguments = [
-            item for item in arguments if item.child_index in first_set
-        ]
-        second_arguments = [
-            item for item in arguments if item.child_index in second_set
-        ]
-        for first_argument in first_arguments:
-            for second_argument in second_arguments:
-                if first_argument.child_index == second_argument.child_index:
-                    continue
-                context.add(
-                    f"argpair:{first_argument.relation}_{second_argument.relation}"
-                )
-                if first_argument.marker:
-                    context.add(f"marker:{normalize_lemma(first_argument.marker)}")
-                if second_argument.marker:
-                    context.add(f"marker:{normalize_lemma(second_argument.marker)}")
-        subject_roles = [
-            item for item in arguments
-            if item.child_index in first_set and item.relation == "nsubj"
-        ]
-        object_roles = [
-            item for item in arguments
-            if item.child_index in second_set and item.relation == "obj"
-        ]
-        oblique_roles = [
-            item for item in arguments
-            if item.child_index in second_set and item.relation == "obl"
-        ]
-        reverse_subject = [
-            item for item in arguments
-            if item.child_index in second_set and item.relation == "nsubj"
-        ]
-        reverse_object = [
-            item for item in arguments
-            if item.child_index in first_set and item.relation == "obj"
-        ]
+        if argument.confidence >= 0.42:
+            by_head[argument.head_index].append(argument)
+    tokens = {token.index: token for token in analysis.tokens}
+    context: set[str] = set()
 
-        # A copular AUX is only the grammatical carrier. Its attr/acomp child
-        # is the semantic predicate ("method", "part", "similar"), so use that
-        # lemma for relation context rather than the generic lemma "be".
+    def matched(mention: AlignedMention, frame: Sequence) -> list:
+        exact = [x for x in frame if x.child_index == mention.head_index]
+        return exact or [x for x in frame if x.child_index in mention.token_indices]
+
+    for head, frame in sorted(by_head.items()):
+        left_args, right_args = matched(first, frame), matched(second, frame)
+        if not left_args or not right_args or head not in tokens:
+            continue
+        if not any(a.child_index != b.child_index for a in left_args for b in right_args):
+            continue
         complement = next((
-            token_by_index[item.child_index]
-            for item in arguments
-            if item.relation in {"attr", "acomp"}
-            and item.child_index in token_by_index
+            tokens[item.child_index]
+            for item in sorted(frame, key=lambda x: (-x.confidence, x.child_index))
+            if item.relation in {"attr", "acomp"} and item.child_index in tokens
         ), None)
-        head = token_by_index[head_index]
-        predicate = complement or head
-        predicate_lemma = normalize_lemma(predicate.lemma)
-
-        if subject_roles and object_roles:
-            context.add("syntax:svo")
-            context.add(f"predicate:{predicate_lemma}")
-        elif subject_roles and oblique_roles:
-            context.add("syntax:subject_oblique")
-            context.add(f"predicate:{predicate_lemma}")
-            for item in oblique_roles:
-                if item.marker:
-                    marker = normalize_lemma(item.marker)
+        predicate = normalize_lemma((complement or tokens[head]).lemma)
+        context.add("frame:shared_predicate")
+        if predicate:
+            context.add(f"predicate:{predicate}")
+        for left in left_args:
+            for right in right_args:
+                if left.child_index == right.child_index:
+                    continue
+                left_role, right_role = left.relation.split(":", 1)[0], right.relation.split(":", 1)[0]
+                context.add(f"argpair:{left.relation}_{right.relation}")
+                context.add({
+                    ("nsubj", "obj"): "syntax:svo",
+                    ("nsubj", "obl"): "syntax:subject_oblique",
+                    ("obj", "obl"): "syntax:object_oblique",
+                    ("obj", "nsubj"): "syntax:reverse_svo",
+                    ("obl", "nsubj"): "syntax:reverse_subject_oblique",
+                    ("obl", "obj"): "syntax:oblique_object",
+                }.get((left_role, right_role), f"syntax:{left_role}_{right_role}"))
+                for argument in (left, right):
+                    if not argument.marker:
+                        continue
+                    marker = normalize_lemma(argument.marker)
+                    if not marker:
+                        continue
                     context.add(f"marker:{marker}")
-                    if predicate_lemma and marker:
-                        context.add(f"cue_path:{predicate_lemma}_{marker}")
-        elif reverse_subject and reverse_object:
-            context.add("syntax:reverse_svo")
-            context.add(f"predicate:{predicate_lemma}")
-
-        # Preserve ordered verb/adjective/adposition pairs from the surface
-        # span. Copular complement nouns are added from the analysed frame.
-        cue_sequence: list[str] = []
-        complement_indices = {
-            item.child_index for item in arguments
-            if item.relation in {"attr", "acomp"}
-        }
-        for token in between:
-            lemma = normalize_lemma(token.lemma)
-            if not lemma or (token.upos == "AUX" and lemma == "be"):
-                continue
-            if token.upos in {"VERB", "ADJ", "ADV", "ADP"}:
-                cue_sequence.append(lemma)
-            elif token.index in complement_indices:
-                cue_sequence.append(lemma)
-        for left_cue, right_cue in zip(cue_sequence, cue_sequence[1:]):
-            context.add(f"cue_path:{left_cue}_{right_cue}")
+                    context.add(f"cue:{marker}")
+                    if argument.relation.split(":", 1)[0] == "obl" and predicate:
+                        context.add(f"cue_path:{predicate}_{marker}")
     if not context:
         distance = abs(first.char_start - second.char_start)
-        context.add("distance:near" if distance < 48 else "distance:far")
+        context.add("proximity:near" if distance < 48 else "proximity:far")
     return tuple(sorted(context))
 
 
@@ -748,6 +694,9 @@ def prepare_records(
                 )
         if diagnostics is not None:
             diagnostics.dependency_argument_hypotheses += len(analysis.arguments)
+            diagnostics.ordered_mention_pairs += len(pair_context)
+            diagnostics.pairs_with_shared_predicate += sum("frame:shared_predicate" in value for value in pair_context.values())
+            diagnostics.pairs_without_shared_predicate += sum("frame:shared_predicate" not in value for value in pair_context.values())
             token_to_mention = {
                 token_index: mention_index
                 for mention_index, mention in enumerate(valid_mentions)
@@ -759,10 +708,11 @@ def prepare_records(
             diagnostics.mentions_with_argument_roles += sum(bool(item) for item in role_categories)
             diagnostics.gold_relations += len(relation_indices)
             diagnostics.gold_relations_with_argument_pair_alignment += sum(
-                any(
-                    context.startswith("argpair:")
-                    for context in pair_context.get((left, right), ())
-                )
+                "frame:shared_predicate" in pair_context.get((left, right), ())
+                for left, _relation, right, _evidence_id in relation_indices
+            )
+            diagnostics.gold_relations_without_shared_predicate += sum(
+                "frame:shared_predicate" not in pair_context.get((left, right), ())
                 for left, _relation, right, _evidence_id in relation_indices
             )
         prepared.append(PreparedSentence(
@@ -795,12 +745,18 @@ def build_relation_examples(
             gold[(left, right)].add(normalized)
             evidence[(left, right, normalized)] = evidence_id
         for (left, right), relations in gold.items():
+            pair_evidence = sentence.pair_context[(left, right)]
+            first_roles, second_roles = _pair_argument_roles(pair_evidence)
+            shared = "frame:shared_predicate" in pair_evidence
             subject = _participant_learning_profile(
-                sentence.mentions[left].profile, include_argument_roles=True
+                sentence.mentions[left].profile, include_argument_roles=shared,
+                allowed_argument_roles=first_roles,
             )
             object = _participant_learning_profile(
-                sentence.mentions[right].profile, include_argument_roles=True
+                sentence.mentions[right].profile, include_argument_roles=shared,
+                allowed_argument_roles=second_roles,
             )
+            context = frozenset(_bounded_role_contexts(pair_evidence))
             for relation in relations:
                 if relation in rows_by_relation:
                     positive_category_signatures[relation].add(
@@ -809,33 +765,32 @@ def build_relation_examples(
                     rows_by_relation[relation].append(ConnectionExample(
                         relation, subject, object, True,
                         sentence.record.document_id,
-                        evidence[(left, right, relation)],
-                        frozenset(_bounded_role_contexts(
-                            sentence.pair_context[(left, right)]
-                        )),
+                        evidence[(left, right, relation)], context,
                     ))
         for relation in labels:
             for left in range(len(sentence.mentions)):
                 for right in range(len(sentence.mentions)):
                     if left == right or (left, right) in gold:
                         continue
+                    pair_evidence = sentence.pair_context[(left, right)]
+                    first_roles, second_roles = _pair_argument_roles(pair_evidence)
+                    shared = "frame:shared_predicate" in pair_evidence
                     negative_candidates[relation].append(ConnectionExample(
                         relation,
                         _participant_learning_profile(
-                            sentence.mentions[left].profile, include_argument_roles=True
+                            sentence.mentions[left].profile, include_argument_roles=shared,
+                            allowed_argument_roles=first_roles,
                         ),
                         _participant_learning_profile(
-                            sentence.mentions[right].profile, include_argument_roles=True
+                            sentence.mentions[right].profile, include_argument_roles=shared,
+                            allowed_argument_roles=second_roles,
                         ),
-                        False,
-                        sentence.record.document_id,
+                        False, sentence.record.document_id,
                         (
                             f"{sentence.record.document_id}:{sentence.record.sentence_id}:"
                             f"negative:{left}:{right}:{relation}"
                         ),
-                        frozenset(_bounded_role_contexts(
-                            sentence.pair_context[(left, right)]
-                        )),
+                        frozenset(_bounded_role_contexts(pair_evidence)),
                     ))
 
     if not training:

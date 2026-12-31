@@ -360,3 +360,58 @@ def test_connection_validation_rejects_false_acceptance_even_when_precision_gate
     assert validation.metrics.false_acceptance_rate > 0.10
     assert not validation.accepted
     assert "false-acceptance" in validation.reason
+
+
+def test_connection_learner_requires_shared_predicate_and_abstains_on_proximity_only_pairs():
+    learner = ConnectionPatternLearner(min_pattern_support_documents=2, required_context_category="frame:shared_predicate")
+    training = []
+    for index in range(4):
+        training.append(ConnectionExample(
+            "used-for",
+            profile(f"frame-train-s-{index}", f"method {index}", "entity_type:method", "argument_role:nsubj"),
+            profile(f"frame-train-o-{index}", f"task {index}", "entity_type:task", "argument_role:obj"),
+            True, f"frame-train-positive-doc-{index}", f"frame-train-positive-edge-{index}",
+            frozenset({"frame:shared_predicate", "argpair:nsubj_obj"}),
+        ))
+        training.append(ConnectionExample(
+            "used-for",
+            profile(f"near-train-s-{index}", f"near method {index}", "entity_type:method"),
+            profile(f"near-train-o-{index}", f"near task {index}", "entity_type:task"),
+            False, f"near-train-negative-doc-{index}", f"near-train-negative-edge-{index}",
+            frozenset({"proximity:near"}),
+        ))
+    proposal = learner.propose("used-for", training)
+    assert proposal.patterns
+    assert proposal.training_metrics.false_positive == 0
+    validation = []
+    for index in range(3):
+        validation.append(ConnectionExample(
+            "used-for",
+            profile(f"frame-val-s-{index}", f"unseen method {index}", "entity_type:method", "argument_role:nsubj"),
+            profile(f"frame-val-o-{index}", f"unseen task {index}", "entity_type:task", "argument_role:obj"),
+            True, f"frame-validation-positive-doc-{index}", f"frame-validation-positive-edge-{index}",
+            frozenset({"frame:shared_predicate", "argpair:nsubj_obj"}),
+        ))
+        validation.append(ConnectionExample(
+            "used-for",
+            profile(f"near-val-s-{index}", f"near method {index}", "entity_type:method"),
+            profile(f"near-val-o-{index}", f"near task {index}", "entity_type:task"),
+            False, f"near-validation-negative-doc-{index}", f"near-validation-negative-edge-{index}",
+            frozenset({"proximity:near"}),
+        ))
+    report = learner.validate(proposal, validation)
+    assert report.accepted
+    promoted = learner.promote(proposal, report)
+    no_frame = promoted.predict(
+        profile("ood-no-frame-s", "new method", "entity_type:method", "argument_role:nsubj"),
+        profile("ood-no-frame-o", "new task", "entity_type:task", "argument_role:obj"),
+        {"proximity:near", "cue:near"},
+    )
+    with_frame = promoted.predict(
+        profile("ood-frame-s", "new method", "entity_type:method", "argument_role:nsubj"),
+        profile("ood-frame-o", "new task", "entity_type:task", "argument_role:obj"),
+        {"frame:shared_predicate", "argpair:nsubj_obj"},
+    )
+    assert not no_frame.supported
+    assert no_frame.disposition == "abstain_missing_required_context"
+    assert with_frame.supported
