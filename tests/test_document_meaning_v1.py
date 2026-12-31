@@ -459,3 +459,26 @@ def test_document_candidate_evidence_records_default_ranker_provenance():
     assert "ranker=WISE.DocumentCandidateRanker.v1;blend=0.20;same_paragraph_only" in evidence[
         link.evidence_ids[0]
     ]
+
+
+def test_document_ranker_does_not_change_cross_paragraph_priority():
+    from wise_n.document_meaning_v1 import (
+        CANDIDATE_RANKER_FEATURES,
+        _candidate_priority,
+    )
+
+    features = {name: 0.0 for name in CANDIDATE_RANKER_FEATURES}
+    features.update({
+        "bias": 1.0,
+        "recency": 0.4,
+        "role_score": 0.1,
+        "same_paragraph": 0.0,
+        "paragraph_distance": 0.5,
+        "subject_role": 1.0,
+    })
+    weights = {name: 0.0 for name in CANDIDATE_RANKER_FEATURES}
+    weights["subject_role"] = 8.0
+
+    baseline = _candidate_priority(features, None)
+    ranked = _candidate_priority(features, weights, 0.2)
+    assert ranked == baseline
