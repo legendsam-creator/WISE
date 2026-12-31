@@ -223,3 +223,72 @@ def test_copular_clause_uses_predicative_complement_as_lexical_anchor():
         for item in meaning.events[0].participants
     )
     assert meaning.events[0].status == "candidate"
+
+
+def test_semcor_context_model_adds_separate_ranked_candidates_without_selecting_sense():
+    from wise_n.word_sense_v16 import SparseSenseDisambiguator, WordSenseExample
+
+    graph = _graph()
+    example = WordSenseExample(
+        document_id="semcor-train-a",
+        genre="news",
+        sentence_id="sentence-1",
+        token_index=2,
+        lemma="engine",
+        part_of_speech="n",
+        gold_synset_id="n-engine",
+        context_terms=("machine", "energy"),
+        context_features=("w:machine", "w:energy", "R1:machine"),
+    )
+    model = SparseSenseDisambiguator()
+    model.fit((example,), graph)
+    meaning = build_utterance_meaning_v2(
+        "Nora repairs engine",
+        _analyzer(graph),
+        sense_disambiguator=model,
+        sense_model_parameters={"context_scale": 0.3},
+    )
+
+    engine = next(item for item in meaning.mentions if item.surface == "engine")
+    model_edges = [
+        item for item in meaning.relations
+        if item.label == "candidate_sense_contextual_model"
+        and item.source_id == engine.mention_id
+    ]
+    assert model_edges
+    assert all(item.claim_status == "hypothesized" for item in model_edges)
+    assert engine.grounding_status == "unresolved"
+    assert engine.entity_id is None
+    assert len(engine.candidates) == 1  # same synset from WordNet and model is deduplicated
+    assert meaning.executable is False
+
+
+def test_contextual_model_abstains_on_lemma_absent_from_its_training_data():
+    from wise_n.word_sense_v16 import SparseSenseDisambiguator, WordSenseExample
+
+    graph = _graph()
+    example = WordSenseExample(
+        document_id="semcor-train-a",
+        genre="news",
+        sentence_id="sentence-1",
+        token_index=2,
+        lemma="engine",
+        part_of_speech="n",
+        gold_synset_id="n-engine",
+        context_terms=("machine",),
+        context_features=("w:machine",),
+    )
+    model = SparseSenseDisambiguator()
+    model.fit((example,), graph)
+    meaning = build_utterance_meaning_v2(
+        "Nora zorbit engine",
+        _analyzer(graph),
+        sense_disambiguator=model,
+    )
+    zorbit = next(item for item in meaning.mentions if item.surface == "zorbit")
+    assert zorbit.grounding_status == "unresolved"
+    assert not any(
+        item.label == "candidate_sense_contextual_model"
+        and item.source_id == zorbit.mention_id
+        for item in meaning.relations
+    )
