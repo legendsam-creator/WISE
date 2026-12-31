@@ -976,6 +976,8 @@ def load_archive(path: str) -> dict:
                     "xml_files_seen": 0,
                     "xml_lemmas_with_inventory": 0,
                     "xml_lemmas_without_inventory": 0,
+                    "xml_lemma_keys": sorted(xml_lemmas_by_round[round_id]),
+                    "inventory_lemma_keys": sorted(maps_by_lemma),
                     "xml_lemma_match_mode_counts": {},
                     "mapping_status_counts": {},
                     "readme_structure": _readme_structure_diagnostics(files, round_dir),
