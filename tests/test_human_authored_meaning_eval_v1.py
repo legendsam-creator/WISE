@@ -207,3 +207,91 @@ sentence-1:
     assert rows[0]["surface"] == "bank"
     assert rows[0]["annotation_kind"] == "lexical_sense_only"
     assert rows[0]["gold_sense"] == "oewn-00000001-n"
+
+def test_annotation_decoder_honours_utf8_and_utf16_boms():
+    from benchmarks.fetch_human_authored_eval_sources import _decode_annotation_bytes
+
+    utf8_text = "café — meaning"
+    decoded, info = _decode_annotation_bytes(b"\xef\xbb\xbf" + utf8_text.encode("utf-8"), "utf8.conll")
+    assert decoded == utf8_text
+    assert info["encoding"] == "utf-8"
+    assert info["strategy"] == "byte_order_mark"
+
+    for byte_order in ("little", "big"):
+        codec = "utf-16-le" if byte_order == "little" else "utf-16-be"
+        bom = b"\xff\xfe" if byte_order == "little" else b"\xfe\xff"
+        decoded, info = _decode_annotation_bytes(
+            bom + "Ruth\tgave\n".encode(codec), f"masc-{byte_order}.conll"
+        )
+        assert decoded == "Ruth\tgave\n"
+        assert info["encoding"] == f"utf-16-{byte_order}"
+
+
+def test_annotation_decoder_detects_utf16_without_a_bom():
+    from benchmarks.fetch_human_authored_eval_sources import _decode_annotation_bytes
+
+    for byte_order in ("little", "big"):
+        codec = "utf-16-le" if byte_order == "little" else "utf-16-be"
+        decoded, info = _decode_annotation_bytes(
+            "Ruth gave Ben\n".encode(codec), "unmarked.conll"
+        )
+        assert decoded == "Ruth gave Ben\n"
+        assert info["encoding"] == f"utf-16-{byte_order}"
+        assert info["strategy"] == "alternating_nul_signature"
+
+
+def test_annotation_decoder_repairs_only_identifiable_trailing_utf16_whitespace():
+    from benchmarks.fetch_human_authored_eval_sources import _decode_annotation_bytes
+
+    for byte_order in ("little", "big"):
+        codec = "utf-16-le" if byte_order == "little" else "utf-16-be"
+        bom = b"\xff\xfe" if byte_order == "little" else b"\xfe\xff"
+        complete = "token\n".encode(codec)
+        malformed = bom + complete[:-1]
+        decoded, info = _decode_annotation_bytes(malformed, f"truncated-{byte_order}.conll")
+        assert decoded == "token\n"
+        assert info["repaired"] is True
+        assert info["bytes_added"] == 1
+        assert info["repair"] == "reconstructed_truncated_terminal_ascii_whitespace_code_unit"
+
+
+def test_annotation_decoder_refuses_non_whitespace_utf16_truncation_and_bad_surrogates():
+    from benchmarks.fetch_human_authored_eval_sources import (
+        AnnotationDecodeError,
+        _decode_annotation_bytes,
+    )
+
+    malformed = b"\xff\xfe" + "annotationX".encode("utf-16-le")[:-1]
+    with pytest.raises(AnnotationDecodeError, match="no lossless"):
+        _decode_annotation_bytes(malformed, "broken.conll")
+
+    malformed_surrogate = b"\xff\xfe" + b"\x00\xd8"
+    with pytest.raises(AnnotationDecodeError):
+        _decode_annotation_bytes(malformed_surrogate, "surrogate.conll")
+
+
+def test_masc_archive_records_undecodable_files_without_aborting_inventory(tmp_path):
+    import zipfile
+    from benchmarks.fetch_human_authored_eval_sources import _parse_masc_conll_archive
+
+    archive_path = tmp_path / "masc-conll.zip"
+    valid_row = "\t".join([
+        "1", "Runs", "run", "VBZ", "VBZ", "Runs", "run", "VBZ",
+        "0", "ROOT", "run.01", "*",
+    ]) + "\n"
+    broken = b"\xff\xfe" + "not a row X".encode("utf-16-le")[:-1]
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr("valid.conll", valid_row.encode("utf-8"))
+        archive.writestr("broken.conll", broken)
+
+    status, summary = _parse_masc_conll_archive(archive_path)
+    assert status["status"] == "parsed"
+    assert status["parsed_sentences"] == 1
+    assert len(status["decode_failures"]) == 1
+    failure = status["decode_failures"][0]
+    assert failure["path"] == "broken.conll"
+    assert failure["detected_encoding"] == "utf-16-little"
+    assert failure["sha256"]
+    assert "reason" in failure
+    assert summary
+

@@ -202,10 +202,179 @@ def _zip_inventory(path: Path) -> dict:
     }
 
 
+
+class AnnotationDecodeError(UnicodeError):
+    """A source file could not be decoded without guessing or lossy replacement."""
+
+    def __init__(
+        self,
+        detected_encoding: str,
+        reason: str,
+        *,
+        byte_offset: int | None = None,
+    ) -> None:
+        super().__init__(reason)
+        self.detected_encoding = detected_encoding
+        self.reason = reason
+        self.byte_offset = byte_offset
+
+
+def _infer_utf16_byte_order(raw: bytes) -> str | None:
+    """Infer UTF-16 endianness only from a strong alternating-NUL signature."""
+    usable = raw[:-1] if len(raw) % 2 else raw
+    pair_count = len(usable) // 2
+    if pair_count < 4:
+        return None
+    even = usable[0::2]
+    odd = usable[1::2]
+    even_zero_ratio = even.count(0) / pair_count
+    odd_zero_ratio = odd.count(0) / pair_count
+    if odd_zero_ratio >= 0.30 and even_zero_ratio <= 0.08:
+        return "little"
+    if even_zero_ratio >= 0.30 and odd_zero_ratio <= 0.08:
+        return "big"
+    return None
+
+
+def _repair_utf16_terminal_whitespace(raw: bytes, byte_order: str) -> bytes | None:
+    """Repair only a provably truncated final ASCII whitespace code unit."""
+    if len(raw) % 2 == 0:
+        return None
+    final_byte = raw[-1]
+    if final_byte not in {0x09, 0x0A, 0x0D, 0x20}:
+        return None
+    if byte_order == "little":
+        return raw + b"\x00"
+    if byte_order == "big":
+        return raw[:-1] + b"\x00" + raw[-1:]
+    return None
+
+
+def _decode_utf16(
+    raw: bytes,
+    byte_order: str,
+    *,
+    has_bom: bool,
+) -> tuple[str, dict]:
+    prefix_length = 2 if has_bom else 0
+    payload = raw[prefix_length:]
+    codec = "utf-16" if has_bom else (
+        "utf-16-le" if byte_order == "little" else "utf-16-be"
+    )
+    label = f"utf-16-{byte_order}"
+    try:
+        return raw.decode(codec), {
+            "encoding": label,
+            "strategy": "byte_order_mark" if has_bom else "alternating_nul_signature",
+            "repaired": False,
+        }
+    except UnicodeDecodeError as exc:
+        repaired_payload = _repair_utf16_terminal_whitespace(payload, byte_order)
+        if repaired_payload is not None:
+            repaired_raw = raw[:prefix_length] + repaired_payload
+            try:
+                text = repaired_raw.decode(codec)
+            except UnicodeDecodeError:
+                pass
+            else:
+                return text, {
+                    "encoding": label,
+                    "strategy": "byte_order_mark" if has_bom else "alternating_nul_signature",
+                    "repaired": True,
+                    "repair": "reconstructed_truncated_terminal_ascii_whitespace_code_unit",
+                    "bytes_added": 1,
+                }
+        raise AnnotationDecodeError(
+            label,
+            f"{exc.reason}; no lossless terminal-whitespace repair applies",
+            byte_offset=exc.start,
+        ) from exc
+
+
+def _decode_annotation_bytes(raw: bytes, source_path: str) -> tuple[str, dict]:
+    """Decode annotation bytes conservatively and return encoding metadata.
+
+    BOMs take precedence (UTF-32 before UTF-16). Without a BOM, UTF-16 is
+    selected only when alternating NUL bytes provide strong evidence. UTF-8
+    is preferred otherwise, followed by reversible single-byte legacy
+    decoders. No replacement characters or surrogate escapes are inserted.
+    """
+    if raw.startswith(b"\x00\x00\xfe\xff"):
+        try:
+            return raw.decode("utf-32"), {
+                "encoding": "utf-32-be",
+                "strategy": "byte_order_mark",
+                "repaired": False,
+            }
+        except UnicodeDecodeError as exc:
+            raise AnnotationDecodeError(
+                "utf-32-be", exc.reason, byte_offset=exc.start
+            ) from exc
+    if raw.startswith(b"\xff\xfe\x00\x00"):
+        try:
+            return raw.decode("utf-32"), {
+                "encoding": "utf-32-le",
+                "strategy": "byte_order_mark",
+                "repaired": False,
+            }
+        except UnicodeDecodeError as exc:
+            raise AnnotationDecodeError(
+                "utf-32-le", exc.reason, byte_offset=exc.start
+            ) from exc
+    if raw.startswith(b"\xff\xfe"):
+        return _decode_utf16(raw, "little", has_bom=True)
+    if raw.startswith(b"\xfe\xff"):
+        return _decode_utf16(raw, "big", has_bom=True)
+    if raw.startswith(b"\xef\xbb\xbf"):
+        try:
+            return raw.decode("utf-8-sig"), {
+                "encoding": "utf-8",
+                "strategy": "byte_order_mark",
+                "repaired": False,
+            }
+        except UnicodeDecodeError as exc:
+            raise AnnotationDecodeError(
+                "utf-8", exc.reason, byte_offset=exc.start
+            ) from exc
+
+    inferred_order = _infer_utf16_byte_order(raw)
+    utf16_name_hint = "utf16" in source_path.casefold() or "utf-16" in source_path.casefold()
+    null_count = raw.count(b"\x00")
+    if inferred_order is not None:
+        return _decode_utf16(raw, inferred_order, has_bom=False)
+    if null_count and (utf16_name_hint or null_count > max(8, len(raw) // 10)):
+        raise AnnotationDecodeError(
+            "utf-16-unknown-endian",
+            "UTF-16 is suspected from filename/NUL bytes, but the byte order "
+            "does not have a reliable alternating-NUL signature",
+        )
+
+    try:
+        return raw.decode("utf-8"), {
+            "encoding": "utf-8",
+            "strategy": "strict_utf8",
+            "repaired": False,
+        }
+    except UnicodeDecodeError:
+        try:
+            return raw.decode("cp1252"), {
+                "encoding": "windows-1252",
+                "strategy": "strict_single_byte_fallback",
+                "repaired": False,
+            }
+        except UnicodeDecodeError:
+            return raw.decode("iso-8859-1"), {
+                "encoding": "iso-8859-1",
+                "strategy": "single_byte_fallback",
+                "repaired": False,
+            }
+
 def _parse_masc_conll_archive(path: Path) -> tuple[dict, dict]:
     parsed = []
     candidate_count = 0
     failures = []
+    decode_failures = []
+    decode_repairs = []
     with zipfile.ZipFile(path) as archive:
         for item in archive.infolist():
             if item.is_dir():
@@ -218,12 +387,23 @@ def _parse_masc_conll_archive(path: Path) -> tuple[dict, dict]:
                 continue
             candidate_count += 1
             raw = archive.read(item)
-            if raw.startswith((b"\\xff\\xfe", b"\\xfe\\xff")):
-                text = raw.decode("utf-16")
-            elif "utf16" in name.casefold() or raw.count(b"\\x00") > max(8, len(raw) // 10):
-                text = raw.decode("utf-16-le")
-            else:
-                text = raw.decode("iso-8859-1")
+            try:
+                text, decode_info = _decode_annotation_bytes(raw, name)
+            except AnnotationDecodeError as exc:
+                decode_failures.append({
+                    "path": name,
+                    "size_bytes": len(raw),
+                    "sha256": hashlib.sha256(raw).hexdigest(),
+                    "detected_encoding": exc.detected_encoding,
+                    "byte_offset": exc.byte_offset,
+                    "reason": exc.reason,
+                })
+                continue
+            if decode_info.get("repaired"):
+                decode_repairs.append({
+                    "path": name,
+                    **decode_info,
+                })
             try:
                 rows = parse_masc_conll08(text, source_path=name)
             except (ValueError, IndexError) as exc:
@@ -236,6 +416,8 @@ def _parse_masc_conll_archive(path: Path) -> tuple[dict, dict]:
             "candidate_text_files": candidate_count,
             "parsed_sentences": 0,
             "parse_failures": failures[:30],
+            "decode_failures": decode_failures,
+            "decode_repairs": decode_repairs,
         }
         return status, {}
     summary = build_split_summary(parsed)
@@ -245,6 +427,8 @@ def _parse_masc_conll_archive(path: Path) -> tuple[dict, dict]:
         "parsed_sentences": len(parsed),
         "parsed_documents": len({item.document_id for item in parsed}),
         "parse_failures": failures[:30],
+        "decode_failures": decode_failures,
+        "decode_repairs": decode_repairs,
     }
     return status, summary
 
