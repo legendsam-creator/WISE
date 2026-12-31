@@ -65,6 +65,7 @@ The new benchmark `benchmarks/english_meaning_graph_eval_v1.py` reads three temp
 
 - **MASC-CONLL / CoNLL-2008:** human-annotated predicate anchors, argument spans, syntactic dependency labels and predicate-specific PropBank/NomBank role labels. A stable SHA-256 split assigns whole source documents to 70% train, 15% validation and 15% test. The role-frame learner sees the training documents only. Test metrics separately report predicate anchors, argument attachment and exact predicate-specific role-candidate coverage.
 - **SemCor / Global WordNet reannotation:** lexical-sense labels only. Whole Brown documents are split independently. The benchmark fits WISE's sparse contextual sense model on SemCor training documents, selects a small set of parameters on development documents, and tests on untouched documents. It reports candidate coverage, top-1 accuracy, MRR, abstention and unseen-lemma performance separately from the OEWN gloss-overlap baseline. These labels are never reported as semantic-role gold.
+  - Training documents are streamed one at a time into the sparse learner. The loader retains only development/test examples and a compact train-lemma set; it does not hold the full training example feature tuples in memory during fitting. Repeated immutable context features are interned and shared with the model's sparse counters.
 - **Universal Dependencies English Web Treebank:** the pinned training split fits morphology, POS and predicate-argument transfer patterns. MASC and SemCor test examples do not train the analyzer.
 
 The benchmark reports precision, recall, F1, coverage and resource usage. It also reports unseen predicate-lemma abstention rather than filling missing frames with guesses. On the MASC graph-construction test, the SemCor-trained lexical model may contribute only sense candidates; it never sees MASC gold roles or MASC test annotations. Corpus sentences, full document IDs and annotation files are not committed or uploaded. CI artifacts contain aggregate metrics, hashes, archive inventories and opaque counts only.
@@ -107,3 +108,8 @@ The graph's evidence records are not decorative metadata. They link a claim to i
 - The reasoning result includes an evidence audit: total and referenced evidence, source/kind counts, evidence supporting truth-bearing facts, evidence attached to candidate claims and orphan evidence IDs.
 
 No numerical confidence is manufactured by the evidence aggregator. Source confidences and raw model ranking scores remain distinguishable; the rule reasoner does not calibrate them or average them. An inferred result retains its original supporting records and logical proof. It still cannot execute a task.
+
+
+## 9. Evaluation resource reporting
+
+The benchmark records peak resident memory after MASC archive load, SemCor split load, WordNet/UD load, SemCor model fit, MASC graph evaluation and SemCor held-out scoring. This makes it possible to identify which stage dominates the memory budget rather than reporting only a single maximum. The training stream and string interning are specifically intended to reduce the SemCor fitting peak; promotion requires the measured peak to be appropriate for the intended deployment hardware.
