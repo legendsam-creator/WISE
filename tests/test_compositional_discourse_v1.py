@@ -902,7 +902,7 @@ def test_coordination_does_not_link_matrix_verb_to_participle_inside_or_noun_lis
         event_specs=(
             ("e-consider-list", "consider", "consider", (("m-case-studies", "obj"),), "asserted"),
             ("e-acquired-relative", "acquire", "acquired",
-             (("m-l2s", "nsubj"), ("m-children", "obl")), "asserted"),
+             (("m-research", "nsubj"), ("m-children", "obl")), "asserted"),
         ),
     )
     tokens = tuple(
