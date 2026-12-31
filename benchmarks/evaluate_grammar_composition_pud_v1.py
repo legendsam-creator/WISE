@@ -170,7 +170,10 @@ def _meaning_for_alignment(sentence: PUDSentence, offsets) -> UtteranceMeaning:
         sentence.tokens, sentence.pos, sentence.lemmas, offsets
     )):
         start, end = span
-        if pos in {"NOUN", "PROPN", "PRON"} or lemma.casefold() in RELATIVE_WORDS:
+        if (
+            pos in {"NOUN", "PROPN", "PRON"}
+            or (pos == "ADV" and lemma.casefold() in {"where", "when"})
+        ):
             mentions.append(MeaningMention(
                 mention_id=f"pud-mention-{index}",
                 surface=sentence.text[start:end],
@@ -257,12 +260,12 @@ def _relative_ref_projection(sentence: PUDSentence) -> set[tuple[int, int, str]]
         if head >= 0:
             children[head].append(dependent)
     output = set()
-    for antecedent, (clause_head, relation) in enumerate(zip(
+    for clause_head, (antecedent, relation) in enumerate(zip(
         sentence.heads, sentence.relations
     )):
-        if relation != "acl:relcl" or clause_head < 0:
+        if relation != "acl:relcl" or antecedent < 0:
             continue
-        stack = list(children[antecedent])
+        stack = list(children[clause_head])
         seen = set()
         descendants = set()
         while stack:
@@ -382,7 +385,6 @@ def evaluate(parser: GrammarChartParser, sentences: Iterable[PUDSentence]) -> di
 
     for sentence in sentences:
         totals["sentences"] += 1
-        totals["documents"].add(sentence.document_id) if isinstance(totals.get("documents"), set) else None
         forest = parser.parse(sentence.tokens)
         truncation["complete"] += int(forest.complete)
         truncation["truncated"] += int(forest.truncated)
@@ -395,8 +397,8 @@ def evaluate(parser: GrammarChartParser, sentences: Iterable[PUDSentence]) -> di
         if attachments is not None:
             for candidate in attachments.candidates:
                 triple = (
-                    candidate.governor_index, candidate.dependent_index,
-                    candidate.relation,
+                    sentence.sentence_id, candidate.governor_index,
+                    candidate.dependent_index, candidate.relation,
                 )
                 if candidate.relation in ATTACHMENT_RELATIONS:
                     basic_predicted.add(triple)
@@ -416,14 +418,14 @@ def evaluate(parser: GrammarChartParser, sentences: Iterable[PUDSentence]) -> di
                     basic_by_family[family]["predicted"].add(triple)
 
         gold_basic = {
-            (head, child, relation)
+            (sentence.sentence_id, head, child, relation)
             for child, (head, relation) in enumerate(zip(sentence.heads, sentence.relations))
             if head >= 0 and relation in ATTACHMENT_RELATIONS
         }
         basic_gold.update(gold_basic)
         for triple in gold_basic:
             per_label[triple[2]]["gold"].add(triple)
-            relation = triple[2]
+            relation = triple[3]
             family = (
                 "embedded_predicates" if relation in {"ccomp", "xcomp", "csubj"}
                 else "relative_clauses" if relation == "acl:relcl"
@@ -438,9 +440,9 @@ def evaluate(parser: GrammarChartParser, sentences: Iterable[PUDSentence]) -> di
         # manually checked, so they are not used as human ground truth.
         for head, child, relation in sentence.enhanced:
             if relation == "nsubj:xsubj":
-                control_enhanced_auto.add((head, child, relation))
+                control_enhanced_auto.add((sentence.sentence_id, head, child, relation))
             elif relation == "ref":
-                relative_enhanced_auto.add((head, child, relation))
+                relative_enhanced_auto.add((sentence.sentence_id, head, child, relation))
 
         offsets = _offsets(sentence)
         if offsets is None:
@@ -450,12 +452,21 @@ def evaluate(parser: GrammarChartParser, sentences: Iterable[PUDSentence]) -> di
         analysis = _analysis_for_alignment(sentence, offsets)
         composition = compose_grammar_meaning(meaning, analysis, forest)
         control, shared, relative = _candidate_relation_edges(composition, sentence)
-        control_predicted.update(control)
-        shared_predicted.update(shared)
-        relative_predicted.update(relative)
-        control_permissible.update(_control_permissible_projection(sentence))
-        shared_permissible.update(_coordination_shared_projection(sentence))
-        relative_projected.update(_relative_ref_projection(sentence))
+        control_predicted.update((sentence.sentence_id, *item) for item in control)
+        shared_predicted.update((sentence.sentence_id, *item) for item in shared)
+        relative_predicted.update((sentence.sentence_id, *item) for item in relative)
+        control_permissible.update(
+            (sentence.sentence_id, *item)
+            for item in _control_permissible_projection(sentence)
+        )
+        shared_permissible.update(
+            (sentence.sentence_id, *item)
+            for item in _coordination_shared_projection(sentence)
+        )
+        relative_projected.update(
+            (sentence.sentence_id, *item)
+            for item in _relative_ref_projection(sentence)
+        )
 
     def metrics_for_families():
         return {
