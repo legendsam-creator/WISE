@@ -16,6 +16,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from benchmarks.evaluate_grammar_chart_parser_v1 import load_archive
 from wise_n.grammar_chart_parser_v1 import (
     GrammarChartParser,
+    PHRASE_CATEGORIES,
+    START_SYMBOL,
     projected_gold_spans,
 )
 
@@ -48,8 +50,6 @@ def diagnose_validation(parser, rows):
         }
         for name in ("complete", "incomplete")
     }
-    root_symbols = ("S", "FRAG", "NP", "VP", "ADJP", "ADVP")
-
     for sentence in rows:
         forest = parser.parse(sentence.tokens)
         group_name = "complete" if forest.complete else "incomplete"
@@ -78,8 +78,15 @@ def diagnose_validation(parser, rows):
         by_id = {item.alternative_id: item for item in forest.alternatives}
         roots = [by_id[item_id] for item_id in forest.roots if item_id in by_id]
         if roots:
-            group["top_root_categories"][roots[0].symbol] += 1
-            group["top_k_root_categories"].update(item.symbol for item in roots)
+            root_categories = [
+                (item.left.symbol if item.left is not None
+                 else by_id[item.left_id].symbol)
+                for item in roots
+                if item.left is not None or item.left_id in by_id
+            ]
+            if root_categories:
+                group["top_root_categories"][root_categories[0]] += 1
+                group["top_k_root_categories"].update(root_categories)
             if len(roots) > 1:
                 group["root_score_margin_sum"] += roots[0].score - roots[1].score
                 group["root_score_margin_count"] += 1
@@ -90,13 +97,24 @@ def diagnose_validation(parser, rows):
         gold_total = sum(group["gold"].values())
         forest_hits = sum(group["forest_hits"].values())
         best_hits = sum(group["best_hits"].values())
+        best_precision = (
+            best_hits / (best_hits + sum(group["best_extra"].values()))
+            if best_hits + sum(group["best_extra"].values()) else 0.0
+        )
+        best_recall = best_hits / gold_total if gold_total else 0.0
+        best_f1 = (
+            2 * best_precision * best_recall / (best_precision + best_recall)
+            if best_precision + best_recall else 0.0
+        )
         output[name] = {
             "sentences": sentence_count,
             "top_k_pruned_sentences": group["top_k_pruned_sentences"],
             "budget_exhausted_sentences": group["budget_exhausted_sentences"],
             "gold_spans": gold_total,
             "best_parse_gold_hits": best_hits,
-            "best_parse_gold_recall": best_hits / gold_total if gold_total else 0.0,
+            "best_parse_gold_recall": best_recall,
+            "best_parse_span_precision": best_precision,
+            "best_parse_span_f1": best_f1,
             "forest_gold_hits": forest_hits,
             "forest_gold_candidate_recall": (
                 forest_hits / gold_total if gold_total else 0.0
@@ -132,22 +150,31 @@ def diagnose_validation(parser, rows):
         "test_split_parsed_or_scored": False,
         "parser": parser.summary(),
         "root_policy": {
-            "accepted_full_span_symbols": list(root_symbols),
-            "explicit_start_symbol": False,
-            "learned_root_category_prior": False,
+            "start_symbol": START_SYMBOL,
+            "accepted_full_span_symbols": sorted(parser.start_by_symbol),
+            "explicit_start_symbol": True,
+            "learned_root_category_prior": True,
+            "start_rule_probabilities": {
+                rule.rhs[0]: rule.probability for rule in parser.start_rules
+            },
             "diagnosis": (
-                "The parser currently ranks full-span S, FRAG, NP, VP, ADJP, "
-                "and ADVP items directly by their inside scores. These scores "
-                "have no explicit learned start-symbol/root-category prior."
+                "A complete parse must be licensed by a training-induced "
+                "START -> root-category production. The winning category is "
+                "the START child, not an arbitrary full-span chart symbol."
             ),
         },
         "label_policy": {
-            "FRAG_is_fallback_for_unmapped_pos": True,
+            "generic_FRAG_fallback": False,
+            "typed_fragment_categories": sorted(
+                symbol for symbol in parser.start_by_symbol
+                if symbol.startswith("FRAG_")
+            ),
+            "phrase_categories_by_upos": PHRASE_CATEGORIES,
             "diagnosis": (
-                "category() maps non-root POS without a dedicated phrase "
-                "category to FRAG (including DET, NUM, PUNCT, INTJ, and X). "
-                "FRAG therefore mixes fragment structure with fallback token "
-                "categories and should not be interpreted as a clean phrase type."
+                "Constituent type is selected from the head POS and clausal "
+                "dependency evidence. Grammatical function remains attached "
+                "to dependent chart symbols. Non-verbal sentence roots use "
+                "typed FRAG_<category> labels; FRAG is no longer a catch-all."
             ),
         },
         "interpretation": {
@@ -159,6 +186,11 @@ def diagnose_validation(parser, rows):
                 "Partial chart evidence only; these are not complete parses "
                 "and must not be counted as ranking wins or ranking failures."
             ),
+            "research_resource_policy": (
+                "No operating-system memory cap, per-cell top-K cap, or global "
+                "packed-node cap is applied unless explicitly supplied. The "
+                "2 GiB constraint is reserved for the final deployment profile."
+            ),
         },
         "by_parse_status": output,
     }
@@ -168,8 +200,8 @@ def main():
     cli = argparse.ArgumentParser()
     cli.add_argument("--archive", required=True)
     cli.add_argument("--report", required=True)
-    cli.add_argument("--top-k", type=int, default=8)
-    cli.add_argument("--max-chart-items", type=int, default=250_000)
+    cli.add_argument("--top-k", type=int, default=None)
+    cli.add_argument("--max-chart-items", type=int, default=None)
     cli.add_argument("--lexical-weight", type=float, default=1.0)
     cli.add_argument("--grammar-weight", type=float, default=1.0)
     args = cli.parse_args()
