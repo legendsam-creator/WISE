@@ -162,10 +162,13 @@ Round 3 maps 7,676 of 8,363, Round 4 maps 13,093 of 14,332, and Round 5 maps
 diagnostics confirm a global `SENSE INVENTORY` section with the columns
 `wn-3.1 sense` and `wn-sense-key`, followed by a separate
 `WORDNET SENSES USED` summary. This is not the later per-lemma
-`masc_sense_id | wn_sensenum | wn_sense` schema. The global crosswalk has
-not yet been decoded and matched to the exact XML label representation, so
-all 12,387 Round 1 judgments remain in the no-inventory bucket. No
-numeric-looking or compact XML values are being guessed into WordNet IDs.
+`masc_sense_id | wn_sensenum | wn_sense` schema. A strict Round 1 parser has now been added for the global crosswalk. It
+accepts only exact WordNet sense-number or sense-key matches and derives the
+lemma/POS from the key; duplicate numeric aliases are withheld. The parser
+has not yet been validated against a fresh full-archive run, so the verified
+coverage baseline remains 12,387 Round 1 judgments in the no-inventory
+bucket until that run reports otherwise. No fuzzy or approximate mapping is
+used.
 
 XML annotation outcomes remain 8,413 unanimous, 1,092 majority-with-dissent,
 2,799 tied disagreements and 30,742 single-judgment occurrences. A further
