@@ -281,19 +281,22 @@ def _candidate_features(*, distance: int, role: str, role_score: float,
 
 def _candidate_priority(features: dict[str, float],
                         weights: dict[str, float] | None) -> float:
+    baseline = (
+        0.55 * features["recency"] + features["role_score"]
+        + 0.06 * features["same_paragraph"]
+        + 0.06 * features["grounded"]
+        - 0.06 * features["paragraph_distance"]
+    )
     if weights is None:
-        score = (
-            0.55 * features["recency"] + features["role_score"]
-            + 0.06 * features["same_paragraph"]
-            + 0.06 * features["grounded"]
-            - 0.06 * features["paragraph_distance"]
-        )
+        score = baseline
     else:
         raw = sum(weights[name] * features[name] for name in CANDIDATE_RANKER_FEATURES)
-        # Ranking-only logistic transform. It is deliberately not calibrated
-        # or interpreted as a probability and never triggers resolution.
+        # Pairwise development signal is a bounded reranking adjustment, not
+        # a replacement for the evidence-based baseline. It never generates
+        # a candidate or triggers resolution.
         raw = max(-12.0, min(12.0, raw))
-        score = 1.0 / (1.0 + math.exp(-raw))
+        learned = 1.0 / (1.0 + math.exp(-raw))
+        score = 0.80 * baseline + 0.20 * learned
     return min(0.99, max(0.01, score))
 
 
