@@ -3,7 +3,8 @@ from dataclasses import dataclass
 import pytest
 
 from wise_n.semantic_role_span_candidates_v1 import (
-    DiscoveredSpanRoleLabeler, predicate_candidates, span_candidates,
+    DiscoveredSpanRoleLabeler, GrammarSpanRoleLabeler, grammar_span_candidates,
+    predicate_candidates, span_candidates,
 )
 
 
@@ -78,3 +79,47 @@ def test_discovered_span_model_rejects_validation_training_data():
         DiscoveredSpanRoleLabeler().fit([
             _sentence("validation-doc", "validation", [("A1", 2, 4)])
         ])
+
+
+
+def test_grammar_span_candidates_come_from_parser_forest():
+    from types import SimpleNamespace
+
+    row = _sentence("doc-c", "train", [("A1", 2, 4)])
+    forest = SimpleNamespace(
+        spans=lambda: frozenset({(2, 5, "NP"), (0, 1, "NP")}),
+        alternatives=(
+            SimpleNamespace(rule_id="LEX", start=1, end=2, symbol="VERB", score=0.9),
+        ),
+        complete=True,
+        truncated=False,
+        budget_exhausted=False,
+    )
+    candidates = list(grammar_span_candidates(row, 1, forest))
+    assert [(start, end) for start, end, _ in candidates] == [(0, 0), (2, 4)]
+
+
+def test_grammar_span_labeler_uses_parser_proposals_not_gold_boundaries():
+    from types import SimpleNamespace
+
+    row = _sentence("doc-d", "train", [("A1", 2, 4)])
+
+    class FakeParser:
+        def parse(self, tokens):
+            return SimpleNamespace(
+                spans=lambda: frozenset({(2, 5, "NP"), (0, 1, "NP")}),
+                alternatives=(
+                    SimpleNamespace(rule_id="LEX", start=1, end=2, symbol="VERB", score=0.9),
+                ),
+                complete=True,
+                truncated=False,
+                budget_exhausted=False,
+            )
+
+        def summary(self):
+            return {"schema": "test-parser"}
+
+    model = GrammarSpanRoleLabeler().fit([row], FakeParser())
+    assert model.summary()["candidate_generation"] == "WISE_grammar_chart_phrase_spans"
+    assert model.training_gold_predicates_found == 1
+    assert model.training_gold_spans_outside_candidate_limit == 0
