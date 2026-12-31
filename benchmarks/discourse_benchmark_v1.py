@@ -977,6 +977,10 @@ def _evaluate_clause_links(
     gold_by_relation: Counter[str] = Counter()
     predicted_by_relation: Counter[str] = Counter()
     error_pairs: Counter[str] = Counter()
+    gold_connectors: Counter[str] = Counter()
+    predicted_connectors: Counter[str] = Counter()
+    missed_connectors: Counter[str] = Counter()
+    false_positive_connectors: Counter[str] = Counter()
     ignored_gold: Counter[str] = Counter()
     for sentence in document.sentences:
         gold_edges = _gold_clause_edges(sentence)
@@ -986,13 +990,18 @@ def _evaluate_clause_links(
             if item.start >= 0 and item.end > item.start
         }
         eligible = set()
+        gold_marker_by_edge: dict[tuple[int, int, str], str] = {}
         for edge in gold_edges:
             head = gold_tokens[edge.head_token]
             child = gold_tokens[edge.child_token]
             if head.start < 0 or child.start < 0:
                 ignored_gold[edge.relation] += 1
                 continue
-            eligible.add((edge.head_token, edge.child_token, edge.relation))
+            edge_key = (edge.head_token, edge.child_token, edge.relation)
+            eligible.add(edge_key)
+            marker_key = edge.marker or "<implicit>"
+            gold_marker_by_edge[edge_key] = marker_key
+            gold_connectors[f"{edge.relation}:{marker_key}"] += 1
         gold_total += len(eligible)
         gold_by_relation.update(edge[2] for edge in eligible)
 
@@ -1009,6 +1018,7 @@ def _evaluate_clause_links(
             for event_id, span in event_spans.items()
         }
         predicted = set()
+        predicted_marker_by_edge: dict[tuple[int, int, str], str] = {}
         for link in document_clause_links:
             if (
                 link.source_event_id not in pred_event_tokens
@@ -1034,7 +1044,11 @@ def _evaluate_clause_links(
                 continue
             if relation is None:
                 continue
-            predicted.add((head_id, child_id, relation))
+            edge_key = (head_id, child_id, relation)
+            predicted.add(edge_key)
+            marker_key = link.marker or "<implicit>"
+            predicted_marker_by_edge[edge_key] = marker_key
+            predicted_connectors[f"{relation}:{marker_key}"] += 1
         predicted_total += len(predicted)
         predicted_by_relation.update(edge[2] for edge in predicted)
         matched = predicted.intersection(eligible)
@@ -1043,8 +1057,12 @@ def _evaluate_clause_links(
         fn += len(eligible - predicted)
         for item in predicted - eligible:
             error_pairs[f"pred:{item[2]}"] += 1
+            marker_key = predicted_marker_by_edge.get(item, "<implicit>")
+            false_positive_connectors[f"{item[2]}:{marker_key}"] += 1
         for item in eligible - predicted:
             error_pairs[f"miss:{item[2]}"] += 1
+            marker_key = gold_marker_by_edge.get(item, "<implicit>")
+            missed_connectors[f"{item[2]}:{marker_key}"] += 1
     result = _metric(tp, fp, fn)
     result.update({
         "gold_event_to_event_clause_edges": gold_total,
@@ -1054,6 +1072,10 @@ def _evaluate_clause_links(
         "gold_edges_by_relation": dict(gold_by_relation),
         "predicted_edges_by_relation": dict(predicted_by_relation),
         "error_counts": dict(error_pairs.most_common(20)),
+        "gold_connectors_by_relation": dict(sorted(gold_connectors.items())),
+        "predicted_connectors_by_relation": dict(sorted(predicted_connectors.items())),
+        "missed_connectors": dict(missed_connectors.most_common(40)),
+        "false_positive_connectors": dict(false_positive_connectors.most_common(40)),
         "scope": "event-headed UD ccomp/xcomp/advcl/conj/parataxis/csubj arcs only",
     })
     return result
