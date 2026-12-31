@@ -116,10 +116,10 @@ def _dependency_examples(rows: list[dict[str, Any]], *, source: str,
             key=lambda x: (abs(x - dep_id),
                            hashlib.sha256(f"{prefix}:{dep_id}:{x}".encode()).hexdigest()),
         )
-        candidates = [gold_head]
-        if gold_head != 0:
-            candidates.append(0)
-        candidates.extend(distractors[:negatives_per_token])
+        # The negative budget includes ROOT, rather than adding ROOT in
+        # addition to the requested budget. This bounds corpus expansion.
+        negative_candidates = ([0] if gold_head != 0 else []) + distractors
+        candidates = [gold_head, *negative_candidates[:negatives_per_token]]
         for head_id in candidates:
             head = by_id.get(head_id, {
                 "form": "ROOT", "lemma": "ROOT", "upos": "ROOT", "id": 0,

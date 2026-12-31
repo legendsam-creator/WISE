@@ -273,76 +273,83 @@ class LearningStore:
             "metadata": dict(experience.metadata or {}),
         }
 
-    def add_experience(self, experience: LearningExperience) -> bool:
-        """Insert an example; return False for an identical idempotent replay."""
+    def _add_experience_in_transaction(
+        self, conn: sqlite3.Connection, experience: LearningExperience,
+    ) -> bool:
         payload = self._experience_payload(experience)
         digest = stable_digest(payload)
         evidence_json = canonical_json(payload["evidence"])
-        with self._transaction() as conn:
-            existing = conn.execute(
-                "SELECT payload_digest FROM learning_experiences WHERE example_id=?",
-                (experience.example_id,),
-            ).fetchone()
-            if existing is not None:
-                if existing["payload_digest"] == digest:
-                    return False
-                raise ValueError("example_id already exists with different content")
+        existing = conn.execute(
+            "SELECT payload_digest FROM learning_experiences WHERE example_id=?",
+            (experience.example_id,),
+        ).fetchone()
+        if existing is not None:
+            if existing["payload_digest"] == digest:
+                return False
+            raise ValueError("example_id already exists with different content")
 
-            document = conn.execute(
-                "SELECT split FROM learning_documents WHERE source=? AND document_id=?",
-                (experience.source, experience.document_id),
-            ).fetchone()
-            if document is None:
-                conn.execute(
-                    "INSERT INTO learning_documents(source,document_id,split) VALUES(?,?,?)",
-                    (experience.source, experience.document_id, experience.split),
-                )
-            elif document["split"] != experience.split:
-                raise ValueError(
-                    "document split conflict: one source document cannot appear "
-                    "in more than one of train/dev/test"
-                )
-
-            duplicate = conn.execute(
-                "SELECT example_id FROM learning_experiences "
-                "WHERE objective=? AND source=? AND source_ref=?",
-                (experience.objective, experience.source, experience.source_ref),
-            ).fetchone()
-            if duplicate is not None:
-                raise ValueError(
-                    "source_ref already belongs to another experience for this objective"
-                )
-
+        document = conn.execute(
+            "SELECT split FROM learning_documents WHERE source=? AND document_id=?",
+            (experience.source, experience.document_id),
+        ).fetchone()
+        if document is None:
             conn.execute(
-                """
-                INSERT INTO learning_experiences(
-                    example_id,objective,source,source_ref,document_id,split,
-                    inputs_json,target_json,evidence_json,metadata_json,payload_digest
-                ) VALUES(?,?,?,?,?,?,?,?,?,?,?)
-                """,
-                (
-                    experience.example_id, experience.objective, experience.source,
-                    experience.source_ref, experience.document_id, experience.split,
-                    canonical_json(dict(experience.inputs)),
-                    canonical_json(experience.target), evidence_json,
-                    canonical_json(dict(experience.metadata or {})), digest,
-                ),
+                "INSERT INTO learning_documents(source,document_id,split) VALUES(?,?,?)",
+                (experience.source, experience.document_id, experience.split),
             )
-            self._audit(
-                conn, "experience_added", experience.example_id,
-                {"objective": experience.objective, "split": experience.split,
-                 "source": experience.source, "document_id": experience.document_id,
-                 "evidence_count": len(experience.evidence)},
+        elif document["split"] != experience.split:
+            raise ValueError(
+                "document split conflict: one source document cannot appear "
+                "in more than one of train/dev/test"
             )
+
+        duplicate = conn.execute(
+            "SELECT example_id FROM learning_experiences "
+            "WHERE objective=? AND source=? AND source_ref=?",
+            (experience.objective, experience.source, experience.source_ref),
+        ).fetchone()
+        if duplicate is not None:
+            raise ValueError(
+                "source_ref already belongs to another experience for this objective"
+            )
+
+        conn.execute(
+            """
+            INSERT INTO learning_experiences(
+                example_id,objective,source,source_ref,document_id,split,
+                inputs_json,target_json,evidence_json,metadata_json,payload_digest
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            (
+                experience.example_id, experience.objective, experience.source,
+                experience.source_ref, experience.document_id, experience.split,
+                canonical_json(dict(experience.inputs)),
+                canonical_json(experience.target), evidence_json,
+                canonical_json(dict(experience.metadata or {})), digest,
+            ),
+        )
+        self._audit(
+            conn, "experience_added", experience.example_id,
+            {"objective": experience.objective, "split": experience.split,
+             "source": experience.source, "document_id": experience.document_id,
+             "evidence_count": len(experience.evidence)},
+        )
         return True
 
+    def add_experience(self, experience: LearningExperience) -> bool:
+        """Insert one example; return False for an identical idempotent replay."""
+        with self._transaction() as conn:
+            return self._add_experience_in_transaction(conn, experience)
+
     def add_many(self, experiences: Iterable[LearningExperience]) -> dict[str, int]:
+        """Insert a corpus batch in one transaction instead of fsyncing per row."""
         inserted = replayed = 0
-        for experience in experiences:
-            if self.add_experience(experience):
-                inserted += 1
-            else:
-                replayed += 1
+        with self._transaction() as conn:
+            for experience in experiences:
+                if self._add_experience_in_transaction(conn, experience):
+                    inserted += 1
+                else:
+                    replayed += 1
         return {"inserted": inserted, "identical_replays": replayed}
 
     @staticmethod
