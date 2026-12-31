@@ -46,18 +46,20 @@ def main() -> int:
     cli.add_argument("--archive", required=True)
     cli.add_argument("--report", required=True)
     cli.add_argument("--top-k", type=int, default=8)
+    cli.add_argument("--evaluation-split", choices=("validation", "test"), default="validation")
     args = cli.parse_args()
     sentences, parse_failures = load_archive(Path(args.archive))
     train = [row for row in sentences if row.split == "train"]
     validation = [row for row in sentences if row.split == "validation"]
     test = [row for row in sentences if row.split == "test"]
+    evaluation_rows = validation if args.evaluation_split == "validation" else test
     train_docs = {row.document_id for row in train}
-    test_docs = {row.document_id for row in test}
-    overlap = sorted(train_docs & test_docs)
+    evaluation_docs = {row.document_id for row in evaluation_rows}
+    overlap = sorted(train_docs & evaluation_docs)
     if overlap:
-        raise RuntimeError("document leakage between train and test")
+        raise RuntimeError("document leakage between training and evaluation")
     parser = GrammarChartParser(top_k=args.top_k).fit(train)
-    evaluation = evaluate_projected_spans(parser, test)
+    evaluation = evaluate_projected_spans(parser, evaluation_rows)
     report = {
         "schema": "WISE.GrammarChartParserEvaluation.v1",
         "parser": parser.summary(),
@@ -69,12 +71,14 @@ def main() -> int:
         "split": {
             "train_sentences": len(train),
             "validation_sentences": len(validation),
-            "test_sentences": len(test),
+            "test_sentences_reserved": len(test),
+            "evaluation_split": args.evaluation_split,
+            "evaluation_sentences": len(evaluation_rows),
             "train_documents": len(train_docs),
-            "test_documents": len(test_docs),
+            "evaluation_documents": len(evaluation_docs),
             "document_overlap": len(overlap),
         },
-        "heldout_test": {
+        "heldout_evaluation": {
             "sentences": evaluation.sentences,
             "complete_parses": evaluation.complete_parses,
             "complete_parse_rate": (
@@ -91,6 +95,7 @@ def main() -> int:
         },
         "source_parse_failures": parse_failures,
         "raw_text_in_report": False,
+        "independent_test_evaluation_performed": args.evaluation_split == "test",
         "test_used_for_rule_selection": False,
     }
     Path(args.report).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
