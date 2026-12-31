@@ -539,3 +539,69 @@ def test_readme_decoder_uses_utf8_then_utf16_then_legacy_fallbacks():
     assert parser._decode_readme("senses fair:\n".encode("utf-16")) == "senses fair:\n"
     legacy = "senses, café-j:\n".encode("cp1252")
     assert parser._decode_readme(legacy) == "senses, café-j:\n"
+
+
+
+def test_xml_free_text_gloss_maps_only_by_exact_readme_match_and_keeps_commas():
+    sense_map = {
+        "1": {
+            "wordnet_sense_number": "4",
+            "display_label": "to make, cause",
+            "label_kind": "wordnet_sense",
+        },
+        "2": {
+            "wordnet_sense_number": "7",
+            "display_label": "to bring about",
+            "label_kind": "wordnet_sense",
+        },
+    }
+    labels, kinds = parser._mapped_labels("To make,   cause", sense_map)
+    assert labels == ["4"]
+    assert kinds == ["wordnet_sense"]
+
+    xml = b'''<graph><node id="n1"><fs>
+      <f name="annotation0"><fs>
+        <f name="annotator" value="107" />
+        <f name="sense" value="to make, cause" />
+      </fs></f>
+    </fs></node></graph>'''
+    result = parser.parse_graf_wordnet_xml(
+        xml,
+        source_path="masc_wordsense/data/Full_set/round3/make-v-wn.xml",
+        sense_map=sense_map,
+    )
+    vote = result["judgments"][0]
+    assert vote["label_set"] == ["4"]
+    assert vote["label_kind"] == "wordnet_sense"
+    assert vote["sense_mapping_status"] == "mapped"
+
+
+def test_duplicate_exact_gloss_preserves_multiple_wordnet_sense_candidates():
+    sense_map = {
+        "1": {
+            "wordnet_sense_number": "4",
+            "display_label": "same exact gloss",
+            "label_kind": "wordnet_sense",
+        },
+        "2": {
+            "wordnet_sense_number": "8",
+            "display_label": "same exact gloss",
+            "label_kind": "wordnet_sense",
+        },
+    }
+    labels, kinds = parser._mapped_labels("same exact gloss", sense_map)
+    assert labels == ["4", "8"]
+    assert kinds == ["wordnet_sense", "wordnet_sense"]
+
+
+def test_unmatched_free_text_gloss_is_not_mislabeled_as_a_numeric_source_id():
+    labels, kinds = parser._mapped_labels(
+        "a different descriptive phrase",
+        {"1": {
+            "wordnet_sense_number": "4",
+            "display_label": "known gloss",
+            "label_kind": "wordnet_sense",
+        }},
+    )
+    assert labels == ["a different descriptive phrase"]
+    assert kinds == ["unmapped_sense_label"]
