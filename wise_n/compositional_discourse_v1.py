@@ -37,6 +37,12 @@ _BARE_COMPLEMENT_TAKERS = frozenset({
     "announce", "state", "write", "believe", "think", "know", "hope",
     "expect", "hear", "remember", "forget", "insist", "admit", "deny",
 })
+_COMPLEMENT_TAKERS = _BARE_COMPLEMENT_TAKERS | frozenset({
+    "suggest", "show", "indicate", "demonstrate", "reveal", "prove",
+    "imply", "ensure", "confirm", "predict", "conclude", "estimate",
+    "assume", "propose", "specify", "note", "observe", "find",
+    "wish", "want", "need",
+})
 _REPORTING = frozenset({
     "say", "tell", "ask", "wonder", "claim", "report", "reply", "explain", "argue",
     "announce", "state", "write", "believe", "think", "know", "hope", "expect",
