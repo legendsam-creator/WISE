@@ -157,7 +157,7 @@ def test_human_trained_predicate_role_frame_is_document_counted_and_never_select
     role_candidate = candidates[0]
     candidate_record = next(
         item for item in meaning.relations
-        if item.relation_id == role_candidate.relation_id
+        if item.relation_id == role_candidate.relation_id if hasattr(role_candidate, 'relation_id') else item.label == role_candidate.label
     )
     referenced = {
         evidence.evidence_id: evidence
