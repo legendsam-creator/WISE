@@ -1,12 +1,14 @@
 # WISE-N Human-Authored Meaning Evaluation v1
 
-**Status:** source acquisition, format inspection and multi-annotator parsing
-passed on the isolated research branch in Run #192
-(`6fbd66ed600a74adad82eb3dc48415f41617298f`). The focused parser tests and
-complete repository regression suite passed, and the full downloaded MASC
-archive was parsed successfully. Run #193 adds Round 1 README inspection and
-is still being audited. These runs validate ingestion and mapping coverage,
-not WISE semantic accuracy or unrestricted English understanding.
+**Status:** the full downloaded MASC archive, focused parser tests and
+complete repository regression suite passed in Run #196
+(`52946090720`, commit `2843c31f6be823292cfb62b719c989cbe3437237`).
+That audit verified the Round 2.2 inventory join and exposed the distinct
+Round 1 global-inventory schema. The current branch then tightened IAA
+sentence-index joins to require explicit sequential item IDs; that newest
+change is awaiting its own CI validation. These runs validate ingestion and
+mapping coverage, not WISE semantic accuracy or unrestricted English
+understanding.
 
 ## Why more than one dataset is needed
 
@@ -117,15 +119,16 @@ not guessed into WordNet numbers simply because they resemble sense numbers.
 The audit reports mapping-status counts and lemma-match modes so that coverage
 is measurable.
 
-Per-word `*-sentences.txt` records are joined to their IAA table by round,
-lemma and item ordinal only when the number of nonempty data rows matches
-exactly after removal of an annotator header. The stricter join also rejects
-blank context rows, inconsistent table widths and item-ID sequences that
-cannot be proven to correspond to sentence ordinals. A mismatch disables that
-join and is counted. The in-process loader retains the source context row and
-its opaque reference for later evaluation. XML `orig-text` context is handled
-the same way. The command-line report and CI artifacts contain aggregate
-counts and opaque references only—not sentence text, raw votes or annotator IDs.
+Per-word `*-sentences.txt` records are joined to their IAA table only
+when the table has an explicit item-ID column whose values are exactly
+`1..N` in row order, after any annotator header is removed. Equal row counts
+or equal row widths alone are not proof of item identity and are now rejected.
+Blank context rows, inconsistent table widths, missing item IDs and
+nonsequential IDs all disable the join and are counted. The in-process loader
+retains the source context row and its opaque reference only for accepted
+joins. XML `orig-text` context remains independently source-anchored. The
+command-line report and CI artifacts contain aggregate counts and opaque
+references only—not sentence text, raw votes or annotator IDs.
 
 The sentence-index join is an alignment step, not a substitute for checking
 the original-document link and character offsets. Before using these records
@@ -154,13 +157,15 @@ inventory, 12,387 are in Round 1 and 791 are in one Round 5 lemma.
 Round 2.2 now matches all 10 XML lemmas through the unique base-lemma
 fallback and maps 13,748 of its 16,924 judgments; 3,176 remain unmapped.
 Round 3 maps 7,676 of 8,363, Round 4 maps 13,093 of 14,332, and Round 5 maps
-6,679 of 8,738. Round 1's README is now located as
-`Full_set/round1/README.round1`, but it uses a different global
-`SENSE INVENTORY` / `WORDNET SENSES USED` schema, not the later
-per-lemma `senses, lemma:` tables. Its inventory has not yet been parsed or
-joined to XML labels, so all 12,387 Round 1 judgments remain correctly
-unmapped due to unavailable inventory. No numeric-looking XML values are
-being guessed into WordNet IDs.
+6,679 of 8,738. Round 1's README is located as
+`Full_set/round1/README.round1`. Run #196's archive-derived structural
+diagnostics confirm a global `SENSE INVENTORY` section with the columns
+`wn-3.1 sense` and `wn-sense-key`, followed by a separate
+`WORDNET SENSES USED` summary. This is not the later per-lemma
+`masc_sense_id | wn_sensenum | wn_sense` schema. The global crosswalk has
+not yet been decoded and matched to the exact XML label representation, so
+all 12,387 Round 1 judgments remain in the no-inventory bucket. No
+numeric-looking or compact XML values are being guessed into WordNet IDs.
 
 XML annotation outcomes remain 8,413 unanimous, 1,092 majority-with-dissent,
 2,799 tied disagreements and 30,742 single-judgment occurrences. A further
@@ -174,13 +179,17 @@ similarity 0.639676. IAA sense mapping is separately reported: 8,901 votes
 have no round inventory, 5,611 are unmapped and 621 are explicit non-sense
 labels. These IAA vote totals are not part of the 60,744 XML judgment totals.
 
-The strict sentence-index join loaded 53 index files and 3,150 context rows.
-It accepted 23 table joins and attached contexts to 6,300 votes. It rejected
-28 joins for row-count mismatch, one for inconsistent row structure, and
-detected two blank context rows. These are stricter, verified counts from
-Run #192; they supersede the earlier permissive join totals. Original
-document IDs and character spans still need verification before these
-contexts can be treated as fully aligned sentence-level gold.
+Run #196 loaded 53 sentence-index files and 3,150 context rows. Under
+the previous ordinal-only policy, 23 tables were shape-compatible and 6,300
+votes received contexts; 28 joins were rejected for row-count mismatch, one
+for inconsistent row structure, and two blank context rows were detected.
+Those 23 joins are now treated as provisional, not verified alignment: the
+table rows did not provide explicit item IDs proving correspondence. The
+current parser therefore rejects such ordinal-only joins. A fresh archive
+run is required to report the final accepted/rejected counts under the new
+identity requirement. Original document IDs and character spans also require
+independent verification before contexts can be treated as fully aligned
+sentence-level gold.
 
 The first source audit confirmed that the official MASC download page exposes
 the Word Sense Sentence Corpus and MASC-CONLL assets, and the downloaded
