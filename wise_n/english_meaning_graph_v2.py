@@ -735,7 +735,11 @@ def build_utterance_meaning_v2(
             morphology_state,
         )
         analyzer_fingerprint = hashlib.sha256(
-            repr((ENGLISH_MEANING_GRAPH_SCHEMA, analyzer_state)).encode("utf-8")
+            repr((
+                ENGLISH_MEANING_GRAPH_SCHEMA,
+                getattr(graph, "version", "none"),
+                analyzer_state,
+            )).encode("utf-8")
         ).hexdigest()[:24]
         analyzer_snapshot = (
             analyzer_fingerprint,
@@ -811,7 +815,11 @@ def build_utterance_meaning_v2(
                 tuple(sorted(getattr(sense_disambiguator, "fit_stats", {}).items())),
             )
             semcor_model_fingerprint = hashlib.sha256(
-                repr(("WISE.SparseSenseDisambiguator.v1", sense_model_state)).encode("utf-8")
+                repr((
+                    "WISE.SparseSenseDisambiguator.v1",
+                    getattr(graph, "version", "none"),
+                    sense_model_state,
+                )).encode("utf-8")
             ).hexdigest()[:24]
             model_training_examples = sum(
                 sum(counts.values()) for counts in semcor_sense_counts.values()
