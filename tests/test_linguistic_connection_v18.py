@@ -66,7 +66,9 @@ def test_sentence_adapter_aligns_mentions_and_uses_multiple_grounding_sources():
     train = _type_training_records()
     typer = DocumentAwareEntityTypeLearner().fit(train)
     grounder = MultiSourceMentionGrounder(typer)
-    analyzer = EnglishLinguisticTransfer().fit([_training_sentence()])
+    analyzer = EnglishLinguisticTransfer().fit([
+        _training_sentence(), _training_sentence()
+    ])
     record = SciERRecord(
         document_id="heldout-doc",
         sentence_id="heldout:1",
@@ -481,7 +483,9 @@ def test_copular_nominal_frame_aligns_subject_and_prepositional_entity_arguments
 def test_object_and_oblique_mentions_are_grounded_to_the_same_predicate():
     typer = DocumentAwareEntityTypeLearner().fit(_type_training_records())
     grounder = MultiSourceMentionGrounder(typer)
-    analyzer = EnglishLinguisticTransfer().fit([_training_sentence()])
+    analyzer = EnglishLinguisticTransfer().fit([
+        _training_sentence(), _training_sentence()
+    ])
     record = SciERRecord(
         "object-oblique-doc", "object-oblique-sentence",
         "Researchers use models for translation.",
