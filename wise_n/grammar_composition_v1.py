@@ -79,6 +79,7 @@ class GrammarAttachmentCandidate:
     dependent_start: int
     dependent_end: int
     score: float
+    root_ids: tuple[str, ...] = ()
     status: str = "candidate"
 
 
@@ -150,6 +151,27 @@ def build_grammar_attachment_forest(
         if right is not None:
             stack.append(right)
 
+    # Map retained alternatives to the complete packed roots in which they
+    # occur. Higher-level controller/coordination candidates must be supported
+    # by one shared derivation path, not by unrelated chart alternatives.
+    roots_by_alternative: dict[str, set[str]] = defaultdict(set)
+    for root_id in forest.roots:
+        pending = [root_id]
+        visited: set[str] = set()
+        while pending:
+            alternative_id = pending.pop()
+            if alternative_id in visited:
+                continue
+            visited.add(alternative_id)
+            item = alternatives.get(alternative_id)
+            if item is None:
+                continue
+            roots_by_alternative[alternative_id].add(root_id)
+            if item.left_id is not None:
+                pending.append(item.left_id)
+            if item.right_id is not None:
+                pending.append(item.right_id)
+
     candidates: dict[tuple[int, int, str, str, str], GrammarAttachmentCandidate] = {}
     for parent in alternatives.values():
         if parent.head_index is None:
@@ -179,6 +201,10 @@ def build_grammar_attachment_forest(
                 dependent_start=child.start,
                 dependent_end=child.end,
                 score=parent.score + child.score,
+                root_ids=tuple(sorted(
+                    roots_by_alternative.get(parent.alternative_id, set())
+                    & roots_by_alternative.get(child.alternative_id, set())
+                )),
             )
             existing = candidates.get(key)
             if existing is None or candidate.score > existing.score:
@@ -257,13 +283,14 @@ def _source_indexes(
     return token_to_mention, token_to_predicate, token_to_entity
 
 
-def _marker_for(
+def _markers_for(
     head_index: int,
     dependent_start: int,
     dependent_end: int,
     attachments: GrammarAttachmentForest,
     analysis: LinguisticTransferAnalysis,
-) -> tuple[str | None, GrammarAttachmentCandidate | None]:
+) -> tuple[tuple[str | None, GrammarAttachmentCandidate], ...]:
+    """Return every overt marker alternative; never select by parse score."""
     by_index = {item.index: item for item in analysis.tokens}
     choices = [
         item for item in attachments.candidates
@@ -271,11 +298,17 @@ def _marker_for(
         and item.governor_index == head_index
         and dependent_start <= item.dependent_index < dependent_end
     ]
-    if not choices:
-        return None, None
-    choices.sort(key=lambda item: (-item.score, item.dependent_index, item.candidate_id))
-    token = by_index.get(choices[0].dependent_index)
-    return (token.lemma.casefold() if token is not None else None), choices[0]
+    choices.sort(key=lambda item: (
+        item.dependent_index, -item.score, item.candidate_id
+    ))
+    return tuple(
+        (
+            by_index[item.dependent_index].lemma.casefold()
+            if item.dependent_index in by_index else None,
+            item,
+        )
+        for item in choices
+    )
 
 
 def compose_grammar_meaning(
@@ -386,29 +419,42 @@ def compose_grammar_meaning(
                             "relative_clause_antecedent_candidate",
                         )
             elif governor_predicate is not None:
-                marker, marker_candidate = _marker_for(
-                    candidate.dependent_index, candidate.dependent_start,
-                    candidate.dependent_end, attachments, analysis,
-                ) if relation == "advcl" else (None, None)
-                label = relation
-                relation_type = {
-                    "ccomp": "complement_clause_candidate",
-                    "xcomp": "open_complement_candidate",
-                    "csubj": "subject_clause_candidate",
-                    "advcl": _marker_class(marker),
-                    "conj": "coordination_candidate",
-                    "parataxis": "parataxis_candidate",
-                }.get(relation, "clause_attachment_candidate")
-                if relation == "advcl" and marker is not None:
-                    label = marker.casefold()
-                support = [candidate.candidate_id]
-                if marker_candidate is not None:
-                    support.append(marker_candidate.candidate_id)
-                add_relation(
-                    governor_predicate, dependent_predicate, label, relation_type,
-                    support, candidate.dependent_index,
-                    f"chart_dependency={relation};marker={marker or 'unresolved'}",
+                marker_rows = (
+                    _markers_for(
+                        candidate.dependent_index, candidate.dependent_start,
+                        candidate.dependent_end, attachments, analysis,
+                    )
+                    if base == "advcl" else ()
                 )
+                if marker_rows:
+                    # Every overt marker alternative is retained. Ambiguous
+                    # markers such as "as", "since" and "while" are not forced
+                    # into one causal/temporal interpretation.
+                    for marker, marker_candidate in marker_rows:
+                        label = marker.casefold() if marker is not None else relation
+                        add_relation(
+                            governor_predicate, dependent_predicate, label,
+                            _marker_class(marker) if marker is not None
+                            else "adverbial_subordination_candidate",
+                            (candidate.candidate_id, marker_candidate.candidate_id),
+                            candidate.dependent_index,
+                            f"chart_dependency={relation};marker={marker or 'unresolved'}",
+                        )
+                else:
+                    relation_type = {
+                        "ccomp": "complement_clause_candidate",
+                        "xcomp": "open_complement_candidate",
+                        "csubj": "subject_clause_candidate",
+                        "advcl": "adverbial_subordination_candidate",
+                        "conj": "coordination_candidate",
+                        "parataxis": "parataxis_candidate",
+                    }.get(base, "clause_attachment_candidate")
+                    add_relation(
+                        governor_predicate, dependent_predicate, relation,
+                        relation_type, (candidate.candidate_id,),
+                        candidate.dependent_index,
+                        f"chart_dependency={relation};marker=unresolved",
+                    )
 
         elif relation in _MODIFIERS and governor_predicate is not None:
             if dependent_mention is not None:
@@ -422,62 +468,75 @@ def compose_grammar_meaning(
     # Candidate-only control/raising subjects: xcomp dependent predicates can
     # inherit an eligible matrix subject/object, but the grammar alone cannot
     # tell subject-control from object-control or raising.
-    for xcomp in (item for item in clause_candidates if item.relation == "xcomp"):
-        child_has_subject = any(
-            item.governor_index == xcomp.dependent_index
-            and _base_relation(item.relation) == "nsubj"
-            for item in attachments.candidates
-        )
-        if child_has_subject:
+    for xcomp in (
+        item for item in clause_candidates if _base_relation(item.relation) == "xcomp"
+    ):
+        embedded_predicate = token_to_predicate.get(xcomp.dependent_index)
+        if embedded_predicate is None or not xcomp.root_ids:
+            # Partial forests have no complete derivation path on which matrix
+            # arguments may safely be paired with an open complement.
             continue
-        controllers = [
-            item for item in by_governor.get(xcomp.governor_index, ())
-            if item.relation in _ARGUMENTS
-        ]
-        for controller in controllers:
-            controller_mention = token_to_mention.get(controller.dependent_index)
-            embedded_predicate = token_to_predicate.get(xcomp.dependent_index)
-            if controller_mention is None or embedded_predicate is None:
-                continue
-            add_relation(
-                controller_mention, embedded_predicate, "nsubj:xsubj",
-                "control_or_raising_subject_candidate",
-                (xcomp.candidate_id, controller.candidate_id),
-                xcomp.dependent_index,
-                f"matrix_controller_relation={controller.relation};"
-                "control_vs_raising=unresolved",
+        for root_id in xcomp.root_ids:
+            child_has_subject = any(
+                item.governor_index == xcomp.dependent_index
+                and _base_relation(item.relation) == "nsubj"
+                and root_id in item.root_ids
+                for item in attachments.candidates
             )
-            control_count += 1
+            if child_has_subject:
+                continue
+            controllers = [
+                item for item in by_governor.get(xcomp.governor_index, ())
+                if _base_relation(item.relation) in _ARGUMENTS
+                and root_id in item.root_ids
+            ]
+            for controller in controllers:
+                controller_mention = token_to_mention.get(controller.dependent_index)
+                if controller_mention is None:
+                    continue
+                add_relation(
+                    controller_mention, embedded_predicate, "nsubj:xsubj",
+                    "control_or_raising_subject_candidate",
+                    (xcomp.candidate_id, controller.candidate_id, root_id),
+                    xcomp.dependent_index,
+                    f"matrix_controller_relation={controller.relation};"
+                    "control_vs_raising=unresolved",
+                )
+                control_count += 1
 
     # Shared argument hypotheses for coordinated predicates. If the conjunct
     # has an overt argument of the same grammatical function, retain that
     # reading and do not duplicate the parent's argument as inherited.
-    for conjunct in (item for item in clause_candidates if item.relation == "conj"):
+    for conjunct in (
+        item for item in clause_candidates if _base_relation(item.relation) == "conj"
+    ):
         child_predicate = token_to_predicate.get(conjunct.dependent_index)
-        if child_predicate is None:
+        if child_predicate is None or not conjunct.root_ids:
             continue
-        for argument in by_governor.get(conjunct.governor_index, ()):
-            if argument.relation not in _ARGUMENTS:
-                continue
-            inherited_role = argument.relation
-            child_has_role = any(
-                item.governor_index == conjunct.dependent_index
-                and item.relation == inherited_role
-                for item in attachments.candidates
-            )
-            if child_has_role:
-                continue
-            source_mention = token_to_mention.get(argument.dependent_index)
-            if source_mention is None:
-                continue
-            add_relation(
-                source_mention, child_predicate, f"{inherited_role}:shared",
-                "coordination_shared_argument_candidate",
-                (conjunct.candidate_id, argument.candidate_id),
-                conjunct.dependent_index,
-                f"coordination=conj;inherited_grammatical_relation={inherited_role}",
-            )
-            shared_count += 1
+        for root_id in conjunct.root_ids:
+            for argument in by_governor.get(conjunct.governor_index, ()):
+                inherited_role = _base_relation(argument.relation)
+                if inherited_role not in _ARGUMENTS or root_id not in argument.root_ids:
+                    continue
+                child_has_role = any(
+                    item.governor_index == conjunct.dependent_index
+                    and _base_relation(item.relation) == inherited_role
+                    and root_id in item.root_ids
+                    for item in attachments.candidates
+                )
+                if child_has_role:
+                    continue
+                source_mention = token_to_mention.get(argument.dependent_index)
+                if source_mention is None:
+                    continue
+                add_relation(
+                    source_mention, child_predicate, f"{inherited_role}:shared",
+                    "coordination_shared_argument_candidate",
+                    (conjunct.candidate_id, argument.candidate_id, root_id),
+                    conjunct.dependent_index,
+                    f"coordination=conj;inherited_grammatical_relation={inherited_role}",
+                )
+                shared_count += 1
 
     # Preserve ambiguity as unresolved information while retaining all graph
     # edges. A highest-scoring chart path is not treated as a commitment.
