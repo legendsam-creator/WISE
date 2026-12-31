@@ -76,8 +76,9 @@ without changing the `UtteranceMeaning.v1` contract:
 
 - Clause links connect matrix and embedded event frames for complement,
   infinitival, conditional, causal, concessive, temporal and coordinated
-  clauses. Fronted conditionals are linked in matrix-to-subordinate direction.
-  Bare complements after selected reporting/attitude predicates remain weaker
+  clauses, including detected relative clauses. Fronted conditionals and relative
+  clauses are linked in matrix-to-subordinate direction. Bare complements after
+  selected reporting/attitude predicates remain weaker
   hypotheses. Connector-based attachments are never treated as verified
   dependency parses.
 - Coreference candidates are built across the current document window from
@@ -168,21 +169,22 @@ existing independent execution verifier. No changes are made to
 
 ## Validation
 
-GitHub Actions run [#18](https://github.com/legendsam-creator/WISE/actions/runs/52927485158)
-completed successfully on commit `d710f05092f3e84ba8941079a5d3e84a8039a9d8`:
+GitHub Actions run [#34](https://github.com/legendsam-creator/WISE/actions/runs/52930247290)
+completed successfully on commit `f2fe7354c62218b9c7761dbf4d3c2c798e4c90e5`:
 
-- 69 focused tests passed in 5.78 seconds under a 512 MiB virtual-memory
-  limit.
-- 336 repository regression tests passed in 19.70 seconds under a 2 GiB
+- 83 focused symbolic tests passed in 5.82 seconds under a 512 MiB
   virtual-memory limit.
+- 350 repository regression tests passed in 18.53 seconds under a 2 GiB
+  virtual-memory limit.
+
+The focused suite includes the document composer, clause-link direction,
+pronoun candidate and ambiguity policy, quote/speech-act separation, and
+prepared-document API integration. These are synthetic/unit and repository
+regression tests, not a held-out open-domain coreference accuracy benchmark.
 
 These are process virtual-address-space caps, not measured peak RSS or
 physical-RAM measurements. They are reproducible CI ceilings, not a guarantee
-for all host configurations. The focused tests cover rule parsing/inference,
-meaning-graph validation, syntax adaptation, evidence-preserving projection,
-typed relation closure, contradiction detection, bounded resource settings,
-conservative copular extraction and the combined reasoner entry point.
-
+for all host configurations.
 The existing morphology/context branch's SemCor benchmark is not a dependency
 of these fast symbolic tests. No score from the synthetic or rule-fixture tests
 should be interpreted as a general English-understanding accuracy estimate.
