@@ -3,6 +3,8 @@ from __future__ import annotations
 from wise_n.english_meaning_graph_v2 import (
     PredicateRoleFrameLearner,
     _transfer_upos_to_penn,
+    _synset_lineage,
+    _wordnet_role_link_index,
     build_utterance_meaning_v2,
 )
 from wise_n.linguistic_analysis_v15 import ConlluSentence, ConlluToken
@@ -496,3 +498,15 @@ def test_context_model_evidence_fingerprint_covers_features_not_just_sense_count
     )
     assert snapshot_a != snapshot_b
     assert meaning_a.executable is False and meaning_b.executable is False
+
+
+def test_wordnet_role_and_hypernym_indexes_are_reused_across_utterances():
+    graph = _graph()
+    roles_a = _wordnet_role_link_index(graph)
+    roles_b = _wordnet_role_link_index(graph)
+    assert roles_a is roles_b
+    lineage_a = _synset_lineage(graph, "s-engine", max_hops=2)
+    lineage_b = _synset_lineage(graph, "s-engine", max_hops=2)
+    assert lineage_a is lineage_b
+    assert lineage_a["n-engine"] == 0
+    assert "n-machine" in lineage_a
