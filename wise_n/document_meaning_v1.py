@@ -317,7 +317,11 @@ def _candidate_priority(features: dict[str, float],
         # a candidate or triggers resolution.
         raw = max(-12.0, min(12.0, raw))
         learned = 1.0 / (1.0 + math.exp(-raw))
-        score = (1.0 - blend) * baseline + blend * learned
+        # GAP provides sentence-level candidate supervision only. Do not let
+        # that ranker disturb paragraph-focus ordering without discourse-level
+        # training evidence.
+        effective_blend = blend * features["same_paragraph"]
+        score = (1.0 - effective_blend) * baseline + effective_blend * learned
     return min(0.99, max(0.01, score))
 
 
@@ -563,7 +567,7 @@ def compose_document(utterances: Sequence[UtteranceMeaning], *,
         ranker_blend = float(ranker_blend)
     ranker_label = (
         "baseline_heuristic" if ranker_weights is None
-        else f"{CANDIDATE_RANKER_SCHEMA};blend={ranker_blend:.2f}"
+        else f"{CANDIDATE_RANKER_SCHEMA};blend={ranker_blend:.2f};same_paragraph_only"
     )
     items = tuple(utterances)
     if not items:
