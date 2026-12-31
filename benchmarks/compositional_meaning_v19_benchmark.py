@@ -176,6 +176,7 @@ def evaluate(semcor_root: Path, wordnet_path: Path, ud_train_path: Path) -> dict
         minimum_posterior=selected_threshold["minimum_posterior"],
         minimum_margin=selected_threshold["minimum_margin"],
         training_lemma_pos=training_lemma_pos,
+        threshold_source=selected_threshold["source"],
     )
 
     train_documents = {item.document_id for item in train}
