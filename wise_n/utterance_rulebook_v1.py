@@ -14,6 +14,7 @@ from .rules_engine import Fact, Rulebook, Store
 from .utterance_meaning_v1 import MeaningEvidence, SemanticRelation, UtteranceMeaning
 
 RELATION_SCHEMA = "WISE.EnglishRelationReasoning.v1"
+RULEBOOK_VERSION = "WISE.EnglishSemanticsRules.v1"
 TRUTH_STATUSES = frozenset({"asserted", "inferred"})
 
 # Each entry maps a surface relation label to (rule predicate, reverse endpoints).
@@ -145,6 +146,8 @@ class EvidenceAudit:
 class UtteranceReasoningResult:
     schema: str
     utterance_id: str
+    rulebook_version: str
+    rulebook_fingerprint: str
     derived_facts: tuple[DerivedFact, ...]
     candidate_claims: tuple[CandidateEvidence, ...]
     unresolved_mention_ids: tuple[str, ...]
@@ -435,6 +438,15 @@ class UtteranceRuleReasoner:
 
     def __init__(self, max_facts: int = 20_000) -> None:
         self.rulebook = Rulebook.load("english_semantics", max_facts=max_facts)
+        rule_state = (
+            tuple(self.rulebook.rules),
+            tuple(self.rulebook.actions),
+            tuple(sorted(self.rulebook.facts)),
+            tuple(sorted(self.rulebook.closed)),
+        )
+        self.rulebook_fingerprint = hashlib.sha256(
+            repr((RULEBOOK_VERSION, rule_state)).encode("utf-8")
+        ).hexdigest()
 
     @staticmethod
     def _trace(
@@ -606,6 +618,8 @@ class UtteranceRuleReasoner:
         return UtteranceReasoningResult(
             schema=RELATION_SCHEMA,
             utterance_id=meaning.utterance_id,
+            rulebook_version=RULEBOOK_VERSION,
+            rulebook_fingerprint=self.rulebook_fingerprint,
             derived_facts=tuple(derived),
             candidate_claims=projected.candidate_claims,
             unresolved_mention_ids=projected.unresolved_mention_ids,
