@@ -450,6 +450,15 @@ def test_round_readme_lookup_and_mapping_support_real_masc_header_variants():
     assert maps["chance-n"]["999"]["label_kind"] == "collocation"
     assert maps["cool-j"]["1"]["wordnet_sense_number"] == "3"
 
+    diagnostics = parser._readme_structure_diagnostics(
+        files, "masc_wordsense/data/IAA/round3"
+    )
+    assert diagnostics["sense_header_count"] == 2
+    assert diagnostics["inventory_header_count"] == 2
+    assert diagnostics["inventory_candidate_rows"] == 4
+    assert diagnostics["inventory_syntax_counts"]["rows_accepted_by_current_mapping_rule"] == 4
+    assert "first gloss" not in json.dumps(diagnostics)
+
 
 def test_inspector_pairs_annotator_suffixed_tables_with_sentence_indexes():
     payload = io.BytesIO()
