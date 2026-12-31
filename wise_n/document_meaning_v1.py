@@ -101,6 +101,8 @@ class DocumentMeaning:
         utterance_map = {item.utterance_id: item for item in self.utterances}
         if len(utterance_map) != len(self.utterances):
             raise ValueError("document utterance IDs must be unique")
+        if self.text != "\\n".join(item.text for item in self.utterances):
+            raise ValueError("document text must be the ordered utterance texts joined by newlines")
         evidence_map = {item.evidence_id: item for item in self.evidence}
         if len(evidence_map) != len(self.evidence):
             raise ValueError("document evidence IDs must be unique")
@@ -111,6 +113,8 @@ class DocumentMeaning:
         if len(clause_ids) != len(self.clauses):
             raise ValueError("document clause IDs must be unique")
         for clause in self.clauses:
+            if clause.status != "candidate":
+                raise ValueError("document clauses must remain candidates")
             utterance = utterance_map.get(clause.utterance_id)
             if utterance is None or not any(e.event_id == clause.event_id
                                             and e.predicate_id == clause.predicate_id
@@ -127,6 +131,10 @@ class DocumentMeaning:
             for key, value in utterance_map.items()
         }
         for link in self.discourse_references:
+            if isinstance(link.rank, bool) or not isinstance(link.rank, int) or link.rank < 1:
+                raise ValueError("discourse candidate rank must be a positive integer")
+            if not 0.0 <= link.confidence <= 1.0:
+                raise ValueError("discourse candidate confidence must be between 0 and 1")
             if link.status != "candidate":
                 raise ValueError("document composition cannot auto-select coreference")
             if link.source_utterance_id not in mention_maps or link.target_utterance_id not in mention_maps:
@@ -138,6 +146,8 @@ class DocumentMeaning:
             if set(link.evidence_ids) - set(evidence_map):
                 raise ValueError("discourse reference cites missing evidence")
         for act in self.speech_acts:
+            if not 0.0 <= act.confidence <= 1.0:
+                raise ValueError("speech-act confidence must be between 0 and 1")
             if act.utterance_id not in utterance_map or act.status != "candidate":
                 raise ValueError("speech act must be a candidate for a known utterance")
             if set(act.evidence_ids) - set(evidence_map):
