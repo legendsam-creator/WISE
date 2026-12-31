@@ -1039,6 +1039,71 @@ def _map_event_tokens(meaning, tokens) -> dict[str, tuple[int, int]]:
     return mapped
 
 
+
+def _token_diagnostic(token: GumToken, tokens_by_id: dict[int, GumToken]) -> dict:
+    """Serialize a gold token with source offsets and its immediate dependency head."""
+    head = tokens_by_id.get(token.head)
+    return {
+        "token_id": token.token_id,
+        "form": token.form,
+        "lemma": token.lemma,
+        "upos": token.upos,
+        "xpos": token.xpos,
+        "feats": token.feats,
+        "morphology": token.feats,
+        "start_char": token.start,
+        "end_char": token.end,
+        "char_span": [token.start, token.end],
+        "head_token_id": token.head,
+        "head_form": head.form if head is not None else "ROOT",
+        "head_upos": head.upos if head is not None else "ROOT",
+        "deprel": token.deprel,
+    }
+
+
+def _nominal_head_diagnostic(
+    token: GumToken,
+    tokens_by_id: dict[int, GumToken],
+) -> dict:
+    """Follow the gold dependency path to the nearest nominal head, if present."""
+    path = []
+    seen = {token.token_id}
+    current = token
+    nominal = None
+    while current.head and current.head not in seen:
+        seen.add(current.head)
+        parent = tokens_by_id.get(current.head)
+        if parent is None:
+            break
+        path.append(_token_diagnostic(parent, tokens_by_id))
+        if parent.upos in {"NOUN", "PROPN", "PRON"}:
+            nominal = parent
+            break
+        current = parent
+    return {
+        "nominal_head": (
+            _token_diagnostic(nominal, tokens_by_id) if nominal is not None else None
+        ),
+        "dependency_path": path,
+    }
+
+
+def _event_participant_diagnostics(event, meaning) -> list[dict]:
+    mention_by_id = {item.mention_id: item for item in meaning.mentions}
+    output = []
+    for participant in event.participants:
+        mention = mention_by_id.get(participant.mention_id)
+        output.append({
+            "mention_id": participant.mention_id,
+            "surface": mention.surface if mention is not None else None,
+            "char_span": (
+                [mention.start, mention.end] if mention is not None else None
+            ),
+            "grammatical_role": participant.grammatical_role,
+            "mention_type": mention.mention_type if mention is not None else None,
+        })
+    return output
+
 def _evaluate_clause_links(
     document: GumDocument,
     meaning_by_sentence: dict,
@@ -1209,6 +1274,27 @@ def _evaluate_clause_links(
             head = gold_tokens.get(item[0])
             child = gold_tokens.get(item[1])
             if len(missed_error_examples) < 60 and head is not None and child is not None:
+                meaning = meaning_by_sentence[sentence.sentence_id][0]
+                event_by_token = {
+                    token_id: event_id
+                    for event_id, token_id in pred_event_tokens.items()
+                    if token_id is not None
+                }
+                event_by_id = {event.event_id: event for event in meaning.events}
+                head_event_id = event_by_token.get(head.token_id)
+                child_event_id = event_by_token.get(child.token_id)
+                head_event = event_by_id.get(head_event_id)
+                child_event = event_by_id.get(child_event_id)
+                left_context = max(1, min(head.token_id, child.token_id) - 4)
+                right_context = min(
+                    max(gold_tokens, default=0),
+                    max(head.token_id, child.token_id) + 4,
+                )
+                context_tokens = [
+                    _token_diagnostic(gold_tokens[token_id], gold_tokens)
+                    for token_id in sorted(gold_tokens)
+                    if left_context <= token_id <= right_context
+                ]
                 missed_error_examples.append({
                     "kind": "missed_gold",
                     "sentence_id": sentence.sentence_id,
@@ -1218,16 +1304,25 @@ def _evaluate_clause_links(
                     "gold_marker": marker_key,
                     "matrix_event_token": head.form,
                     "embedded_event_token": child.form,
-                    "embedded_token_head_form": (
-                        gold_tokens[child.head].form if child.head in gold_tokens else "ROOT"
+                    "matrix_event_token_diagnostic": _token_diagnostic(head, gold_tokens),
+                    "embedded_event_token_diagnostic": _token_diagnostic(child, gold_tokens),
+                    "matrix_event_token_span": [head.start, head.end],
+                    "embedded_event_token_span": [child.start, child.end],
+                    "matrix_nominal_head": _nominal_head_diagnostic(head, gold_tokens),
+                    "embedded_nominal_head": _nominal_head_diagnostic(child, gold_tokens),
+                    "matrix_event_id": head_event_id,
+                    "embedded_event_id": child_event_id,
+                    "matrix_event_detected": head_event is not None,
+                    "embedded_event_detected": child_event is not None,
+                    "matrix_event_participants": (
+                        _event_participant_diagnostics(head_event, meaning)
+                        if head_event is not None else []
                     ),
-                    "embedded_token_deprel": child.deprel,
-                    "embedded_head_deprel": (
-                        gold_tokens[child.head].deprel if child.head in gold_tokens else "root"
+                    "embedded_event_participants": (
+                        _event_participant_diagnostics(child_event, meaning)
+                        if child_event is not None else []
                     ),
-                    "embedded_head_upos": (
-                        gold_tokens[child.head].upos if child.head in gold_tokens else "ROOT"
-                    ),
+                    "local_token_context": context_tokens,
                 })
     result = _metric(tp, fp, fn)
     result.update({
