@@ -453,3 +453,46 @@ def test_semcor_context_pos_mapping_preserves_function_words_and_modals():
     assert _transfer_upos_to_penn(token("CCONJ", "and")) == "CC"
     assert _transfer_upos_to_penn(token("AUX", "might")) == "MD"
     assert _transfer_upos_to_penn(token("AUX", "be")) == "VB"
+
+
+def test_context_model_evidence_fingerprint_covers_features_not_just_sense_counts():
+    from wise_n.word_sense_v16 import SparseSenseDisambiguator, WordSenseExample
+
+    graph = _graph()
+    common = dict(
+        document_id="training-doc",
+        genre="news",
+        sentence_id="sentence-1",
+        token_index=2,
+        lemma="engine",
+        part_of_speech="n",
+        gold_synset_id="n-engine",
+        context_terms=("machine",),
+    )
+    model_a = SparseSenseDisambiguator()
+    model_b = SparseSenseDisambiguator()
+    model_a.fit((
+        WordSenseExample(**common, context_features=("w:machine", "R1:machine")),
+    ), graph)
+    model_b.fit((
+        WordSenseExample(**common, context_features=("w:vehicle", "R1:vehicle")),
+    ), graph)
+    assert model_a.sense_counts == model_b.sense_counts
+    assert model_a.feature_counts != model_b.feature_counts
+
+    meaning_a = build_utterance_meaning_v2(
+        "Nora repairs engine", _analyzer(graph), sense_disambiguator=model_a
+    )
+    meaning_b = build_utterance_meaning_v2(
+        "Nora repairs engine", _analyzer(graph), sense_disambiguator=model_b
+    )
+    snapshot_a = next(
+        item.source_ref for item in meaning_a.evidence
+        if item.kind == "semcor_context_model_snapshot"
+    )
+    snapshot_b = next(
+        item.source_ref for item in meaning_b.evidence
+        if item.kind == "semcor_context_model_snapshot"
+    )
+    assert snapshot_a != snapshot_b
+    assert meaning_a.executable is False and meaning_b.executable is False
