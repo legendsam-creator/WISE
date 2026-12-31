@@ -109,7 +109,7 @@ def _prf(predicted: set[tuple], gold: set[tuple]) -> dict:
 
 def _model_candidate_links(text: str, analyzer: EnglishLinguisticTransfer,
                            identifier: str, *, candidate_budget: int = 7,
-                           candidate_ranker: dict | None = None) -> dict:
+                           candidate_ranker: dict | bool | None = None) -> dict:
     meaning = build_utterance_meaning_v2(
         text, analyzer, utterance_id=f"gap-{identifier}"
     )
@@ -369,7 +369,7 @@ def main() -> None:
     analyzer = EnglishLinguisticTransfer.from_compact_dict(payload)
     ranker = (
         json.loads(args.candidate_ranker.read_text(encoding="utf-8"))
-        if args.candidate_ranker else None
+        if args.candidate_ranker else False
     )
     report = evaluate(
         records,
@@ -381,7 +381,7 @@ def main() -> None:
     )
     report["candidate_policy"] = {
         "candidate_budget": args.candidate_budget,
-        "candidate_ranker": "compact_supervised_ranker" if ranker else "baseline_heuristic",
+        "candidate_ranker": "compact_supervised_ranker" if isinstance(ranker, dict) else "baseline_heuristic",
         "ranker_training_examples": ranker.get("training_examples", 0) if ranker else 0,
     }
     report["dataset"] = {
