@@ -162,6 +162,23 @@ independent final score for this code snapshot. Further rule or model changes
 will make this score post-hoc; a new untouched test corpus will be required
 before claiming independent improvement.
 
+### Development-fitted candidate ranking
+
+The baseline candidate generator now exposes a bounded offline diagnostic mode
+(up to 512 candidate hypotheses) so training can inspect candidates beyond the
+seven links retained by device inference. This larger budget is for corpus
+analysis and training only; it is not used by the finished runtime.
+
+A compact symbolic ranker is fitted on GAP development labels only. It uses
+explicit, inspectable features: recency, target grammatical-role evidence,
+paragraph locality/distance, grounding status, prior/future direction, and
+overt clause-boundary evidence. The ranker is a small regularized linear
+scoring rule, not a neural network. It can only reorder candidate links that
+the grammar/evidence layer already generated; it cannot create a mention,
+bypass cataphora evidence gates, select an antecedent, or authorize execution.
+Validation is kept separate for model selection. The official GAP test split
+must remain closed to further tuning after its one-time final evaluation.
+
 ## Runtime boundary
 
 The document composition layer uses bounded lists and hashes over existing
