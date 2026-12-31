@@ -73,8 +73,11 @@ def evaluate(records: Iterable[dict], analyzer: EnglishLinguisticTransfer) -> di
         document_count += 1
         texts = [str(item["text"]) for item in record["utterances"]]
         meanings = [
-            build_utterance_meaning_v2(text, analyzer)
-            for text in texts
+            build_utterance_meaning_v2(
+                text, analyzer,
+                utterance_id=f"heldout-{document_count}-{index}",
+            )
+            for index, text in enumerate(texts)
         ]
         utterance_count += len(meanings)
         document = compose_document(meanings, document_id="heldout")
