@@ -127,10 +127,27 @@ def _example_counts(examples) -> dict:
         "negative_documents": len({
             item.document_id for item in examples if not item.positive
         }),
-        "positive_shared_predicate": sum(item.positive and "frame:shared_predicate" in item.context_categories for item in examples),
-        "positive_without_shared_predicate": sum(item.positive and "frame:shared_predicate" not in item.context_categories for item in examples),
-        "negative_shared_predicate": sum((not item.positive) and "frame:shared_predicate" in item.context_categories for item in examples),
     }
+
+
+def _relation_example_counts(examples) -> dict:
+    """Add predicate-grounding diagnostics for relation examples only."""
+    report = _example_counts(examples)
+    report.update({
+        "positive_shared_predicate": sum(
+            item.positive and "frame:shared_predicate" in item.context_categories
+            for item in examples
+        ),
+        "positive_without_shared_predicate": sum(
+            item.positive and "frame:shared_predicate" not in item.context_categories
+            for item in examples
+        ),
+        "negative_shared_predicate": sum(
+            not item.positive and "frame:shared_predicate" in item.context_categories
+            for item in examples
+        ),
+    })
+    return report
 
 
 def _type_pair_baseline(train_examples, test_examples) -> list[bool]:
@@ -361,10 +378,10 @@ def _relation_stage(
         per_relation[relation] = {
             "status": status,
             "failure_reason": failure_reason,
-            "train": _example_counts(train),
-            "validation": _example_counts(validation),
-            "test": _example_counts(test),
-            "test_ood": _example_counts(ood),
+            "train": _relation_example_counts(train),
+            "validation": _relation_example_counts(validation),
+            "test": _relation_example_counts(test),
+            "test_ood": _relation_example_counts(ood),
             "proposal": proposal_report,
             "validation_metrics": validation_report,
             "test_metrics": test_score,
