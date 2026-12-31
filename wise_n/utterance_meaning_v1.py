@@ -581,6 +581,11 @@ class UtteranceMeaning:
         """Meaning graphs never authorize execution; a separate validated adapter is required."""
         return False
 
+    def to_mrs(self):
+        """Return an MRS-inspired projection over this graph without losing evidence."""
+        from .mrs_drs_v1 import build_mrs
+        return build_mrs(self)
+
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-ready representation with tuples converted to arrays."""
         def convert(value: Any) -> Any:
