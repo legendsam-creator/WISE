@@ -1,0 +1,87 @@
+name: WISE PropBank EWT document-independent role selection
+
+on:
+  push:
+    branches:
+      - research/human-instruction-meaning-v1
+    paths:
+      - ".github/workflows/wise-n-propbank-ewt-role-selection-v1.yml"
+      - "benchmarks/propbank_ewt_role_selection_eval_v1.py"
+      - "tests/test_propbank_ewt_role_eval_v1.py"
+      - "wise_n/role_selection_v1.py"
+      - "wise_n/english_meaning_graph_v2.py"
+      - "wise_n/linguistic_transfer_v17.py"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wise-propbank-ewt-role-selection-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  role-selection:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    env:
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      PYTHONHASHSEED: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: requirements.txt
+      - name: Install runtime dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Run adapter and selector contract tests
+        run: python -m pytest -q tests/test_propbank_ewt_role_eval_v1.py tests/test_role_selection_v1.py
+      - name: Run full repository regression suite
+        run: python -m pytest -q
+      - name: Download pinned PropBank EWT, UD EWT and Open English WordNet
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/wise-propbank /tmp/wise-ud /tmp/wise-wordnet results
+          curl --fail --location --retry 3 --silent --show-error \
+            "https://codeload.github.com/propbank/propbank-release/zip/4abade0b53ce4a181e1d98b3518101c1a44d395a" \
+            -o /tmp/wise-propbank/propbank-release.zip
+          UD="https://raw.githubusercontent.com/UniversalDependencies/UD_English-EWT/491be069d36e378f67c29f183699eea88308ea42"
+          for split in train dev test; do
+            curl --fail --location --retry 3 --silent --show-error \
+              "$UD/en_ewt-ud-${split}.conllu" -o "/tmp/wise-ud/${split}.conllu"
+          done
+          curl --fail --location --retry 3 --silent --show-error \
+            "$UD/LICENSE.txt" -o /tmp/wise-ud/LICENSE.txt
+          grep -q "Attribution-ShareAlike 4.0 International" /tmp/wise-ud/LICENSE.txt
+          curl --fail --location --retry 3 --silent --show-error \
+            "https://github.com/globalwordnet/english-wordnet/releases/download/2026-edition/english-wordnet-2026.xml.gz" \
+            -o /tmp/wise-wordnet/english-wordnet-2026.xml.gz
+          echo "4be64823834af267cb311995bcd46fca7a64f1c7d5b5f21c3fd747f78b861c5c  /tmp/wise-wordnet/english-wordnet-2026.xml.gz" | sha256sum --check --strict
+          gzip -dc /tmp/wise-wordnet/english-wordnet-2026.xml.gz > /tmp/wise-wordnet/english-wordnet-2026.xml
+          python - <<'PY'
+          import zipfile
+          with zipfile.ZipFile("/tmp/wise-propbank/propbank-release.zip") as z:
+              names=z.namelist()
+              assert any(x.endswith("/docs/evaluation/ewt.train.txt") for x in names)
+              assert sum(x.endswith(".gold_skel") and "/data/google/ewt/" in x for x in names) > 1000
+          PY
+      - name: Calibrate on development documents and evaluate once on held-out test documents
+        run: |
+          python -m benchmarks.propbank_ewt_role_selection_eval_v1 \
+            --propbank-archive /tmp/wise-propbank/propbank-release.zip \
+            --ud-train /tmp/wise-ud/train.conllu \
+            --ud-dev /tmp/wise-ud/dev.conllu \
+            --ud-test /tmp/wise-ud/test.conllu \
+            --wordnet /tmp/wise-wordnet/english-wordnet-2026.xml \
+            --report results/wise_propbank_ewt_role_selection_report.json
+      - name: Upload aggregate evaluation report only
+        uses: actions/upload-artifact@v4
+        with:
+          name: wise-propbank-ewt-role-selection-report
+          path: results/wise_propbank_ewt_role_selection_report.json
+          if-no-files-found: error
+          retention-days: 14

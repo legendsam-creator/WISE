@@ -1,0 +1,432 @@
+"""Document-disjoint PropBank EWT role-selection calibration and held-out evaluation."""
+from __future__ import annotations
+import argparse, json, re, resource, time, zipfile
+from collections import Counter, defaultdict
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+from benchmarks.english_meaning_graph_eval_v1 import _role_candidate_calibration_rows, _top_role_candidates
+from benchmarks.human_authored_meaning_eval_v1 import GoldArgument, GoldPredicate, opaque_id, parse_argument_column, _dependency_root
+from wise_n.english_meaning_graph_v2 import PredicateRoleFrameLearner, build_utterance_meaning_v2
+from wise_n.linguistic_analysis_v15 import read_conllu
+from wise_n.linguistic_transfer_v17 import EnglishLinguisticTransfer, _TOKEN_RE
+from wise_n.role_selection_v1 import CalibratedPredicateRoleSelectorV1
+from wise_n.wordnet_semantics_v15 import WordNetLexicalGraph
+
+PROP_BANK_COMMIT = "4abade0b53ce4a181e1d98b3518101c1a44d395a"
+UD_COMMIT = "491be069d36e378f67c29f183699eea88308ea42"
+PROP_BANK_REPO = "https://github.com/propbank/propbank-release"
+UD_REPO = "https://github.com/UniversalDependencies/UD_English-EWT"
+SCHEMA = "WISE.PropBankEWTDocumentIndependentRoleSelectionEvaluation.v1"
+_MISSING = {"", "-", "_", "*"}
+
+@dataclass(frozen=True)
+class UDRecord:
+    document_key: tuple[str, str]
+    document_id: str
+    sentence_index: int
+    tokens: tuple[str, ...]
+    xpos: tuple[str, ...]
+    heads: tuple[int, ...]
+    relations: tuple[str, ...]
+
+@dataclass(frozen=True)
+class PropBankEWTSentence:
+    source: str
+    document_id: str
+    sentence_id: str
+    tokens: tuple[str, ...]
+    pos: tuple[str, ...]
+    heads: tuple[int, ...]
+    dependency_relations: tuple[str, ...]
+    predicates: tuple[GoldPredicate, ...]
+    split: str
+    @property
+    def text(self) -> str:
+        return " ".join(self.tokens)
+
+def _document_key_from_ud(value: str) -> tuple[str, str]:
+    if "-" not in value:
+        raise ValueError("UD document id has no genre prefix")
+    return tuple(value.split("-", 1))
+
+def _document_key_from_list(value: str) -> tuple[str, str]:
+    parts = PurePosixPath(value.strip()).parts
+    if len(parts) < 2:
+        raise ValueError("invalid PropBank evaluation document path")
+    filename = parts[-1]
+    if filename.endswith(".conllu"):
+        filename = filename[:-7]
+    if filename.endswith(".xml"):
+        filename = filename[:-4]
+    return parts[0], filename
+
+def _read_split_membership(archive: zipfile.ZipFile) -> dict[tuple[str, str], str]:
+    membership = {}
+    names = archive.namelist()
+    for split in ("train", "dev", "test"):
+        matches = [name for name in names if name.endswith(f"/docs/evaluation/ewt.{split}.txt")]
+        if len(matches) != 1:
+            raise ValueError(f"missing or ambiguous official EWT {split} document list")
+        for raw in archive.read(matches[0]).decode("utf-8").splitlines():
+            value = raw.strip()
+            if not value:
+                continue
+            key = _document_key_from_list(value)
+            if key in membership:
+                raise ValueError("PropBank official document splits overlap")
+            membership[key] = split
+    return membership
+
+def _parse_ud_files(paths: dict[str, Path]) -> dict[tuple[tuple[str, str], int], UDRecord]:
+    records = {}
+    for path in paths.values():
+        text = path.read_text(encoding="utf-8")
+        current_doc = None
+        sent_id = None
+        rows = []
+        def flush():
+            nonlocal rows, sent_id
+            if not rows:
+                return
+            if current_doc is None or sent_id is None or not sent_id.startswith(current_doc + "-"):
+                raise ValueError("UD sentence is missing or has inconsistent document metadata")
+            suffix = sent_id.rsplit("-", 1)[-1]
+            if not suffix.isdigit() or int(suffix) < 1:
+                raise ValueError("UD sentence id lacks a positive ordinal")
+            key = _document_key_from_ud(current_doc)
+            sentence_index = int(suffix) - 1
+            tokens = tuple(row[1] for row in rows)
+            xpos = tuple(row[4] for row in rows)
+            heads = tuple(int(row[6]) - 1 if int(row[6]) > 0 else -1 for row in rows)
+            relations = tuple(row[7] for row in rows)
+            compound = (key, sentence_index)
+            if compound in records:
+                raise ValueError("duplicate UD EWT document/sentence identity")
+            records[compound] = UDRecord(key, current_doc, sentence_index, tokens, xpos, heads, relations)
+            rows = []
+            sent_id = None
+        for line in text.splitlines() + [""]:
+            if line.startswith("# newdoc id = "):
+                flush()
+                current_doc = line.split("=", 1)[1].strip()
+            elif line.startswith("# sent_id = "):
+                sent_id = line.split("=", 1)[1].strip()
+            elif not line.strip():
+                flush()
+            elif not line.startswith("#"):
+                fields = line.split("\t")
+                if len(fields) != 10:
+                    raise ValueError("malformed UD EWT row")
+                if fields[0].isdigit():
+                    rows.append(fields)
+        flush()
+    return records
+
+def _gold_skel_doc_key(name: str) -> tuple[str, str]:
+    parts = PurePosixPath(name).parts
+    try:
+        index = parts.index("ewt")
+    except ValueError as exc:
+        raise ValueError("gold_skel file is outside data/google/ewt") from exc
+    if len(parts) <= index + 2:
+        raise ValueError("gold_skel path lacks genre or filename")
+    filename = parts[-1]
+    if not filename.endswith(".gold_skel"):
+        raise ValueError("unexpected gold_skel filename")
+    filename = filename[:-len(".gold_skel")]
+    if filename.endswith(".xml"):
+        filename = filename[:-4]
+    return parts[index + 1], filename
+
+def _parse_gold_skel_rows(rows, ud, *, document_id: str, sentence_index: int, split: str):
+    if not rows:
+        raise ValueError("empty PropBank gold skeleton sentence")
+    rows.sort(key=lambda row: int(row[2]))
+    if [int(row[2]) for row in rows] != list(range(len(rows))):
+        raise ValueError("non-contiguous PropBank token indices")
+    if len(rows) != len(ud.tokens):
+        raise ValueError("token_count_mismatch")
+    penn_pos = tuple(row[4] for row in rows)
+    if penn_pos != ud.xpos:
+        raise ValueError("penn_pos_mismatch")
+    reconstructed = " ".join(ud.tokens)
+    regex_tokens = tuple(match.group(0) for match in _TOKEN_RE.finditer(reconstructed))
+    if regex_tokens != ud.tokens:
+        raise ValueError("wise_tokenizer_mismatch")
+    predicate_rows = [i for i, row in enumerate(rows) if len(row) >= 8 and row[7] not in _MISSING]
+    required_columns = 8 + len(predicate_rows)
+    if any(len(row) < required_columns for row in rows):
+        raise ValueError("gold_skel_missing_argument_columns")
+    predicates = []
+    for ordinal, token_index in enumerate(predicate_rows):
+        row = rows[token_index]
+        lemma, roleset = row[6], row[7]
+        if not lemma or not roleset or roleset in _MISSING:
+            raise ValueError("invalid_predicate_lemma_or_roleset")
+        tags = [current[8 + ordinal] for current in rows]
+        spans = parse_argument_column(tags)
+        verb_markers = [(start, end) for role, start, end, _ in spans if role == "V"]
+        if verb_markers != [(token_index, token_index)]:
+            raise ValueError("predicate_marker_alignment_mismatch")
+        arguments = []
+        for role, start, end, segment_index in spans:
+            if role == "V" or role.startswith("LINK-"):
+                continue
+            if "ARG" not in role:
+                raise ValueError("unrecognized_propbank_role_label")
+            _head, dep_relation = _dependency_root(start, end, ud.heads, ud.relations)
+            arguments.append(GoldArgument(role, start, end, segment_index, dep_relation))
+        predicates.append(GoldPredicate(token_index, ud.tokens[token_index], lemma, roleset, tuple(arguments)))
+    return PropBankEWTSentence(
+        "PropBank-EWT", document_id,
+        opaque_id("propbank-ewt-sentence", document_id, sentence_index),
+        ud.tokens, penn_pos, ud.heads, ud.relations, tuple(predicates), split
+    )
+
+def load_propbank_ewt(archive_path: Path, ud_paths: dict[str, Path]):
+    with zipfile.ZipFile(archive_path) as archive:
+        membership = _read_split_membership(archive)
+        ud_records = _parse_ud_files(ud_paths)
+        split_docs = {s: {k for k, v in membership.items() if v == s} for s in ("train", "dev", "test")}
+        overlap = {
+            "train_dev": len(split_docs["train"] & split_docs["dev"]),
+            "train_test": len(split_docs["train"] & split_docs["test"]),
+            "dev_test": len(split_docs["dev"] & split_docs["test"]),
+        }
+        if any(overlap.values()):
+            raise ValueError("official PropBank EWT document splits overlap")
+        skeletons = [n for n in archive.namelist() if n.endswith(".gold_skel") and "/data/google/ewt/" in f"/{n}"]
+        grouped = defaultdict(list)
+        skeleton_doc_keys = set()
+        diagnostics = Counter()
+        for name in skeletons:
+            doc_key = _gold_skel_doc_key(name)
+            skeleton_doc_keys.add(doc_key)
+            for raw in archive.read(name).decode("utf-8").splitlines():
+                if not raw.strip():
+                    continue
+                fields = raw.split()
+                if len(fields) < 9:
+                    diagnostics["malformed_gold_skel_rows"] += 1
+                    continue
+                try:
+                    sentence_index, token_index = int(fields[1]), int(fields[2])
+                except ValueError:
+                    diagnostics["malformed_gold_skel_rows"] += 1
+                    continue
+                if token_index < 0:
+                    diagnostics["malformed_gold_skel_rows"] += 1
+                    continue
+                grouped[(doc_key, sentence_index)].append(fields)
+        parsed = []
+        aligned_documents = set()
+        for (doc_key, sentence_index), rows in sorted(grouped.items()):
+            split = membership.get(doc_key)
+            if split is None:
+                diagnostics["document_not_in_official_split_list"] += 1
+                continue
+            ud = ud_records.get((doc_key, sentence_index))
+            if ud is None:
+                diagnostics["ud_sentence_missing"] += 1
+                continue
+            document_id = opaque_id("propbank-ewt-document", *doc_key)
+            try:
+                sentence = _parse_gold_skel_rows(
+                    rows, ud, document_id=document_id, sentence_index=sentence_index, split=split
+                )
+            except ValueError as exc:
+                diagnostics[str(exc)] += 1
+                continue
+            parsed.append(sentence)
+            aligned_documents.add(doc_key)
+        report = {
+            "official_document_counts": {s: sum(v == s for v in membership.values()) for s in ("train", "dev", "test")},
+            "ud_document_counts": {
+                s: len({r.document_key for r in ud_records.values() if membership.get(r.document_key) == s})
+                for s in ("train", "dev", "test")
+            },
+            "gold_skeleton_files": len(skeletons),
+            "gold_skeleton_documents": len(skeleton_doc_keys),
+            "aligned_documents": {
+                s: len({k for k in aligned_documents if membership.get(k) == s}) for s in ("train", "dev", "test")
+            },
+            "aligned_sentences": {s: sum(x.split == s for x in parsed) for s in ("train", "dev", "test")},
+            "aligned_predicates": {
+                s: sum(len(x.predicates) for x in parsed if x.split == s) for s in ("train", "dev", "test")
+            },
+            "alignment_exclusions_by_reason": dict(sorted(diagnostics.items())),
+            "ud_sentences_loaded": len(ud_records),
+            "official_document_overlap": overlap,
+            "raw_text_exported": False,
+            "document_ids_exported": False,
+        }
+    if not parsed or any(not any(x.split == s for x in parsed) for s in ("train", "dev", "test")):
+        raise RuntimeError("PropBank EWT has no aligned sentences in one or more official partitions")
+    return tuple(parsed), report
+
+def _gold_role_keys(sentence):
+    from benchmarks.english_meaning_graph_eval_v1 import _gold_argument_head
+    result = set()
+    for predicate in sentence.predicates:
+        for argument in predicate.arguments:
+            head = _gold_argument_head(sentence, argument)
+            if head is not None:
+                result.add((predicate.token_index, head, predicate.roleset, argument.role))
+    return result
+
+def evaluate(sentences, analyzer):
+    train = tuple(x for x in sentences if x.split == "train")
+    validation = tuple(x for x in sentences if x.split == "dev")
+    test = tuple(x for x in sentences if x.split == "test")
+    train_docs = {x.document_id for x in train}
+    validation_docs = {x.document_id for x in validation}
+    test_docs = {x.document_id for x in test}
+    if train_docs & validation_docs or train_docs & test_docs or validation_docs & test_docs:
+        raise ValueError("document leakage across PropBank EWT partitions")
+    role_frames = PredicateRoleFrameLearner(min_support_documents=2, max_candidates=8).fit_gold_sentences(train)
+    validation_rows = []
+    for sentence in validation:
+        if sentence.predicates:
+            meaning = build_utterance_meaning_v2(sentence.text, analyzer, role_frames=role_frames)
+            validation_rows.extend(_role_candidate_calibration_rows(sentence, meaning))
+    selector = CalibratedPredicateRoleSelectorV1(
+        target_precision=0.95, confidence_z=1.96,
+        minimum_calibration_examples=20, minimum_calibration_documents=10,
+    ).fit(validation_rows)
+    candidate_groups = candidate_rows = gold_roles = selected = selected_correct = 0
+    candidate_correct = set()
+    abstentions = Counter()
+    selected_documents = set()
+    selected_doc_correctness = defaultdict(list)
+    for sentence in test:
+        if not sentence.predicates:
+            continue
+        meaning = build_utterance_meaning_v2(sentence.text, analyzer, role_frames=role_frames)
+        rows = _role_candidate_calibration_rows(sentence, meaning)
+        candidate_rows += len(rows)
+        gold = _gold_role_keys(sentence)
+        gold_roles += len(gold)
+        candidate_keys = set()
+        for row in rows:
+            try:
+                _prefix, pred_idx, part_idx = row.group_id.rsplit(":", 2)
+                candidate_keys.add((int(pred_idx), int(part_idx), row.roleset, row.role))
+            except (TypeError, ValueError):
+                continue
+        candidate_correct.update(gold & candidate_keys)
+        for row, unique_top in _top_role_candidates(rows):
+            candidate_groups += 1
+            relation = next((r for r in meaning.relations if r.relation_id == row.candidate_id), None)
+            decision = selector.decide(
+                candidate_id=row.candidate_id,
+                support_documents=row.support_documents,
+                match_level=row.match_level,
+                uniquely_top_ranked=unique_top,
+                evidence_linked=bool(relation and relation.evidence_ids),
+            )
+            if decision.selected:
+                selected += 1
+                correct = bool(row.is_correct)
+                selected_correct += int(correct)
+                selected_documents.add(sentence.document_id)
+                selected_doc_correctness[sentence.document_id].append(correct)
+            else:
+                abstentions[decision.status] += 1
+    precision = selected_correct / selected if selected else None
+    compact_frames = role_frames.to_compact_dict()["frames"]
+    return {
+        "schema": SCHEMA,
+        "source": {
+            "name": "PropBank English Web Treebank unified annotations",
+            "repository": PROP_BANK_REPO,
+            "pinned_commit": PROP_BANK_COMMIT,
+            "annotation": "human-authored predicate-specific PropBank rolesets and argument spans",
+            "split_policy": "official PropBank EWT train/dev/test document lists; no document overlap",
+            "surface_alignment": "UD EWT surface tokens substituted only after exact token-count, Penn-XPOS and WISE-tokenizer agreement",
+            "license": "CC BY-SA 4.0; attribution and share-alike terms apply",
+            "ud_repository": UD_REPO,
+            "ud_pinned_commit": UD_COMMIT,
+            "ud_license": "CC BY-SA 4.0",
+        },
+        "training": {
+            "documents": len(train_docs), "sentences": len(train),
+            "role_frame_examples": role_frames.training_examples,
+            "role_frame_frames": len(compact_frames),
+            "test_documents_used_for_training": 0,
+            "validation_documents_used_for_training": 0,
+        },
+        "calibration": {
+            **selector.summary(),
+            "candidate_rows": len(validation_rows),
+            "candidate_groups": len({r.group_id for r in validation_rows}),
+            "documents_with_candidate_rows": len({r.document_id for r in validation_rows}),
+            "split": "official PropBank EWT development",
+            "test_split_used_for_calibration": False,
+        },
+        "test": {
+            "documents": len(test_docs), "sentences": len(test),
+            "gold_role_instances": gold_roles, "candidate_rows": candidate_rows,
+            "top_candidate_groups": candidate_groups,
+            "candidate_coverage_of_gold_roles": len(candidate_correct) / gold_roles if gold_roles else 0.0,
+            "selected_roles": selected, "correct_selected_roles": selected_correct,
+            "precision": precision,
+            "selective_risk": 1.0 - precision if precision is not None else None,
+            "coverage_of_gold_roles": selected_correct / gold_roles if gold_roles else 0.0,
+            "abstentions_by_reason": dict(sorted(abstentions.items())),
+            "documents_with_selected_roles": len(selected_documents),
+            "selected_document_all_correct_fraction": (
+                sum(all(v) for v in selected_doc_correctness.values()) / len(selected_doc_correctness)
+                if selected_doc_correctness else None
+            ),
+            "test_labels_used_for_selection_or_calibration": False,
+        },
+        "contract": {
+            "target_precision": 0.95,
+            "minimum_calibration_examples": 20,
+            "minimum_independent_calibration_documents": 10,
+            "confidence_bound_unit": "independent source documents",
+            "generic_arg_to_thematic_role_mapping": False,
+            "backoff_candidates_selectable": False,
+            "ties_selectable": False,
+            "runtime_semantic_roles_promoted": False,
+            "executable": False,
+            "raw_text_exported": False,
+            "document_ids_exported": False,
+        },
+    }
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--propbank-archive", type=Path, required=True)
+    parser.add_argument("--ud-train", type=Path, required=True)
+    parser.add_argument("--ud-dev", type=Path, required=True)
+    parser.add_argument("--ud-test", type=Path, required=True)
+    parser.add_argument("--wordnet", type=Path, required=True)
+    parser.add_argument("--report", type=Path, required=True)
+    args = parser.parse_args()
+    started = time.perf_counter()
+    sentences, alignment = load_propbank_ewt(args.propbank_archive, {
+        "train": args.ud_train, "dev": args.ud_dev, "test": args.ud_test,
+    })
+    ud_train = read_conllu(args.ud_train)
+    if not ud_train:
+        raise ValueError("pinned UD EWT train split is empty")
+    graph = WordNetLexicalGraph.from_gwn_lmf(args.wordnet, expected_version="2026")
+    integrity = graph.integrity_report()
+    if integrity["senses_missing_synset"] or integrity["synset_relations_missing_target"]:
+        raise ValueError("Open English WordNet failed graph integrity validation")
+    analyzer = EnglishLinguisticTransfer(graph=graph).fit(ud_train)
+    report = {
+        **evaluate(sentences, analyzer),
+        "alignment": alignment,
+        "runtime": {
+            "elapsed_seconds": round(time.perf_counter() - started, 2),
+            "peak_rss_mib": round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 2),
+        },
+    }
+    args.report.parent.mkdir(parents=True, exist_ok=True)
+    args.report.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    print(json.dumps(report, indent=2, sort_keys=True))
+
+if __name__ == "__main__":
+    main()
