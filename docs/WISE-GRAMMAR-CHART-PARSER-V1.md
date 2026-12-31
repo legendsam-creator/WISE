@@ -70,8 +70,9 @@ annotations must be acquired, split by document, and evaluated independently.
 - The parser currently scores phrase-span recovery. Predicate/argument
   attachment and coreference need their own metrics and source-aligned gold.
 - Per-cell top-K pruning and the global packed-node budget are explicit. Oracle
-  coverage and truncation rate are reported alongside best-parse metrics so a
-  narrow beam or exhausted budget cannot hide lost alternatives. Lexical and
+  coverage, top-K pruning rate, and global-budget exhaustion rate are reported
+  separately alongside best-parse metrics. Expected per-cell pruning is not
+  conflated with hitting the hard global node cap. Lexical and
   grammar log-probability contributions have separately tunable weights; these
   weights are selected only on validation data.
 - No test-set errors may be used to update grammar rules or thresholds. Rule
