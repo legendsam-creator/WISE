@@ -55,6 +55,7 @@ jobs:
           if [ -n "$MAX_DOCUMENTS" ]; then
             args+=(--max-documents "$MAX_DOCUMENTS")
           fi
+          set -o pipefail
           python -m benchmarks.discourse_benchmark_v1 "${args[@]}" 2>&1 | tee discourse-benchmark.log
       - name: Upload non-text benchmark report
         if: always()
