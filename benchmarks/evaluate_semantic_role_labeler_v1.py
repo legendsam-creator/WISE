@@ -17,7 +17,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from benchmarks.evaluate_grammar_chart_parser_v1 import load_archive
-from wise_n.semantic_role_labeler_v1 import NO_ROLE, RoleCandidate, SemanticRoleLabeler
+from wise_n.semantic_role_labeler_v1 import (
+    NO_ROLE, RoleCandidate, SemanticRoleLabeler, _dependency_path,
+)
 
 
 def _argument_head(start, end, heads):
