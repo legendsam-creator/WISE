@@ -252,3 +252,27 @@ def test_construction_families_are_explicit():
     assert "acl:relcl" in FAMILY_RELATIONS["relative_clauses"]
     assert {"advcl", "advmod", "obl"} <= FAMILY_RELATIONS["adverbial_attachment"]
     assert {"conj", "parataxis"} <= FAMILY_RELATIONS["coordination"]
+
+def test_rootless_partial_chart_hypotheses_are_separate_from_parse_metrics():
+    sentence, forest = _validation_sentence()
+    rootless = PackedForest(
+        schema=forest.schema,
+        tokens=forest.tokens,
+        alternatives=forest.alternatives,
+        roots=(),
+        complete=False,
+        truncated=True,
+        budget_exhausted=True,
+    )
+    report = evaluate_validation(
+        FakeParser(rootless),
+        [sentence],
+        training_documents={"train-doc"},
+        max_errors_per_family=10,
+    )
+
+    # The xcomp hypothesis is visible, but it is not scored as a coherent parse.
+    assert report["per_relation"]["xcomp"]["predicted"] == 0
+    assert report["per_relation"]["xcomp"]["false_positives"] == 0
+    assert report["partial_chart_diagnostics"]["candidate_counts_by_relation"]["xcomp"] == 1
+    assert report["partial_chart_diagnostics"]["total_candidates"] >= 1
