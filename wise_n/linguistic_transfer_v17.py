@@ -173,6 +173,10 @@ class EnglishLinguisticTransfer:
         self.verb_oblique_marker_totals: Counter[str] = Counter()
 
     def fit(self, sentences: Sequence[ConlluSentence]) -> "EnglishLinguisticTransfer":
+        # The meaning-graph layer fingerprints the fitted model lazily. A new
+        # fit invalidates that evidence snapshot before learned counts change.
+        if hasattr(self, "_wise_english_meaning_snapshot_v1"):
+            delattr(self, "_wise_english_meaning_snapshot_v1")
         if not sentences:
             raise ValueError("at least one training sentence is required")
         self.morphology.fit_sentences(sentences)
