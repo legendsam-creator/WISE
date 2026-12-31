@@ -395,8 +395,9 @@ def build_mrs(meaning: UtteranceMeaning) -> MRSRepresentation:
     def add_ep(
         source_id: str, predicate: str, arguments: tuple[MRSArgument, ...],
         evidence_ids=(), status="candidate", claim_status="unknown",
+        label_variable_id: str | None = None,
     ) -> str:
-        label = add_variable(source_id + ":label", "h", evidence_ids)
+        label = label_variable_id or add_variable(source_id + ":label", "h", evidence_ids)
         handle_for_source[source_id] = label
         ep = ElementaryPredication(
             _id("mrs-ep", source_id, predicate), predicate, label, arguments,
@@ -469,11 +470,12 @@ def build_mrs(meaning: UtteranceMeaning) -> MRSRepresentation:
                 } else "variable",
             ))
         if parent_var is not None:
-            arguments.append(MRSArgument("PARENT_SCOPE", parent_var))
+            arguments.append(MRSArgument("PARENT_SCOPE", parent_var, value_type="handle"))
         scope_predication_id = add_ep(
             operator.operator_id,
             f"scope:{operator.kind}:{operator.value.casefold()}",
             tuple(arguments), operator.evidence_ids,
+            label_variable_id=node_variables[operator.operator_id],
         )
         scope_candidates.append(MRSScopeCandidate(
             scope_id=operator.operator_id, kind=operator.kind, value=operator.value,
