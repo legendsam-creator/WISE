@@ -56,11 +56,12 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/wise-chart"
           python - <<'PY'
+          import os
           from pathlib import Path
           from benchmarks.fetch_human_authored_eval_sources import _masc_links, _download
           links = _masc_links()
           url = links["masc-conll.zip"]
-          _download(url, Path("$RUNNER_TEMP/wise-chart/masc-conll.zip"))
+          _download(url, Path(os.environ["RUNNER_TEMP"]) / "wise-chart" / "masc-conll.zip")
           PY
       - name: Evaluate on held-out MASC documents
         run: |
