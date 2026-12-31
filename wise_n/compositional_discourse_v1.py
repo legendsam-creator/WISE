@@ -706,7 +706,18 @@ def _clause_links(
                 and previous_position >= 0
                 and str(getattr(rows[previous_position], "upos", "")).upper() == "VERB"
             ):
-                relation = "infinitival_complement_candidate"
+                matrix_morphology = str(
+                    getattr(rows[previous_position], "morphology", "")
+                ).casefold()
+                matrix_is_passive_participle = (
+                    "verbform=part" in matrix_morphology
+                    and "voice=pass" in matrix_morphology
+                )
+                relation = (
+                    "adverbial_infinitive_candidate"
+                    if matrix_is_passive_participle
+                    else "infinitival_complement_candidate"
+                )
         if relation is None:
             continue
 
@@ -1440,6 +1451,246 @@ def _clause_links(
             relation="bare_complement_clause_candidate",
             marker="",
             confidence=0.55,
+            evidence_ids=(evidence,),
+        ))
+
+    # Implicit finite relative clauses: require a shared, overt nominal
+    # argument of both events. Pronouns and subjectless event pairs are
+    # excluded so ordinary controlled complements do not become ACL links.
+    predicate_mention_ids = {
+        item.mention_id for item in meaning.mentions
+        if item.mention_type == "predicate"
+    }
+    ordered_event_tokens = sorted(
+        event_tokens.items(), key=lambda item: int(item[1].index)
+    )
+    for target_id, target_token in ordered_event_tokens:
+        target_morphology = str(
+            getattr(target_token, "morphology", "")
+        ).casefold()
+        finite_target = (
+            "verbform=fin" in target_morphology
+            or target_morphology in {"finite", "present", "past", "third_person_singular"}
+        )
+        if not finite_target:
+            continue
+        target_event = event_by_id.get(target_id)
+        if target_event is None:
+            continue
+        target_arguments = {
+            participant.mention_id: (participant.grammatical_role or "").split(":", 1)[0]
+            for participant in target_event.participants
+            if (participant.grammatical_role or "").split(":", 1)[0]
+            in {"nsubj", "csubj", "obj", "iobj"}
+        }
+        if not target_arguments:
+            continue
+        options = []
+        for matrix_id, matrix_token in ordered_event_tokens:
+            if matrix_id == target_id:
+                continue
+            matrix_event = event_by_id.get(matrix_id)
+            if matrix_event is None:
+                continue
+            matrix_arguments = {
+                participant.mention_id: (participant.grammatical_role or "").split(":", 1)[0]
+                for participant in matrix_event.participants
+                if (participant.grammatical_role or "").split(":", 1)[0]
+                in {"nsubj", "csubj", "obj", "iobj"}
+            }
+            for mention_id in set(matrix_arguments).intersection(target_arguments):
+                mention = mention_by_id.get(mention_id)
+                if (
+                    mention is None or mention_id in predicate_mention_ids
+                    or mention.mention_type == "predicate"
+                    or mention.surface.casefold().strip(".,!?;:()[]{}\\\"'“”‘’") in _PRONOUNS
+                    or mention.end > int(target_token.start)
+                    or int(target_token.start) - mention.end > 40
+                ):
+                    continue
+                lo, hi = sorted((int(matrix_token.index), int(target_token.index)))
+                between = [
+                    item for item in rows if lo < int(item.index) < hi
+                ]
+                if any(
+                    _surface(item, meaning.text) in _HARD_BOUNDARIES
+                    or str(getattr(item, "upos", "")).upper() in {"CCONJ", "SCONJ"}
+                    for item in between
+                ):
+                    continue
+                options.append((
+                    int(target_token.start) - mention.end,
+                    abs(int(matrix_token.index) - int(target_token.index)),
+                    matrix_id,
+                    mention_id,
+                ))
+        if not options:
+            continue
+        options.sort()
+        if len(options) > 1 and options[0][:2] == options[1][:2]:
+            continue
+        _mention_gap, _event_gap, matrix_id, mention_id = options[0]
+        if any(
+            item.source_event_id == matrix_id
+            and item.target_event_id == target_id
+            and item.relation in {
+                "relative_clause_candidate", "implicit_relative_clause_candidate",
+            }
+            for item in links
+        ):
+            continue
+        evidence = add_evidence(MeaningEvidence(
+            evidence_id=_stable_id(
+                "evidence-implicit-finite-relative",
+                meaning.utterance_id, matrix_id, target_id, mention_id,
+            ),
+            kind="shared_nominal_relative_gap",
+            value=mention_by_id[mention_id].surface,
+            source="wise_document_clause_composer",
+            confidence=0.46,
+            start=mention_by_id[mention_id].start,
+            end=int(target_token.end),
+            source_ref=f"utterance:{meaning.utterance_id}",
+        ))
+        links.append(ClauseLink(
+            link_id=_stable_id(
+                "clause-link-implicit-finite-relative",
+                meaning.utterance_id, matrix_id, target_id, mention_id,
+            ),
+            source_event_id=matrix_id,
+            target_event_id=target_id,
+            relation="implicit_relative_clause_candidate",
+            marker="",
+            confidence=0.46,
+            evidence_ids=(evidence,),
+        ))
+
+    # Clausal subjects are linked only when the matrix event explicitly
+    # assigns csubj to a mention span containing a separately aligned event.
+    for matrix_id, matrix_token in ordered_event_tokens:
+        matrix_event = event_by_id.get(matrix_id)
+        if matrix_event is None:
+            continue
+        for participant in matrix_event.participants:
+            if (participant.grammatical_role or "").split(":", 1)[0] != "csubj":
+                continue
+            clause_mention = mention_by_id.get(participant.mention_id)
+            if clause_mention is None:
+                continue
+            targets = [
+                (event_id, event_token)
+                for event_id, event_token in ordered_event_tokens
+                if event_id != matrix_id
+                and clause_mention.start <= int(event_token.start)
+                and int(event_token.end) <= clause_mention.end
+            ]
+            if len(targets) != 1:
+                continue
+            target_id, target_token = targets[0]
+            evidence = add_evidence(MeaningEvidence(
+                evidence_id=_stable_id(
+                    "evidence-clausal-subject",
+                    meaning.utterance_id, matrix_id, target_id, clause_mention.mention_id,
+                ),
+                kind="explicit_csubj_dependency",
+                value=clause_mention.surface,
+                source="wise_document_clause_composer",
+                confidence=0.72,
+                start=clause_mention.start,
+                end=clause_mention.end,
+                source_ref=f"utterance:{meaning.utterance_id}",
+            ))
+            links.append(ClauseLink(
+                link_id=_stable_id(
+                    "clause-link-csubj",
+                    meaning.utterance_id, matrix_id, target_id, clause_mention.mention_id,
+                ),
+                source_event_id=matrix_id,
+                target_event_id=target_id,
+                relation="clausal_subject_candidate",
+                marker="to" if clause_mention.surface.casefold().startswith("to ") else "",
+                confidence=0.72,
+                evidence_ids=(evidence,),
+            ))
+
+    # Parataxis requires two distinct overt clause subjects and a punctuation
+    # boundary without a coordinator or subordinator between the predicates.
+    for (left_id, left_token), (right_id, right_token) in zip(
+        ordered_event_tokens, ordered_event_tokens[1:]
+    ):
+        left_event = event_by_id.get(left_id)
+        right_event = event_by_id.get(right_id)
+        if left_event is None or right_event is None:
+            continue
+        left_subjects = event_subject_mentions(left_id)
+        right_subjects = event_subject_mentions(right_id)
+        if not left_subjects or not right_subjects:
+            continue
+        left_subject_ids = {
+            mention_id for mention_id, mention in left_subjects.items()
+            if mention.end <= int(left_token.start)
+        }
+        right_subject_ids = {
+            mention_id for mention_id, mention in right_subjects.items()
+            if int(right_token.end) <= mention.start
+        }
+        if not left_subject_ids or not right_subject_ids:
+            continue
+        if left_subject_ids.intersection(right_subject_ids):
+            continue
+        between = [
+            item for item in rows
+            if int(left_token.end) <= int(item.start)
+            and int(item.end) <= int(right_token.start)
+        ]
+        separators = [
+            item for item in between
+            if _surface(item, meaning.text) in {",", ";", ":", "—", "–"}
+        ]
+        if len(separators) != 1:
+            continue
+        if any(
+            str(getattr(item, "upos", "")).upper() in {"CCONJ", "SCONJ"}
+            for item in between
+        ):
+            continue
+        separator = separators[0]
+        if any(
+            item.start < separator.start and item.end > separator.end
+            for item in between
+        ):
+            continue
+        left_finite = str(getattr(left_token, "morphology", "")).casefold()
+        right_finite = str(getattr(right_token, "morphology", "")).casefold()
+        if not (
+            "verbform=fin" in left_finite or left_finite in {"finite", "present", "past"}
+        ) or not (
+            "verbform=fin" in right_finite or right_finite in {"finite", "present", "past"}
+        ):
+            continue
+        evidence = add_evidence(MeaningEvidence(
+            evidence_id=_stable_id(
+                "evidence-parataxis", meaning.utterance_id,
+                left_id, right_id, separator.start,
+            ),
+            kind="independent_subject_punctuation_boundary",
+            value=_surface(separator, meaning.text),
+            source="wise_document_clause_composer",
+            confidence=0.64,
+            start=int(left_token.start),
+            end=int(right_token.end),
+            source_ref=f"utterance:{meaning.utterance_id}",
+        ))
+        links.append(ClauseLink(
+            link_id=_stable_id(
+                "clause-link-parataxis", meaning.utterance_id,
+                left_id, right_id, separator.start,
+            ),
+            source_event_id=left_id,
+            target_event_id=right_id,
+            relation="paratactic_clause_candidate",
+            marker=_surface(separator, meaning.text),
+            confidence=0.64,
             evidence_ids=(evidence,),
         ))
 
