@@ -906,18 +906,27 @@ def _clause_links(
                     or "gerund" in str(getattr(right[1], "morphology", "")).casefold()
                 )
             )
-            local_subject = any(
-                mention.mention_type != "predicate"
-                and int(token.end) <= mention.start < int(right[1].start)
-                and mention.surface.casefold() not in _PRONOUNS
-                for mention in meaning.mentions
-            )
-            local_subject_token = any(
-                int(token.end) <= int(item.start) < int(right[1].start)
+            # A nominal inside a prepositional noun phrase is not an
+            # embedded clause subject ("in the absence of continued practice").
+            # Accept a local token subject only when it directly precedes the
+            # predicate and no second preposition intervenes.
+            local_subject_tokens = [
+                item for item in rows
+                if int(token.end) <= int(item.start) < int(right[1].start)
                 and str(getattr(item, "upos", "")).upper() in {"NOUN", "PROPN", "PRON"}
-                and _surface(item, meaning.text).casefold() not in {"who", "whom", "whose", "which", "that"}
-                for item in rows
-            )
+                and _surface(item, meaning.text).casefold()
+                not in {"who", "whom", "whose", "which", "that"}
+                and sum(
+                    1 for other in rows
+                    if int(item.index) < int(other.index) < int(right[1].index)
+                ) <= 3
+                and not any(
+                    str(getattr(other, "upos", "")).upper() == "ADP"
+                    for other in rows
+                    if int(item.index) < int(other.index) < int(right[1].index)
+                )
+            ]
+            local_subject_token = bool(local_subject_tokens)
             purpose_infinitive = (
                 marker == "in"
                 and any(
@@ -955,7 +964,7 @@ def _clause_links(
                 and not event_subject_ids(right[0])
             )
             if not (gerund_or_participle or purpose_infinitive) or not (
-                local_subject or local_subject_token or inherited_subject
+                target_subject_mentions or local_subject_token or inherited_subject
                 or controlled_matrix_subject or postposed_controlled_gerund
             ):
                 continue
@@ -1523,7 +1532,8 @@ def _clause_links(
                     mention is None or mention_id in predicate_mention_ids
                     or mention.mention_type == "predicate"
                     or mention.surface.casefold().strip(".,!?;:()[]{}\\\"'“”‘’") in _PRONOUNS
-                    or mention.end > int(target_token.start)
+                    or mention.end > min(int(target_token.start), int(matrix_token.start))
+                    or mention.start >= min(int(target_token.start), int(matrix_token.start))
                     or int(target_token.start) - mention.end > 40
                 ):
                     continue
@@ -1583,6 +1593,91 @@ def _clause_links(
             confidence=0.46,
             evidence_ids=(evidence,),
         ))
+
+    # A fronted infinitival/gerund clause can function as a clausal
+    # subject when its object/subject is independently reused as the matrix
+    # subject. This is argument-structure evidence, not a positional guess.
+    if ordered_event_tokens:
+        first_id, first_token = ordered_event_tokens[0]
+        first_surface = _surface(first_token, meaning.text).casefold()
+        fronted_to = any(
+            _surface(item, meaning.text).casefold() == "to"
+            and int(item.end) <= int(first_token.start)
+            and not any(
+                str(getattr(other, "upos", "")).upper() == "VERB"
+                and int(other.start) < int(first_token.start)
+                for other in rows
+            )
+            for item in rows
+        )
+        first_morphology = str(
+            getattr(first_token, "morphology", "")
+        ).casefold()
+        fronted_gerund = (
+            first_surface.endswith("ing")
+            or "verbform=ger" in first_morphology
+        )
+        if fronted_to or fronted_gerund:
+            for matrix_id, matrix_token in ordered_event_tokens[1:]:
+                if int(matrix_token.index) <= int(first_token.index):
+                    continue
+                between = [
+                    item for item in rows
+                    if int(first_token.end) <= int(item.start)
+                    and int(item.end) <= int(matrix_token.start)
+                ]
+                if any(
+                    _surface(item, meaning.text) in _HARD_BOUNDARIES
+                    or str(getattr(item, "upos", "")).upper() in {"CCONJ", "SCONJ"}
+                    for item in between
+                ):
+                    continue
+                first_event = event_by_id.get(first_id)
+                matrix_event = event_by_id.get(matrix_id)
+                if first_event is None or matrix_event is None:
+                    continue
+                first_roles = {
+                    item.mention_id: (item.grammatical_role or "").split(":", 1)[0]
+                    for item in first_event.participants
+                }
+                matrix_roles = {
+                    item.mention_id: (item.grammatical_role or "").split(":", 1)[0]
+                    for item in matrix_event.participants
+                }
+                shared_subjects = [
+                    mention_id for mention_id in set(first_roles).intersection(matrix_roles)
+                    if matrix_roles[mention_id] == "nsubj"
+                    and first_roles[mention_id] in {"nsubj", "obj", "iobj"}
+                ]
+                if len(shared_subjects) != 1:
+                    continue
+                mention_id = shared_subjects[0]
+                evidence = add_evidence(MeaningEvidence(
+                    evidence_id=_stable_id(
+                        "evidence-shared-argument-csubj",
+                        meaning.utterance_id, matrix_id, first_id, mention_id,
+                    ),
+                    kind="fronted_clause_shared_matrix_subject",
+                    value=mention_by_id[mention_id].surface,
+                    source="wise_document_clause_composer",
+                    confidence=0.56,
+                    start=int(first_token.start),
+                    end=int(matrix_token.end),
+                    source_ref=f"utterance:{meaning.utterance_id}",
+                ))
+                links.append(ClauseLink(
+                    link_id=_stable_id(
+                        "clause-link-shared-argument-csubj",
+                        meaning.utterance_id, matrix_id, first_id, mention_id,
+                    ),
+                    source_event_id=matrix_id,
+                    target_event_id=first_id,
+                    relation="clausal_subject_candidate",
+                    marker="to" if fronted_to else "",
+                    confidence=0.56,
+                    evidence_ids=(evidence,),
+                ))
+                break
 
     # Clausal subjects are linked only when the matrix event explicitly
     # assigns csubj to a mention span containing a separately aligned event.
@@ -1682,11 +1777,30 @@ def _clause_links(
             continue
         left_finite = str(getattr(left_token, "morphology", "")).casefold()
         right_finite = str(getattr(right_token, "morphology", "")).casefold()
-        if not (
-            "verbform=fin" in left_finite or left_finite in {"finite", "present", "past"}
-        ) or not (
-            "verbform=fin" in right_finite or right_finite in {"finite", "present", "past"}
-        ):
+        left_is_finite = (
+            "verbform=fin" in left_finite
+            or left_finite in {"finite", "present", "past"}
+            or any(
+                str(getattr(item, "upos", "")).upper() == "AUX"
+                and int(item.start) < int(left_token.start)
+                and int(item.end) > max(
+                    (mention.end for mention in left_subjects.values()
+                     if mention.end <= int(left_token.start)),
+                    default=int(left_token.start) - 12,
+                )
+                for item in rows
+            )
+        )
+        right_is_finite = (
+            "verbform=fin" in right_finite
+            or right_finite in {"finite", "present", "past"}
+            or any(
+                str(getattr(item, "upos", "")).upper() == "AUX"
+                and int(left_token.end) < int(item.start) < int(right_token.start)
+                for item in rows
+            )
+        )
+        if not (left_is_finite and right_is_finite):
             continue
         evidence = add_evidence(MeaningEvidence(
             evidence_id=_stable_id(
