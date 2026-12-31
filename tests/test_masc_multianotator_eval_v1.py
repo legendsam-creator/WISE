@@ -882,13 +882,13 @@ demolish-v sense list
 def test_sentence_index_join_requires_sequential_explicit_item_ids():
     files = {
         "masc_wordsense/data/IAA/round3/README.data.round3": (
-            b"annotators: 107, 108\\n"
+            b"annotators: 107, 108\n"
         ),
         "masc_wordsense/data/IAA/round3/try-v.txt": (
-            b"107\\t108\\n1\\t1\\t2\\n2\\t2\\t1\\n"
+            b"107\t108\n1\t1\t2\n2\t2\t1\n"
         ),
         "masc_wordsense/data/IAA/round3/round3-try-v-sentences.txt": (
-            b"first context\\nsecond context\\n"
+            b"first context\nsecond context\n"
         ),
     }
     result = parser._parse_iaa(files)
@@ -901,13 +901,13 @@ def test_sentence_index_join_requires_sequential_explicit_item_ids():
 def test_sentence_index_join_rejects_row_count_match_without_item_ids():
     files = {
         "masc_wordsense/data/IAA/round3/README.data.round3": (
-            b"annotators: 107, 108\\n"
+            b"annotators: 107, 108\n"
         ),
         "masc_wordsense/data/IAA/round3/try-v.txt": (
-            b"107\\t108\\n1\\t2\\n2\\t1\\n"
+            b"107\t108\n1\t2\n2\t1\n"
         ),
         "masc_wordsense/data/IAA/round3/round3-try-v-sentences.txt": (
-            b"first context\\nsecond context\\n"
+            b"first context\nsecond context\n"
         ),
     }
     result = parser._parse_iaa(files)
