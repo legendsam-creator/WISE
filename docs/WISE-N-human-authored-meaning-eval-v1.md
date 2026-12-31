@@ -173,7 +173,7 @@ MASC-CONLL archive uses the implemented CoNLL-2008 layout. The current CI
 workflow repeats source acquisition and inspection so that these assumptions
 remain reproducible.
 
-## Reproducibility and data handling
+See also [`WISE-ENGLISH-UNDERSTANDING-GAPS-AND-NONNEURAL-ROADMAP.md`](WISE-ENGLISH-UNDERSTANDING-GAPS-AND-NONNEURAL-ROADMAP.md) for the current capability boundary and staged symbolic-only route toward broader English understanding.\n\n## Reproducibility and data handling
 
 Source downloads are pinned where an immutable source commit is available.
 The MASC release assets are fetched from the official MASC data-download page;
