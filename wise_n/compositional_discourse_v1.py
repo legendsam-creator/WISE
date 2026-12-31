@@ -920,6 +920,11 @@ def _clause_links(
                     1 for other in rows
                     if int(item.index) < int(other.index) < int(right[1].index)
                 ) <= 3
+                and any(
+                    str(getattr(prefix, "upos", "")).upper() in {"DET", "ADJ", "NUM"}
+                    for prefix in rows
+                    if int(token.index) < int(prefix.index) < int(item.index)
+                )
                 and not any(
                     str(getattr(other, "upos", "")).upper() == "ADP"
                     for other in rows
