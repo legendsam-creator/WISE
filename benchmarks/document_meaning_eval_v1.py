@@ -57,6 +57,7 @@ def _read_test_jsonl(path: Path) -> tuple[dict, ...]:
 
 def evaluate(records: Iterable[dict], analyzer: EnglishLinguisticTransfer) -> dict:
     coref_pred: set[tuple] = set()
+    ranked_coref_pred: dict[int, set[tuple]] = {1: set(), 3: set(), 5: set()}
     coref_gold: set[tuple] = set()
     pronominal_gold: set[tuple] = set()
     clause_pred: set[tuple] = set()
@@ -117,10 +118,14 @@ def evaluate(records: Iterable[dict], analyzer: EnglishLinguisticTransfer) -> di
                 item for item in meanings[target_index].mentions
                 if item.mention_id == link.target_mention_id
             )
-            coref_pred.add((
+            edge = (
                 link.source_utterance_id, source.start, source.end,
                 link.target_utterance_id, target.start, target.end,
-            ))
+            )
+            coref_pred.add(edge)
+            for cutoff in ranked_coref_pred:
+                if link.rank <= cutoff:
+                    ranked_coref_pred[cutoff].add(edge)
 
         for index, item in enumerate(record["utterances"]):
             uid = meanings[index].utterance_id
@@ -192,6 +197,16 @@ def evaluate(records: Iterable[dict], analyzer: EnglishLinguisticTransfer) -> di
     predicted_sources = {(edge[0], edge[1], edge[2]) for edge in coref_pred}
     pronominal_covered = predicted_sources & pronominal_sources
     gold_antecedent_covered = {(edge[0], edge[1], edge[2]) for edge in (coref_pred & coref_gold)} & pronominal_sources
+
+    candidate_ranking = {}
+    for cutoff, edges in ranked_coref_pred.items():
+        covered_at_cutoff = {(edge[0], edge[1], edge[2]) for edge in edges} & pronominal_sources
+        correct_at_cutoff = {(edge[0], edge[1], edge[2]) for edge in (edges & coref_gold)} & pronominal_sources
+        candidate_ranking["top_" + str(cutoff)] = {
+            **_prf(edges, coref_gold),
+            "source_candidate_coverage": len(covered_at_cutoff) / len(pronominal_sources) if pronominal_sources else 0.0,
+            "source_gold_antecedent_coverage": len(correct_at_cutoff) / len(pronominal_sources) if pronominal_sources else 0.0,
+        }
 
     ambiguous_pred = {
         edge for edge in coref_pred
@@ -266,6 +281,7 @@ def evaluate(records: Iterable[dict], analyzer: EnglishLinguisticTransfer) -> di
             ),
         },
         "coreference": _prf(coref_pred, coref_gold),
+        "candidate_ranking": candidate_ranking,
         "pronominal_coreference": _prf(
             {edge for edge in coref_pred if edge[0:3] in pronominal_sources},
             pronominal_gold,
