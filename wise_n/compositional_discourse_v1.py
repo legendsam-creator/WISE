@@ -772,8 +772,7 @@ def _clause_links(
                 if int(token.index) < int(item.index) < int(right[1].index)
             ]
             if any(
-                str(getattr(item, "upos", "")).upper() == "ADP"
-                and _surface(item, meaning.text).casefold() == "to"
+                _surface(item, meaning.text).casefold() == "to"
                 for item in between_right
             ):
                 continue
@@ -998,9 +997,17 @@ def _clause_links(
                         for item in intervening
                     )
                 )
+                # An object-gap relative requires an independently
+                # expressed embedded subject ("the book Bob bought"). A
+                # repeated object-role assignment by itself is too noisy in
+                # WISE event frames and can span unrelated coordinated clauses.
+                if overt_object_gap and not following_subjects:
+                    overt_object_gap = False
                 if not (
-                    shared_head_subject or overt_object_gap
-                    or following_subjects or reduced_head_relative
+                    (shared_head_subject and reduced_head_relative)
+                    or overt_object_gap
+                    or following_subjects
+                    or reduced_head_relative
                 ):
                     continue
                 subject = (
