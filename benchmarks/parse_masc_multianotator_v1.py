@@ -375,29 +375,7 @@ def parse_graf_wordnet_xml(
                 active_sense_map = sense_map or {}
                 mapped_labels, mapped_kinds = _mapped_labels(sense, active_sense_map)
                 source_ids = _sense_value_parts(sense, active_sense_map)
-                gloss_index = _gloss_sense_index(active_sense_map)
-                matched_items = sum(
-                    1 for item in source_ids
-                    if item in active_sense_map
-                    or _normalize_sense_label(item) in gloss_index
-                )
-                if active_sense_map and matched_items == len(source_ids):
-                    mapping_status = "mapped"
-                elif matched_items:
-                    mapping_status = "partially_mapped"
-                elif not active_sense_map:
-                    mapping_status = "no_round_inventory"
-                elif any(
-                    kind in {
-                        "unmapped_source_sense_id",
-                        "unmapped_sense_label",
-                        "unmapped_sense_code",
-                    }
-                    for kind in mapped_kinds
-                ):
-                    mapping_status = "unmapped"
-                else:
-                    mapping_status = "explicit_non_sense"
+                mapping_status = _sense_mapping_status(sense, active_sense_map)
                 mapping_statuses[mapping_status] += 1
                 label_kind = (
                     "set_valued_wordnet_senses" if len(mapped_labels) > 1
@@ -562,8 +540,15 @@ def _readme_structure_diagnostics(files: dict[str, bytes], round_dir: str) -> di
             counts["candidate_rows_with_pipe"] += 1
         if "\t" in line:
             counts["candidate_rows_with_tab"] += 1
+    signal_lines = [
+        re.sub(r"\\s+", " ", line).strip()[:180]
+        for line in text.splitlines()
+        if re.search(r"sense|wordnet|masc", line, re.I)
+        and not re.search(r"annotator", line, re.I)
+    ][:30]
     return {
         "readme_found": True,
+        "readme_signal_lines": signal_lines,
         "line_count": len(text.splitlines()),
         "sense_header_count": counts["sense_section_headers"],
         "inventory_header_count": counts["inventory_header_lines"],
@@ -655,8 +640,10 @@ def _sentence_index_catalog(files: dict[str, bytes]) -> tuple[dict, dict]:
 
 
 def _sentence_index_for_table(
-    catalog: dict, round_id: str, lemma: str, expected_rows: int, diagnostics: Counter
+    catalog: dict, round_id: str, lemma: str, expected_rows: int, diagnostics: Counter,
+    *, table_rows: list[list[str]] | None = None, item_column: bool = False,
 ) -> dict | None:
+    """Join by ordinal only after strict row-count and row-identity-shape checks."""
     entry = catalog.get((round_id.casefold(), lemma.casefold()))
     if entry is None:
         diagnostics["tables_without_sentence_index"] += 1
@@ -664,6 +651,23 @@ def _sentence_index_for_table(
     if len(entry["rows"]) != expected_rows:
         diagnostics["table_sentence_index_row_count_mismatches"] += 1
         return None
+    if any(not row.strip() for row in entry["rows"]):
+        diagnostics["sentence_index_blank_rows"] += 1
+        return None
+    if table_rows is not None:
+        if len(table_rows) != expected_rows or not table_rows:
+            diagnostics["table_sentence_index_row_structure_mismatches"] += 1
+            return None
+        widths = {len(row) for row in table_rows}
+        if len(widths) != 1 or 0 in widths:
+            diagnostics["table_sentence_index_row_structure_mismatches"] += 1
+            return None
+        if item_column:
+            ids = [row[0].strip() for row in table_rows]
+            expected_ids = [str(index) for index in range(1, expected_rows + 1)]
+            if ids != expected_ids:
+                diagnostics["table_sentence_index_item_id_mismatches"] += 1
+                return None
     diagnostics["tables_joined_to_sentence_index"] += 1
     return entry
 
@@ -744,6 +748,45 @@ def _mapped_labels(raw_value: str, sense_map: dict[str, dict]) -> tuple[list[str
         kinds.append(raw_kind)
     return labels, kinds
 
+def _sense_mapping_status(raw_value: str, sense_map: dict[str, dict]) -> str:
+    """Classify coverage without collapsing duplicate-gloss ambiguity into success."""
+    if not sense_map:
+        return "no_round_inventory"
+    values = _sense_value_parts(raw_value, sense_map)
+    if not values:
+        return "unmapped"
+    gloss_index = _gloss_sense_index(sense_map)
+    matched = 0
+    ambiguous = 0
+    unresolved = 0
+    explicit_only = True
+    for value in values:
+        if value in sense_map:
+            matched += 1
+            explicit_only = False
+            continue
+        candidates = gloss_index.get(_normalize_sense_label(value), [])
+        if len(candidates) > 1:
+            ambiguous += 1
+            explicit_only = False
+        elif len(candidates) == 1:
+            matched += 1
+            explicit_only = False
+        elif _label_kind(value).startswith("explicit_") or _label_kind(value) == "collocation":
+            continue
+        else:
+            unresolved += 1
+            explicit_only = False
+    if ambiguous:
+        return "ambiguous" if not unresolved else "partially_mapped_ambiguous"
+    if unresolved and matched:
+        return "partially_mapped"
+    if unresolved:
+        return "unmapped"
+    if matched:
+        return "mapped"
+    return "explicit_non_sense" if explicit_only else "unmapped"
+
 
 def _masi(left: tuple[str, ...], right: tuple[str, ...]) -> float:
     a, b = set(left), set(right)
@@ -805,6 +848,7 @@ def _parse_iaa(files: dict[str, bytes]) -> dict:
             sentence_entry = _sentence_index_for_table(
                 sentence_indexes, round_id, lemma, len(masi_rows),
                 sentence_index_join_diagnostics,
+                table_rows=[row for _, row in masi_rows], item_column=True,
             )
             for item_ordinal, (index, row) in enumerate(masi_rows, 1):
                 if len(row) < 3:
@@ -875,6 +919,7 @@ def _parse_iaa(files: dict[str, bytes]) -> dict:
         sentence_entry = _sentence_index_for_table(
             sentence_indexes, round_id, lemma, len(rows),
             sentence_index_join_diagnostics,
+            table_rows=[row for _, row in rows], item_column=item_column,
         )
         for item_ordinal, (line_no, row) in enumerate(rows, 1):
             if len(row) != width:
