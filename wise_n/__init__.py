@@ -4,7 +4,7 @@ Importing the package or the v0.9 symbolic route does not load NumPy or the
 legacy numerical lexical grounder. The older learned path remains opt-in.
 """
 
-__all__ = ["TinyLexicalGrounder", "WISENCompositional", "SemanticFrame", "UnifiedWISE", "WorldTaskExecutor", "EndToEndWISE", "VerifiedMemory", "QueryPlanner", "LogicQueryAgent", "LogicQueryInterpreter", "LogicQueryPlanner", "ExampleConceptLearner", "ReasoningOperatorDiscovery", "WordNetLexicalGraph", "WordNetSemanticBridge"]
+__all__ = ["TinyLexicalGrounder", "WISENCompositional", "SemanticFrame", "UnifiedWISE", "WorldTaskExecutor", "EndToEndWISE", "VerifiedMemory", "QueryPlanner", "LogicQueryAgent", "LogicQueryInterpreter", "LogicQueryPlanner", "ExampleConceptLearner", "ReasoningOperatorDiscovery", "WordNetLexicalGraph", "WordNetSemanticBridge", "UtteranceMeaning", "MeaningEvidence", "MeaningMention", "EntityNode", "PredicateNode", "EventFrame", "RoleAssignment", "SemanticRelation", "DiscourseLink", "ScopeOperator", "InterpretationGroup", "UnresolvedSpan"]
 
 
 def __getattr__(name: str):
@@ -14,6 +14,13 @@ def __getattr__(name: str):
     if name == "WISENCompositional":
         from .system import WISENCompositional
         return WISENCompositional
+    if name in {
+        "UtteranceMeaning", "MeaningEvidence", "MeaningMention", "EntityNode",
+        "PredicateNode", "EventFrame", "RoleAssignment", "SemanticRelation",
+        "DiscourseLink", "ScopeOperator", "InterpretationGroup", "UnresolvedSpan",
+    }:
+        from . import utterance_meaning_v1
+        return getattr(utterance_meaning_v1, name)
     if name == "SemanticFrame":
         from .semantic_ir import SemanticFrame
         return SemanticFrame
