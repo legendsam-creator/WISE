@@ -646,3 +646,71 @@ def test_exact_pos_inventory_key_wins_even_when_other_pos_alias_exists():
     )
     assert selected is verb_inventory
     assert mode == "exact_lemma"
+
+
+
+def test_inspector_compares_iaa_sentence_rows_with_fullset_source_corpus_privately():
+    payload = io.BytesIO()
+    with zipfile.ZipFile(payload, "w") as archive:
+        archive.writestr(
+            "MASC/masc_wordsense/data/Full_set/round3/try-v/try-v.txt",
+            (
+                "A context example.\n"
+                "A second context.\n"
+                "A second context.\n"
+            ),
+        )
+        archive.writestr(
+            "MASC/masc_wordsense/data/Full_set/round3/try-v/try-v-wn.xml",
+            b'''<graph><node id="target"><fs>
+              <f name="orig-start" value="20"/>
+              <f name="orig-end" value="26"/>
+              <f name="orig-text" value="target"/>
+              <f name="orig-text-location"><fs><f name="path" value="doc-a.txt"/></fs></f>
+              <f name="annotation0"><fs><f name="annotator" value="107"/><f name="sense" value="1"/></fs></f>
+            </fs></node></graph>''',
+        )
+        archive.writestr(
+            "MASC/masc_wordsense/data/IAA/round3/try-v.txt",
+            b"107\t108\n1\t1\n2\t2\n3\t3\n",
+        )
+        archive.writestr(
+            "MASC/masc_wordsense/data/IAA/round3/round3-try-v-sentences.txt",
+            (
+                "A context example.\n"
+                "A second context.\n"
+                "Missing context.\n"
+            ),
+        )
+    archive_path = Path("/tmp/masc-fullset-context-match-test.zip")
+    archive_path.write_bytes(payload.getvalue())
+
+    report = inspector.inspect_archive(str(archive_path))
+    pairing = report["sentence_index_pairings"][0]
+    assert pairing["status"] == "row_count_matches_with_possible_annotator_header"
+    assert pairing["fullset_text_rows"] == 3
+    assert pairing["context_rows_exactly_found_in_fullset"] == 1
+    assert pairing["context_rows_with_duplicate_fullset_match"] == 1
+    assert pairing["context_rows_not_found_in_fullset"] == 1
+
+    xml_summary = report["xml_files"][0]["orig_text_structure"]
+    assert xml_summary["orig_text_occurrence_count"] == 1
+    assert xml_summary["orig_text_token_count_buckets"] == {"1": 1}
+    assert xml_summary["span_width_equals_text_length_count"] == 1
+
+    exported = json.dumps(report)
+    assert "A context example" not in exported
+    assert "A second context" not in exported
+    assert "Missing context" not in exported
+
+
+def test_orig_text_structure_does_not_export_context_values():
+    xml = b'''<graph><node id="n1"><fs>
+      <f name="orig-start" value="5"/>
+      <f name="orig-end" value="16"/>
+      <f name="orig-text" value="private context"/>
+    </fs></node></graph>'''
+    summary = inspector._orig_text_structure(xml)
+    assert summary["orig_text_occurrence_count"] == 1
+    assert summary["orig_text_token_count_buckets"] == {"2": 1}
+    assert "private context" not in json.dumps(summary)
