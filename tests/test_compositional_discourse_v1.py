@@ -388,3 +388,71 @@ def test_scare_quotes_without_reporting_or_internal_event_are_not_quoted_speech(
     assert not any(item.scope == "quoted" for item in document.speech_acts)
     assert any(item.scope == "outer" and item.act_type == "statement"
                for item in document.speech_acts)
+
+
+
+def test_unique_recent_typed_it_is_selected_while_distant_untyped_stays_candidate():
+    distant = _meaning(
+        "u-old-device",
+        "The device arrived.",
+        unresolved_mentions=(("m-old-device", "device"),),
+        event_specs=(("e-old-arrive", "arrive", "arrived", (("m-old-device", "nsubj"),), "asserted"),),
+    )
+    intervening = [
+        _meaning(f"u-filler-{index}", f"An unrelated statement {index}.")
+        for index in range(1, 6)
+    ]
+    recent = _meaning(
+        "u-project",
+        "The project passed review.",
+        entities=(("m-project-recent", "project", "entity-project-recent", "project", ("entity_type:object",), "nsubj"),),
+        event_specs=(("e-project-pass", "pass", "passed", (("m-project-recent", "nsubj"),), "asserted"),),
+    )
+    final = _meaning(
+        "u-it-after-project",
+        "It will proceed.",
+        unresolved_mentions=(("m-it-after-project", "It"),),
+        event_specs=(("e-proceed-project", "proceed", "proceed", (("m-it-after-project", "nsubj"),), "hypothesized"),),
+    )
+
+    document = compose_document([distant, *intervening, recent, final])
+    options = [
+        item for item in document.coreference_candidates
+        if item.source_mention_id == "m-it-after-project"
+    ]
+    selected = [item for item in options if item.status == "selected"]
+
+    assert len(selected) == 1
+    assert selected[0].target_mention_id == "m-project-recent"
+    distant_option = next(item for item in options if item.target_mention_id == "m-old-device")
+    assert distant_option.status == "candidate"
+
+
+def test_competing_recent_typed_non_person_antecedents_remain_ambiguous():
+    first = _meaning(
+        "u-two-things",
+        "The project arrived and the device waited.",
+        entities=(
+            ("m-project-a", "project", "entity-project-a", "project", ("entity_type:object",), "nsubj"),
+            ("m-device-a", "device", "entity-device-a", "device", ("entity_type:object",), "nsubj"),
+        ),
+        event_specs=(
+            ("e-project-arrive", "arrive", "arrived", (("m-project-a", "nsubj"),), "asserted"),
+            ("e-device-wait", "wait", "waited", (("m-device-a", "nsubj"),), "asserted"),
+        ),
+    )
+    second = _meaning(
+        "u-it-two-things",
+        "It failed.",
+        unresolved_mentions=(("m-it-two-things", "It"),),
+        event_specs=(("e-fail-two", "fail", "failed", (("m-it-two-things", "nsubj"),), "asserted"),),
+    )
+
+    document = compose_document([first, second])
+    options = [
+        item for item in document.coreference_candidates
+        if item.source_mention_id == "m-it-two-things"
+    ]
+
+    assert len(options) >= 2
+    assert all(item.status == "ambiguous" for item in options)
