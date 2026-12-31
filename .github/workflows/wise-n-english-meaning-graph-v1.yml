@@ -1,0 +1,117 @@
+name: WISE English meaning graph evaluation v2
+
+on:
+  push:
+    branches:
+      - research/rulebook-meaning-integration-v1
+    paths:
+      - "wise_n/english_meaning_graph_v2.py"
+      - "wise_n/linguistic_transfer_v17.py"
+      - "wise_n/utterance_meaning_v1.py"
+      - "wise_n/wordnet_semantics_v15.py"
+      - "benchmarks/english_meaning_graph_eval_v1.py"
+      - "benchmarks/human_authored_meaning_eval_v1.py"
+      - "benchmarks/fetch_human_authored_eval_sources.py"
+      - "tests/test_english_meaning_graph_v2.py"
+      - "tests/test_human_authored_meaning_eval_v1.py"
+      - ".github/workflows/wise-n-english-meaning-graph-v1.yml"
+  pull_request:
+    paths:
+      - "wise_n/english_meaning_graph_v2.py"
+      - "wise_n/linguistic_transfer_v17.py"
+      - "wise_n/utterance_meaning_v1.py"
+      - "wise_n/wordnet_semantics_v15.py"
+      - "benchmarks/english_meaning_graph_eval_v1.py"
+      - "benchmarks/human_authored_meaning_eval_v1.py"
+      - "benchmarks/fetch_human_authored_eval_sources.py"
+      - "tests/test_english_meaning_graph_v2.py"
+      - "tests/test_human_authored_meaning_eval_v1.py"
+      - ".github/workflows/wise-n-english-meaning-graph-v1.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wise-english-meaning-graph-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  graph-evaluation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install test and corpus dependencies
+        run: |
+          python -m pip install -r requirements.txt
+          python -m pip install pyyaml
+
+      - name: Run focused graph and human annotation tests
+        run: |
+          ulimit -v 4194304
+          python -m pytest -q \
+            tests/test_english_meaning_graph_v2.py \
+            tests/test_human_authored_meaning_eval_v1.py
+
+      - name: Fetch transient human-annotated MASC and SemCor sources
+        run: |
+          mkdir -p "$RUNNER_TEMP/wise-corpora" results
+          ulimit -v 4194304
+          python -m benchmarks.fetch_human_authored_eval_sources \
+            --output-dir "$RUNNER_TEMP/wise-corpora" \
+            --report results/human_authored_source_inventory.json
+
+      - name: Fetch pinned Universal Dependencies English Web Treebank training data
+        run: |
+          python - <<'PY'
+          import hashlib
+          import urllib.request
+          from pathlib import Path
+
+          url = (
+              "https://raw.githubusercontent.com/UniversalDependencies/"
+              "UD_English-EWT/491be069d36e378f67c29f183699eea88308ea42/"
+              "en_ewt-ud-train.conllu"
+          )
+          destination = Path("$RUNNER_TEMP")
+          destination = Path(__import__("os").environ["RUNNER_TEMP"]) / "en_ewt-ud-train.conllu"
+          request = urllib.request.Request(url, headers={"User-Agent": "WISE-English-meaning-eval/1.0"})
+          with urllib.request.urlopen(request, timeout=60) as response:
+              content = response.read()
+          if len(content) < 100_000:
+              raise RuntimeError("pinned UD English Web Treebank train file is unexpectedly small")
+          destination.write_bytes(content)
+          print({"bytes": len(content), "sha256": hashlib.sha256(content).hexdigest()})
+          PY
+
+      - name: Fetch and verify Open English WordNet 2026
+        run: |
+          curl -L --fail --retry 3 \
+            "https://github.com/globalwordnet/english-wordnet/releases/download/2026-edition/english-wordnet-2026.xml.gz" \
+            -o "$RUNNER_TEMP/english-wordnet-2026.xml.gz"
+          echo "4be64823834af267cb311995bcd46fca7a64f1c7d5b5f21c3fd747f78b861c5c  $RUNNER_TEMP/english-wordnet-2026.xml.gz" | sha256sum --check
+
+      - name: Run held-out MASC and SemCor meaning graph benchmark
+        run: |
+          ulimit -v 4194304
+          python -m benchmarks.english_meaning_graph_eval_v1 \
+            --masc-conll "$RUNNER_TEMP/wise-corpora/masc-conll.zip" \
+            --semcor "$RUNNER_TEMP/wise-corpora/semcor.zip" \
+            --ud-train "$RUNNER_TEMP/en_ewt-ud-train.conllu" \
+            --wordnet "$RUNNER_TEMP/english-wordnet-2026.xml.gz" \
+            --output results/wise_english_meaning_graph_v1.json
+
+      - name: Upload aggregate reports only
+        uses: actions/upload-artifact@v4
+        with:
+          name: wise-english-meaning-graph-v2-report
+          path: |
+            results/human_authored_source_inventory.json
+            results/wise_english_meaning_graph_v1.json
+          if-no-files-found: error
