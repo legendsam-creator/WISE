@@ -9,6 +9,7 @@ on:
       - "wise_n/grammar_chart_parser_v1.py"
       - "benchmarks/evaluate_grammar_chart_parser_v1.py"
       - "benchmarks/tune_grammar_chart_parser_v1.py"
+      - "benchmarks/diagnose_grammar_chart_ranking_v1.py"
       - "tests/test_grammar_chart_parser_v1.py"
       - "wise_n/coreference_candidates_v1.py"
       - "tests/test_coreference_candidates_v1.py"
@@ -21,6 +22,8 @@ on:
       - ".github/workflows/wise-grammar-chart-parser-v1.yml"
       - "wise_n/grammar_chart_parser_v1.py"
       - "benchmarks/evaluate_grammar_chart_parser_v1.py"
+      - "benchmarks/tune_grammar_chart_parser_v1.py"
+      - "benchmarks/diagnose_grammar_chart_ranking_v1.py"
       - "tests/test_grammar_chart_parser_v1.py"
       - "wise_n/coreference_candidates_v1.py"
       - "tests/test_coreference_candidates_v1.py"
@@ -75,6 +78,13 @@ jobs:
             --archive "$RUNNER_TEMP/wise-chart/masc-conll.zip" \
             --report "$RUNNER_TEMP/wise-chart/chart-parser-tuning-report.json"
           cp "$RUNNER_TEMP/wise-chart/chart-parser-tuning-report.json" chart-parser-tuning-report.json
+      - name: Diagnose complete-parse ranking on validation only
+        run: |
+          ulimit -v 2097152
+          python benchmarks/diagnose_grammar_chart_ranking_v1.py \
+            --archive "$RUNNER_TEMP/wise-chart/masc-conll.zip" \
+            --report "$RUNNER_TEMP/wise-chart/chart-parser-ranking-diagnosis.json"
+          cp "$RUNNER_TEMP/wise-chart/chart-parser-ranking-diagnosis.json" chart-parser-ranking-diagnosis.json
       - name: Run complete regression suite
         run: |
           ulimit -v 2097152
@@ -84,5 +94,12 @@ jobs:
         with:
           name: wise-grammar-chart-parser-v1-validation-tuning
           path: chart-parser-tuning-report.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload aggregate ranking diagnosis only
+        uses: actions/upload-artifact@v4
+        with:
+          name: wise-grammar-chart-parser-v1-ranking-diagnosis
+          path: chart-parser-ranking-diagnosis.json
           if-no-files-found: error
           retention-days: 14
