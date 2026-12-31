@@ -41,6 +41,39 @@ This remains a conditional experiment: it inherits the gold predicate and argume
 
 **Validation decision: reject the structured reranker.** On the same 1,481 candidate labels across 525 validation predicates, independent classification scored 78.055% candidate accuracy and 48.730% macro role F1. The structured reranker scored 78.055% accuracy and 48.573% macro role F1. It made no net candidate-correctness gain and reduced macro F1 by 0.157 percentage points. A0 and A1 F1 were unchanged; the A0-to-A1 and A1-to-A0 errors remained 67 and 28. A2 F1 rose by 0.257 points, but AM-LOC F1 fell by 2.299 points. The target A0/A1 ambiguity was not improved. Keep this implementation only as a reproducible negative experiment; do not integrate it or replace the independent baseline. The reserved 603-sentence test split remains untouched.
 
+
+## Input-derived predicate and argument-span candidate experiment
+
+The next evaluation removes gold argument heads and gold argument boundaries
+from candidate construction. A POS-only detector proposes predicate tokens
+(`V`, `VERB`, `AUX`, and Penn-style `VB*`). For each proposed predicate,
+the candidate generator enumerates every contiguous span of one to five
+tokens that does not contain the predicate. It uses no gold argument span,
+gold dependency head, dependency relation, or dependency-path feature to
+construct or score a candidate. Predicate lemma is approximated by the
+observed token surface; gold rolesets are not used.
+
+Training labels are assigned only after the candidate set exists: a generated
+span receives its annotated semantic role only when its start and end exactly
+match a MASC argument span for the same detected predicate. Other generated
+spans receive `NO_ROLE`. POS-proposed non-predicate tokens are trained as
+negative predicate candidates by giving their generated spans `NO_ROLE`.
+The model is trained on training documents only.
+
+Validation reports predicate detection precision/recall, the number of
+generated spans, candidate classification metrics, and exact
+predicate-role-span precision/recall/F1. Gold predicates missed by the POS
+detector and gold argument spans longer than the candidate limit remain
+false negatives in exact-span evaluation. The reported candidate coverage
+upper bound makes the span-length restriction explicit.
+
+This is a stronger candidate-discovery test than the original gold-head
+evaluation, but it is not raw-text end-to-end parsing: it relies on the
+corpus-provided POS tags. It also does not yet discover arbitrary
+discontinuous arguments, spans longer than five tokens, or predicate senses.
+Scores remain uncalibrated and are not automatically accepted into WISE's
+meaning graph. The reserved test documents are counted but never evaluated.
+
 ## Earlier rejected experiments
 
 A simple predicate-sense Naive Bayes baseline achieved 27.24% top-1 accuracy and 7.28% macro F1 over 525 validation predicates. Although 87.81% of validation predicate-sense instances had an exact lemma/roleset pair represented in training, accuracy on seen pairs was only 31.02%; unseen-sense accuracy was 0%. It is not used to condition semantic-role predictions.
@@ -68,4 +101,4 @@ python -m benchmarks.evaluate_semantic_role_decoder_v1 \
   --report predicate-role-decoder-validation.json
 ```
 
-Any future gate must evaluate independently predicted predicates and argument boundaries, then test transfer beyond MASC. PUD/test partitions remain sealed until the relevant model and selection criteria are frozen.
+The input-derived candidate experiment must be evaluated on validation before any tuning. Any future gate must also evaluate raw-text POS tagging and transfer beyond MASC. PUD/test partitions remain sealed until the relevant model and selection criteria are frozen.
