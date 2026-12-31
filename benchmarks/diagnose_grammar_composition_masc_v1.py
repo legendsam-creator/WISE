@@ -285,13 +285,27 @@ def evaluate_validation(
         ),
         "training_root_model": {
             "start_symbol": START_SYMBOL,
-            "start_category_counts": dict(sorted(parser.start_counts.items())),
-            "start_rule_probabilities": root_model["start_rule_probabilities"],
-            "single_root_training_sentences": root_model["single_root_training_sentences"],
-            "rootless_training_sentences": root_model["rootless_training_sentences"],
-            "multi_root_training_sentences": root_model["multi_root_training_sentences"],
-            "accepted_root_categories": sorted(parser.start_by_symbol),
-            "research_search_unbounded": root_model["research_search_unbounded"],
+            "start_category_counts": dict(sorted(
+                getattr(parser, "start_counts", {}).items()
+            )),
+            "start_rule_probabilities": root_model.get(
+                "start_rule_probabilities", {}
+            ),
+            "single_root_training_sentences": root_model.get(
+                "single_root_training_sentences"
+            ),
+            "rootless_training_sentences": root_model.get(
+                "rootless_training_sentences"
+            ),
+            "multi_root_training_sentences": root_model.get(
+                "multi_root_training_sentences"
+            ),
+            "accepted_root_categories": sorted(
+                getattr(parser, "start_by_symbol", {})
+            ),
+            "research_search_unbounded": root_model.get(
+                "research_search_unbounded"
+            ),
         },
         "validation_root_category": {
             "gold_unique_root_sentences": root_gold_sentences,
