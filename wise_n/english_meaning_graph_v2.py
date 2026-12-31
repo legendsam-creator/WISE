@@ -373,6 +373,12 @@ def _relation_endpoint_synset(
 
 
 def _wordnet_role_links(graph: WordNetLexicalGraph) -> tuple[_RoleLink, ...]:
+    """Build the WordNet verb/participant role edge inventory once per graph."""
+    cache_name = "_wise_english_meaning_role_links_v1"
+    cached = getattr(graph, cache_name, None)
+    if cached is not None:
+        return cached
+
     output: list[_RoleLink] = []
     for edge in graph.relations:
         raw = str(edge.relation).casefold()
@@ -402,12 +408,45 @@ def _wordnet_role_links(graph: WordNetLexicalGraph) -> tuple[_RoleLink, ...]:
             source_id=f"{edge.level}:{edge.source_id}->{edge.target_id}",
             relation=raw,
         ))
-    return tuple(output)
+    result = tuple(output)
+    setattr(graph, cache_name, result)
+    return result
+
+
+def _wordnet_role_link_index(
+    graph: WordNetLexicalGraph,
+) -> dict[str, tuple[_RoleLink, ...]]:
+    """Return the immutable verb-synset index, cached with the lexical graph."""
+    cache_name = "_wise_english_meaning_role_link_index_v1"
+    cached = getattr(graph, cache_name, None)
+    if cached is not None:
+        return cached
+    index: dict[str, list[_RoleLink]] = defaultdict(list)
+    for link in _wordnet_role_links(graph):
+        index[link.verb_synset_id].append(link)
+    result = {
+        key: tuple(sorted(values, key=lambda item: (
+            item.role, item.participant_synset_id, item.source_id
+        )))
+        for key, values in index.items()
+    }
+    setattr(graph, cache_name, result)
+    return result
 
 
 def _synset_lineage(
     graph: WordNetLexicalGraph, sense_id: str, max_hops: int = 2
 ) -> dict[str, int]:
+    """Compute bounded hypernym lineage once per sense and graph."""
+    cache_name = "_wise_english_meaning_lineage_v1"
+    cache = getattr(graph, cache_name, None)
+    if cache is None:
+        cache = {}
+        setattr(graph, cache_name, cache)
+    key = (sense_id, max_hops)
+    if key in cache:
+        return cache[key]
+
     sense = graph.senses.get(sense_id)
     if sense is None:
         return {}
@@ -418,6 +457,8 @@ def _synset_lineage(
         previous = result.get(synset.synset_id)
         if previous is None or depth < previous:
             result[synset.synset_id] = depth
+    if len(cache) < 65_536:
+        cache[key] = result
     return result
 
 
@@ -570,10 +611,9 @@ def build_utterance_meaning_v2(
         for head_index in event_head_indices
     }
     predicate_token_indices = set(predicate_token_by_head.values())
-    role_links = _wordnet_role_links(graph) if graph is not None else ()
-    role_links_by_verb: dict[str, list[_RoleLink]] = defaultdict(list)
-    for link in role_links:
-        role_links_by_verb[link.verb_synset_id].append(link)
+    role_links_by_verb = (
+        _wordnet_role_link_index(graph) if graph is not None else {}
+    )
 
     def add_evidence(
         kind: str, value: str, source: str, *, token: TransferToken | None = None,
@@ -1119,7 +1159,7 @@ def build_utterance_meaning_v2(
     # Add WordNet predicate-specific semantic-role proposals. These are
     # sense-conditioned candidates; ambiguity is preserved rather than collapsed.
     wordnet_role_candidate_count = 0
-    if graph is not None and role_links:
+    if graph is not None and role_links_by_verb:
         for head_index, arguments in arguments_by_head.items():
             predicate_token = token_by_index[predicate_token_by_head[head_index]]
             if predicate_token.upos != "VERB":
