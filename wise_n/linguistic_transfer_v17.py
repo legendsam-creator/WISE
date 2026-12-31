@@ -114,7 +114,7 @@ class LinguisticTransferAnalysis:
                 and item.head_index != item.child_index
             ):
                 raise ValueError("clause hypothesis token index is outside the analysis")
-            if item.relation not in {"acl", "advcl", "csubj", "parataxis", "ccomp", "xcomp"}:
+            if item.relation not in {"acl", "advcl", "csubj", "parataxis", "ccomp", "xcomp", "aux"}:
                 raise ValueError("unsupported clause hypothesis relation")
             if not 0.0 <= float(item.confidence) <= 1.0:
                 raise ValueError("clause hypothesis confidence must be between 0 and 1")
@@ -876,12 +876,37 @@ class EnglishLinguisticTransfer:
                 or morphology in reduced_forms
             )
 
+        # Keep auxiliary-to-lexical-predicate arcs so event alignment can
+        # canonicalize "have been attributed" to the lexical predicate
+        # rather than the first auxiliary in the chain.
+        for auxiliary_index, auxiliary in enumerate(rows):
+            if auxiliary.upos != "AUX":
+                continue
+            lexical_index = next_verb(auxiliary_index + 1, end=auxiliary_index + 5)
+            if lexical_index is None:
+                continue
+            between = rows[auxiliary_index + 1:lexical_index]
+            if any(item.upos in {"PUNCT", "CCONJ", "SCONJ"} for item in between):
+                continue
+            add(
+                lexical_index, auxiliary_index, "aux", None,
+                "auxiliary_chain_to_lexical_predicate", 0.64,
+            )
+
         # Overt relatives: the noun phrase head governs the relative predicate.
         for marker_index, item in enumerate(rows):
             marker = item.surface.casefold()
             if marker not in relative_markers:
                 continue
-            head_index = previous_nominal(marker_index)
+            head_search_start = marker_index
+            if (
+                marker in {"which", "who", "whom", "whose"}
+                and marker_index > 0
+                and rows[marker_index - 1].upos == "PUNCT"
+                and rows[marker_index - 1].surface == ","
+            ):
+                head_search_start -= 1
+            head_index = previous_nominal(head_search_start)
             child_index = next_verb(marker_index + 1, stop_at_clause_marker=True)
             if head_index is None or child_index is None:
                 continue
@@ -932,7 +957,7 @@ class EnglishLinguisticTransfer:
             marker = item.surface.casefold()
             if marker not in {"with", "by", "without", "despite"} or item.upos != "ADP":
                 continue
-            child_index = next_verb(marker_index + 1)
+            child_index = next_verb(marker_index + 1, stop_at_clause_marker=True)
             parent_index = previous_verb(marker_index - 1)
             if child_index is None or parent_index is None or not is_participial(rows[child_index]):
                 continue
