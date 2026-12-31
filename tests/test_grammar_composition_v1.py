@@ -112,7 +112,7 @@ def test_embedded_xcomp_preserves_multiple_controller_candidates():
         vp,
     )
     forest = _forest([word[0] for word in words], matrix_with_object, [
-        team, researchers, mark, leave_word, xcomp, verb, vp, matrix,
+        team, researchers, mark, leave_word, xcomp, verb, vp,
     ])
     result = compose_grammar_meaning(meaning, analysis, forest)
 
@@ -209,14 +209,11 @@ def test_adverbial_attachment_uses_marker_evidence_without_forcing_ambiguous_mar
     )
     left_word = _alt("left-word", "VERB", 1, 2, 1)
     main = _alt("main", "S", 0, 6, 1, main_subject, left_word)
-    root = _alt(
-        "root", "S", 0, 6, 1,
-        _alt("root-left", "@root-left", 0, 5, 1, main_subject, advcl),
-        _alt("root-right", "FRAG", 5, 6, 5),
-    )
+    root = _alt("root", "S", 0, 5, 1, main_subject, advcl)
+    advcl_left = advcl.left
     forest = _forest([word[0] for word in words], root, [
         main_subject, because, subordinate_subject, rain_word, advcl,
-        left_word, main, 
+        advcl_left, left_word, main,
     ])
     result = compose_grammar_meaning(meaning, analysis, forest)
     adverbial = [
@@ -243,15 +240,14 @@ def test_coordination_proposes_shared_subject_only_when_conjunct_lacks_one():
     cc = _alt("and", "FRAG|cc", 2, 3, 2)
     published_word = _alt("published-word", "VERB", 3, 4, 3)
     result = _alt("result-object", "NP|obj", 4, 5, 4)
+    conjunct_left = _alt("conjunct-left", "@conjunct-left", 2, 4, 3, cc, published_word)
     conjunct = _alt(
-        "conjunct", "S|conj", 2, 5, 3,
-        _alt("conjunct-left", "@conjunct-left", 2, 4, 3, cc, published_word),
-        result,
+        "conjunct", "S|conj", 2, 5, 3, conjunct_left, result,
     )
     tested_word = _alt("tested-word", "VERB", 1, 2, 1)
     root = _alt("coord-root", "S", 0, 6, 1, subject, conjunct)
     forest = _forest([word[0] for word in words], root, [
-        subject, cc, published_word, result, conjunct, tested_word,
+        subject, cc, published_word, result, conjunct, conjunct_left, tested_word,
     ])
     result = compose_grammar_meaning(meaning, analysis, forest)
 
