@@ -145,18 +145,22 @@ not compatible with the project's intended commercial-use constraints.
 |---|---:|---:|---:|---:|---:|---:|---:|
 | Development | 2,000 | 1,799 | 50.68% | 47.85% | 53.86% | 99.94% | 31.73% (112/353) |
 | Validation | 454 | 392 | 51.67% | 48.44% | 55.36% | 100.00% | 38.75% (31/80) |
+| Blind test | 2,000 | 1,773 | 49.25% | 46.20% | 52.74% | 99.89% | 27.84% (93/334) |
 
-Prior-position gold-pair coverage was 59.27% on development and 59.62% on
-validation. Candidate-source coverage exceeded 99% on both partitions, while
-829 development and 175 validation gold name mentions were detected but still
-not linked to the pronoun. This confirms that candidate-link generation and
-ranking—not name-span detection—are the main measured bottlenecks. The
-seven-candidate limit and zero automatic selections are preserved.
+Prior-position gold-pair coverage was 59.27% on development, 59.62% on
+validation, and 58.51% on blind test. Candidate-source coverage exceeded 99%
+on all three partitions. 829 development, 175 validation, and 836 test gold
+name mentions were detected but still not linked to the pronoun. Only two test
+gold candidate name spans were not detected. This confirms that candidate-link
+generation and ranking—not name-span detection—are the main measured
+bottlenecks. The seven-candidate limit and zero automatic selections are
+preserved.
 
-The official GAP test partition has not been downloaded or evaluated. It is
-reserved for one blind final evaluation after the candidate-generation rules
-and benchmark protocol are frozen. Any subsequent tuning after that run will
-make the test result post-hoc and require another independent holdout.
+The official GAP test partition was fetched and evaluated exactly once after
+the candidate rules and protocol were frozen. Its aggregate result is the
+independent final score for this code snapshot. Further rule or model changes
+will make this score post-hoc; a new untouched test corpus will be required
+before claiming independent improvement.
 
 ## Runtime boundary
 
