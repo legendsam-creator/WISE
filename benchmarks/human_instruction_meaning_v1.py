@@ -162,7 +162,10 @@ def run(cache_dir: Path, output: Path = RESULT_PATH) -> dict:
 
     learner = HumanInstructionMeaningLearner().fit(train)
     calibration = learner.calibrate(validation)
-    reasoner = InstructionMeaningReasoner(learner.expected_slots_by_intent)
+    reasoner = InstructionMeaningReasoner(
+        learner.expected_slots_by_intent,
+        slot_model_validated=learner.slot_tagger.validation_gate_passed,
+    )
     test_metrics = _evaluate(test, learner, reasoner)
 
     report = {
@@ -183,11 +186,14 @@ def run(cache_dir: Path, output: Path = RESULT_PATH) -> dict:
         "training": {
             "examples": learner.training_examples,
             "slot_token_examples": learner.training_slot_tokens,
+            "gold_slot_spans": learner.slot_tagger.training_gold_spans,
             "intent_classes": len(learner.intent_model.labels),
-            "slot_tag_classes": len(learner.slot_model.labels),
+            "boundary_classes": len(learner.slot_tagger.boundary_model.labels),
+            "slot_type_classes": len(learner.slot_tagger.type_model.labels),
             "expected_slot_intents": sum(bool(values) for values in learner.expected_slots_by_intent.values()),
             "intent_memory_bytes": learner.intent_model.serialized_size_bytes,
-            "slot_memory_bytes": learner.slot_model.serialized_size_bytes,
+            "slot_memory_bytes": learner.slot_tagger.serialized_size_bytes,
+            "slot_validation_gate_passed": learner.slot_tagger.validation_gate_passed,
             "trainable_neural_parameters": 0,
         },
         "validation_calibration": calibration,

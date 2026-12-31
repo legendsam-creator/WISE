@@ -14,12 +14,11 @@ from dataclasses import dataclass
 from typing import Iterable, Sequence
 
 from .sparse_language_v11 import (
-    TOKEN_RE,
     SparseLabelMemory,
     SparsePrediction,
-    SlotMention,
     extract_slot_mentions,
 )
+from .instruction_slot_tagger_v1 import InstructionSlotTagger, token_spans
 from .utterance_meaning_v1 import (
     EntityNode,
     EventFrame,
@@ -186,92 +185,60 @@ def _decode_slot_predictions(
 
 
 class HumanInstructionMeaningLearner:
-    """Non-neural intent + BIO-slot learner that emits non-executable meaning graphs."""
+    """Non-neural intent learner and validation-gated structured slot tagger."""
 
-    def __init__(self, *, negative_token_ratio: int = 6) -> None:
-        if (
-            isinstance(negative_token_ratio, bool)
-            or not isinstance(negative_token_ratio, int)
-            or negative_token_ratio < 1
-        ):
-            raise ValueError("negative_token_ratio must be a positive integer")
-        self.negative_token_ratio = negative_token_ratio
+    def __init__(self) -> None:
         self.intent_model = SparseLabelMemory(min_score=0.0, min_margin=0.0)
-        self.slot_model = SparseLabelMemory(min_score=0.0, min_margin=0.0)
+        self.slot_tagger = InstructionSlotTagger()
         self.expected_slots_by_intent: dict[str, tuple[str, ...]] = {}
         self.intent_threshold = (0.0, 0.0)
-        self.slot_threshold = (0.0, 0.0)
         self.training_examples = 0
-        self.training_slot_tokens = 0
         self.fitted = False
         self.calibration_report: dict = {}
+
+    @property
+    def training_slot_tokens(self) -> int:
+        return self.slot_tagger.training_token_examples
 
     def fit(self, rows: Iterable[object]) -> "HumanInstructionMeaningLearner":
         examples = tuple(rows)
         if not examples:
             raise ValueError("training rows cannot be empty")
-        self.intent_model.fit((str(row.text), str(row.intent)) for row in examples)
+        self.intent_model.fit(
+            (str(row.text), str(row.intent)) for row in examples
+        )
+        self.slot_tagger.fit(examples)
 
-        slot_examples: list[tuple[str, str]] = []
         intent_counts: Counter[str] = Counter()
         intent_slot_presence: dict[str, Counter[str]] = defaultdict(Counter)
         for row in examples:
-            text = str(row.text)
             intent = str(row.intent)
-            tokens = token_spans(text)
-            tags = _slot_gold_tags(text, tokens, str(row.annotated_text))
-            positive_indices = [i for i, tag in enumerate(tags) if tag != NONE_TAG]
-            for label in {tag[2:] for tag in tags if tag != NONE_TAG}:
-                intent_slot_presence[intent][label] += 1
             intent_counts[intent] += 1
-
-            for index, tag in enumerate(tags):
-                if tag != NONE_TAG:
-                    slot_examples.append((_token_context(text, tokens, index), tag))
-
-            negative_indices = [i for i, tag in enumerate(tags) if tag == NONE_TAG]
-            limit = min(
-                len(negative_indices),
-                max(8, len(positive_indices) * self.negative_token_ratio),
+            mentions = extract_slot_mentions(
+                str(row.text), str(row.annotated_text)
             )
-            negative_indices.sort(key=lambda index: hashlib.sha256(
-                f"{text}\0{index}".encode("utf-8")
-            ).digest())
-            for index in negative_indices[:limit]:
-                slot_examples.append((_token_context(text, tokens, index), NONE_TAG))
-
-        if not slot_examples:
-            raise ValueError("training data did not yield any token-level slot examples")
-        self.slot_model.fit(slot_examples)
-        self.training_examples = len(examples)
-        self.training_slot_tokens = len(slot_examples)
-
-        expected: dict[str, tuple[str, ...]] = {}
-        for intent, count in intent_counts.items():
-            expected[intent] = tuple(sorted(
-                label
-                for label, support in intent_slot_presence[intent].items()
+            for label in {item.label for item in mentions}:
+                intent_slot_presence[intent][label] += 1
+        self.expected_slots_by_intent = {
+            intent: tuple(sorted(
+                label for label, support in intent_slot_presence[intent].items()
                 if support >= 20 and support / count >= 0.85
             ))
-        self.expected_slots_by_intent = expected
+            for intent, count in intent_counts.items()
+        }
+        self.training_examples = len(examples)
         self.fitted = True
         return self
 
-    def _raw(self, text: str) -> tuple[SparsePrediction, tuple[TokenSpan, ...], tuple[SparsePrediction, ...]]:
+    def _raw_intent(self, text: str) -> SparsePrediction:
         if not self.fitted:
             raise RuntimeError("learner must be fitted before prediction")
-        tokens = token_spans(text)
-        intent = self.intent_model.predict(text)
-        slot_predictions = tuple(
-            self.slot_model.predict(_token_context(text, tokens, index))
-            for index in range(len(tokens))
-        )
-        return intent, tokens, slot_predictions
+        return self.intent_model.predict(text)
 
     @staticmethod
     def _choose_intent_threshold(
         rows: Sequence[object],
-        raw: Sequence[tuple[SparsePrediction, tuple[TokenSpan, ...], tuple[SparsePrediction, ...]]],
+        predictions: Sequence[SparsePrediction],
         target_accuracy: float = 0.80,
     ) -> tuple[float, float, dict]:
         best_passing = None
@@ -279,24 +246,27 @@ class HumanInstructionMeaningLearner:
         for minimum_score in (0.0, 0.04, 0.06, 0.08, 0.10, 0.14, 0.18, 0.24, 0.30):
             for minimum_margin in (0.0, 0.005, 0.01, 0.02, 0.04, 0.06, 0.10):
                 accepted = [
-                    item[0].candidate is not None
-                    and item[0].score >= minimum_score
-                    and item[0].margin >= minimum_margin
-                    for item in raw
+                    prediction.candidate is not None
+                    and prediction.score >= minimum_score
+                    and prediction.margin >= minimum_margin
+                    for prediction in predictions
                 ]
                 count = sum(accepted)
                 if not count:
                     continue
                 correct = sum(
-                    keep and item[0].candidate == str(row.intent)
-                    for keep, item, row in zip(accepted, raw, rows)
+                    keep and prediction.candidate == str(row.intent)
+                    for keep, prediction, row in zip(accepted, predictions, rows)
                 )
                 accuracy = correct / count
                 candidate = (
                     count / len(rows), accuracy,
                     minimum_score, minimum_margin,
                 )
-                if best_fallback is None or (accuracy, candidate[0]) > (best_fallback[1], best_fallback[0]):
+                if (
+                    best_fallback is None
+                    or (accuracy, candidate[0]) > (best_fallback[1], best_fallback[0])
+                ):
                     best_fallback = candidate
                 if accuracy >= target_accuracy and (
                     best_passing is None or candidate > best_passing
@@ -304,7 +274,7 @@ class HumanInstructionMeaningLearner:
                     best_passing = candidate
         chosen = best_passing or best_fallback
         if chosen is None:
-            return 1.0, 1.0, {
+            return 1.01, 1.01, {
                 "coverage": 0.0, "selective_accuracy": None,
                 "target_accuracy": target_accuracy, "target_met": False,
             }
@@ -316,89 +286,25 @@ class HumanInstructionMeaningLearner:
             "target_met": best_passing is not None,
         }
 
-    @staticmethod
-    def _span_metrics(predicted: set[tuple], gold: set[tuple]) -> dict:
-        true_positive = len(predicted & gold)
-        precision = true_positive / len(predicted) if predicted else 0.0
-        recall = true_positive / len(gold) if gold else 0.0
-        f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
-        return {
-            "true_positive": true_positive,
-            "predicted": len(predicted),
-            "gold": len(gold),
-            "precision": precision,
-            "recall": recall,
-            "f1": f1,
-        }
-
     def calibrate(self, validation_rows: Iterable[object]) -> dict:
         rows = tuple(validation_rows)
         if not rows:
-            raise ValueError("validation rows cannot be empty")
-        raw = tuple(self._raw(str(row.text)) for row in rows)
-        intent_score, intent_margin, intent_metrics = self._choose_intent_threshold(rows, raw)
-
-        gold_by_row = [
-            {
-                (item.start, item.end, item.label)
-                for item in extract_slot_mentions(str(row.text), str(row.annotated_text))
-            }
-            for row in rows
-        ]
-        best_passing = None
-        best_fallback = None
-        for minimum_score in (0.0, 0.03, 0.05, 0.08, 0.10, 0.14, 0.18, 0.24):
-            for minimum_margin in (0.0, 0.005, 0.01, 0.02, 0.04, 0.06, 0.10):
-                predicted_by_row = []
-                for row, item in zip(rows, raw):
-                    tokens = item[1]
-                    decoded, _uncertain = _decode_slot_predictions(
-                        str(row.text), tokens, item[2],
-                        minimum_score=minimum_score,
-                        minimum_margin=minimum_margin,
-                    )
-                    predicted_by_row.append({
-                        (slot.start, slot.end, slot.label) for slot, _score in decoded
-                    })
-                predicted = {
-                    (index, *span)
-                    for index, spans in enumerate(predicted_by_row)
-                    for span in spans
-                }
-                gold = {
-                    (index, *span)
-                    for index, spans in enumerate(gold_by_row)
-                    for span in spans
-                }
-                metrics = self._span_metrics(predicted, gold)
-                candidate = (
-                    metrics["f1"], metrics["precision"], metrics["recall"],
-                    -minimum_score, -minimum_margin,
-                    minimum_score, minimum_margin, metrics,
-                )
-                if best_fallback is None or candidate[:5] > best_fallback[:5]:
-                    best_fallback = candidate
-                if metrics["precision"] >= 0.80 and (
-                    best_passing is None or candidate[:5] > best_passing[:5]
-                ):
-                    best_passing = candidate
-        chosen = best_passing or best_fallback
-        if chosen is None:
-            slot_score, slot_margin = 1.0, 1.0
-            slot_metrics = self._span_metrics(set(), set())
-        else:
-            slot_score, slot_margin, slot_metrics = chosen[5], chosen[6], chosen[7]
+            raise ValueError("validation_rows cannot be empty")
+        intent_predictions = tuple(
+            self._raw_intent(str(row.text)) for row in rows
+        )
+        intent_score, intent_margin, intent_metrics = self._choose_intent_threshold(
+            rows, intent_predictions
+        )
+        slot_metrics = self.slot_tagger.calibrate(rows)
         self.intent_threshold = (intent_score, intent_margin)
-        self.slot_threshold = (slot_score, slot_margin)
         self.calibration_report = {
-            "intent": {**intent_metrics, "minimum_score": intent_score, "minimum_margin": intent_margin},
-            "slot_spans": {
-                **slot_metrics,
-                "minimum_score": slot_score,
-                "minimum_margin": slot_margin,
-                "precision_target": 0.80,
-                "precision_target_met": best_passing is not None,
+            "intent": {
+                **intent_metrics,
+                "minimum_score": intent_score,
+                "minimum_margin": intent_margin,
             },
+            "slot_spans": slot_metrics,
             "split": "MASSIVE official validation only",
         }
         return self.calibration_report
@@ -406,23 +312,20 @@ class HumanInstructionMeaningLearner:
     def interpret(self, text: str, *, utterance_id: str | None = None) -> UtteranceMeaning:
         if not isinstance(text, str) or not text.strip():
             raise ValueError("instruction must be non-empty text")
-        intent_prediction, tokens, slot_predictions = self._raw(text)
+        intent_prediction = self._raw_intent(text)
         intent_score, intent_margin = self.intent_threshold
         intent_accepted = (
             intent_prediction.candidate is not None
             and intent_prediction.score >= intent_score
             and intent_prediction.margin >= intent_margin
         )
-        slots, uncertain = _decode_slot_predictions(
-            text, tokens, slot_predictions,
-            minimum_score=self.slot_threshold[0],
-            minimum_margin=self.slot_threshold[1],
-        )
+        slot_result = self.slot_tagger.predict(text)
         uid = utterance_id or _stable_id("massive-utterance", text)
         evidence: dict[str, MeaningEvidence] = {}
         entities: dict[str, EntityNode] = {}
         mentions: dict[str, MeaningMention] = {}
         participants: list[RoleAssignment] = []
+        unresolved_spans: list[UnresolvedSpan] = []
 
         accepted_intent = intent_prediction.candidate if intent_accepted else None
         predicate_id = None
@@ -445,14 +348,13 @@ class HumanInstructionMeaningLearner:
                 confidence=intent_prediction.score,
                 evidence_ids=(evidence_id,),
             )
-            predicate = PredicateNode(
+            predicates = (PredicateNode(
                 predicate_id=predicate_id,
                 lemma=accepted_intent,
                 sense_candidates=(candidate,),
                 status="unresolved",
                 evidence_ids=(evidence_id,),
-            )
-            predicates = (predicate,)
+            ),)
         else:
             predicates = ()
             reason = (
@@ -460,24 +362,22 @@ class HumanInstructionMeaningLearner:
                 if intent_prediction.candidate is not None
                 else "intent_prediction_has_no_candidate"
             )
-            unresolved_id = _stable_id("unresolved-intent", uid, 0, len(text), reason)
-            unresolved = UnresolvedSpan(
-                unresolved_id=unresolved_id,
+            unresolved_spans.append(UnresolvedSpan(
+                unresolved_id=_stable_id("unresolved-intent", uid, 0, len(text), reason),
                 surface=text,
                 start=0,
                 end=len(text),
                 reason=reason,
                 source=SOURCE_INTENT,
-            )
-            unresolved_spans = [unresolved]
+            ))
 
-        for slot, confidence in slots:
+        for slot, confidence in slot_result.slots:
             entity_id = _stable_id("slot-entity", uid, slot.start, slot.end, slot.label)
             mention_id = _stable_id("slot-mention", uid, slot.start, slot.end, slot.label)
             evidence_id = _stable_id("slot-evidence", uid, slot.start, slot.end, slot.label)
             evidence[evidence_id] = MeaningEvidence(
                 evidence_id=evidence_id,
-                kind="validation_calibrated_slot_span",
+                kind="validation_gated_slot_span_and_type",
                 value=f"{slot.label}={slot.value}",
                 source=SOURCE_SLOT,
                 confidence=confidence,
@@ -508,12 +408,9 @@ class HumanInstructionMeaningLearner:
                 evidence_ids=(evidence_id,),
             ))
 
-        if intent_accepted:
-            unresolved_spans = []
-        for start, end, reason in uncertain:
-            unresolved_id = _stable_id("unresolved-slot", uid, start, end, reason)
+        for start, end, reason in slot_result.unresolved:
             unresolved_spans.append(UnresolvedSpan(
-                unresolved_id=unresolved_id,
+                unresolved_id=_stable_id("unresolved-slot", uid, start, end, reason),
                 surface=text[start:end],
                 start=start,
                 end=end,
@@ -554,11 +451,16 @@ class HumanInstructionMeaningLearner:
             )),
         )
 
-
 class InstructionMeaningReasoner:
     """Explain a frame or abstain; never selects a candidate or authorizes execution."""
 
-    def __init__(self, expected_slots_by_intent: dict[str, tuple[str, ...]]) -> None:
+    def __init__(
+        self,
+        expected_slots_by_intent: dict[str, tuple[str, ...]],
+        *,
+        slot_model_validated: bool = True,
+    ) -> None:
+        self.slot_model_validated = bool(slot_model_validated)
         self.expected_slots_by_intent = {
             str(key): tuple(sorted(set(values)))
             for key, values in expected_slots_by_intent.items()
@@ -608,6 +510,12 @@ class InstructionMeaningReasoner:
             explanation = (
                 f"Abstained: {len(meaning.unresolved)} span(s) remain unresolved; "
                 "the interpretation is incomplete."
+            )
+        elif not self.slot_model_validated:
+            status = "abstain_slot_model_validation_gate_failed"
+            explanation = (
+                "Abstained: the span-boundary and slot-type models did not meet "
+                "their separate validation precision gates."
             )
         else:
             status = "candidate_meaning_complete"

@@ -75,7 +75,10 @@ def test_reasoner_abstains_when_a_high_support_slot_pattern_is_missing():
     learner.intent_threshold = (0.0, 0.0)
     # Deliberately force slot abstention so this test isolates the reasoner's
     # missing-required-information check from the token classifier's accuracy.
-    learner.slot_threshold = (1.01, 1.01)
+    learner.slot_tagger.boundary_gate_passed = True
+    learner.slot_tagger.type_gate_passed = True
+    learner.slot_tagger.boundary_threshold = (1.01, 1.01)
+    learner.slot_tagger.type_threshold = (1.01, 1.01)
     meaning = learner.interpret("book flight", utterance_id="missing-destination")
     assessment = InstructionMeaningReasoner(
         learner.expected_slots_by_intent

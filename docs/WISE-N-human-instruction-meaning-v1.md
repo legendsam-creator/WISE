@@ -23,9 +23,11 @@ not unrestricted multi-turn discourse.
 ## Interpretation route
 
 1. A sparse non-neural intent learner predicts an open-label assistant intent.
-2. A separate sparse BIO tagger predicts slot-token boundaries and types from
-   the raw utterance. Gold `annot_utt` spans are used only for training labels
-   and evaluation; they are never passed to inference.
+2. A two-stage sparse tagger first detects contiguous value spans, then
+   classifies each complete span's slot type from its value and surrounding
+   context. Gold `annot_utt` spans are used only for training labels and
+   validation/test scoring; they are never passed to inference. Each stage has
+   an independent validation precision gate.
 3. The predictions are projected into the existing
    `WISE.UtteranceMeaning.v1` graph. Intent and slot values remain candidate
    interpretations with source offsets and evidence IDs.
@@ -62,6 +64,9 @@ whether the requested validation selective-accuracy/precision targets were met.
 - High-frequency training slots are advisory expectations, not universal
   semantic requirements. Missing expected slots cause abstention.
 - Uncertain candidate tokens remain explicit unresolved spans.
+- If either boundary precision or slot-type selective accuracy fails its
+  validation gate, the reasoner abstains rather than treating the slot layer
+  as complete.
 - This is a single-turn, task-oriented English evaluation. It does not test
   open-domain conversation, full semantic-role interpretation, coreference,
   discourse, causal reasoning, or execution safety.
