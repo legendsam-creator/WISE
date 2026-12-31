@@ -34,6 +34,7 @@ def _graph() -> WordNetLexicalGraph:
         LexicalSense("takeoff-aircraft", None, "take-off-v", "take_off", "v", "takeoff-aircraft"),
         LexicalSense("takeoff-remove", None, "take-off-v", "take_off", "v", "takeoff-remove"),
         LexicalSense("play-activity", None, "play-v", "play", "v", "play-activity"),
+        LexicalSense("play-performance", None, "play-v", "play", "v", "play-performance"),
         LexicalSense("teach-action", None, "teach-v", "teach", "v", "teach-action"),
         LexicalSense("teacher-agent", None, "teacher-n", "teacher", "n", "teacher-agent"),
         LexicalSense("work-action", None, "work-v", "work", "v", "work-action"),
@@ -52,6 +53,8 @@ def _graph() -> WordNetLexicalGraph:
                       ("remove clothing from the body",), (), ("take-off-v",)),
         WordNetSynset("play-activity", "v", None,
                       ("engage in an activity for enjoyment",), (), ("play-v",)),
+        WordNetSynset("play-performance", "v", None,
+                      ("dramatic performance or theatrical work presented on stage",), (), ("play-v",)),
         WordNetSynset("teach-action", "v", None,
                       ("impart knowledge or instruct a learner",), (), ("teach-v",)),
         WordNetSynset("teacher-agent", "n", None,
@@ -112,13 +115,45 @@ def test_unseen_replay_is_composed_from_known_prefix_and_root_without_forced_sel
 
     result = engine.analyse("replay", "Please replay the recording.", "v")
 
-    assert result.status == "unscored"
     assert result.decision.selected_view_id is None
-    assert len(result.candidates) == 1
-    candidate = result.candidates[0]
-    assert candidate.operation == "repetition"
-    assert candidate.morphemes == ("re", "play")
-    assert candidate.part_of_speech == "v"
+    assert len(result.candidates) == 2
+    assert {candidate.operation for candidate in result.candidates} == {"repetition"}
+    assert {candidate.morphemes for candidate in result.candidates} == {("re", "play")}
+    assert {candidate.part_of_speech for candidate in result.candidates} == {"v"}
+
+
+def test_lse_selects_root_sense_for_unseen_derived_word_using_context():
+    graph = _graph()
+    examples = [
+        _example("play-game-0", "play", "v", "play-activity",
+                 ("game", "recreation", "enjoyment", "activity")),
+        _example("play-game-1", "play", "v", "play-activity",
+                 ("enjoyment", "activity", "game", "recreation")),
+        _example("play-game-2", "play", "v", "play-activity",
+                 ("recreation", "fun", "activity", "enjoyment")),
+        _example("play-stage-0", "play", "v", "play-performance",
+                 ("theatrical", "performance", "stage", "drama")),
+        _example("play-stage-1", "play", "v", "play-performance",
+                 ("stage", "theatrical", "drama", "performance")),
+        _example("play-stage-2", "play", "v", "play-performance",
+                 ("performance", "actor", "theatrical", "stage")),
+    ]
+    model, stats = fit_meaning_evidence_model(
+        examples, graph, forbidden_document_ids={"unseen-derived-word"}
+    )
+    assert stats["ambiguous_examples_used"] == 6
+    engine = CompositionalMeaningEngine(graph, evidence_model=model)
+
+    result = engine.analyse(
+        "replay",
+        "The director replayed the theatrical performance on stage for the actors.",
+        "v",
+        document_id="unseen-derived-word",
+    )
+
+    assert result.status == "selected"
+    assert result.decision.selected_view_id == "morph:re:repetition:play-performance"
+    assert result.decision.ranked_views[0].posterior_probability >= 0.75
 
 
 def test_inflection_then_derivation_generalises_to_replayed():
