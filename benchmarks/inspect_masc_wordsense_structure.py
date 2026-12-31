@@ -165,8 +165,13 @@ def _source_anchor_structure(raw: bytes) -> dict:
     missing_path = missing_start = missing_end = 0
     anchor_candidate_count = 0
     feature_structures_seen = 0
+    parent = {child: element for element in root.iter() for child in list(element)}
     for fs in (element for element in root.iter() if _local_name(element.tag) == "fs"):
         feature_structures_seen += 1
+        immediate_parent = parent.get(fs)
+        if immediate_parent is not None and _local_name(immediate_parent.tag) == "f":
+            # Nested value structures belong to their containing occurrence FS.
+            continue
         direct = {}
         for child in list(fs):
             if _local_name(child.tag) != "f":
