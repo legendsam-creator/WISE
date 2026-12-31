@@ -291,9 +291,30 @@ class GrammarChartParser:
                 unary_close(start,end)
         roots = [a.alternative_id for sym in ROOTS for a in chart[(0,n)].get(sym,())]
         roots.sort(key=lambda x:(-kept[x].score,x))
-        return PackedForest(self.schema,words,tuple(sorted(kept.values(),
+        roots = roots[:self.top_k]
+        if roots:
+            reachable = set()
+            def collect(identifier):
+                if identifier in reachable:
+                    return
+                item = kept.get(identifier)
+                if item is None:
+                    return
+                reachable.add(identifier)
+                if item.left_id:
+                    collect(item.left_id)
+                if item.right_id:
+                    collect(item.right_id)
+            for root_id in roots:
+                collect(root_id)
+            forest_items = [kept[identifier] for identifier in reachable]
+        else:
+            # Keep partial chart constituents visible when no full-sentence
+            # derivation exists; complete-parse oracle metrics remain zero.
+            forest_items = list(kept.values())
+        return PackedForest(self.schema,words,tuple(sorted(forest_items,
             key=lambda a:(a.start,a.end,a.symbol,-a.score,a.alternative_id))),
-            tuple(roots[:self.top_k]),bool(roots),truncated)
+            tuple(roots),bool(roots),truncated)
 
     def summary(self):
         return {"schema":self.schema,"training_documents":len(self.documents),
