@@ -115,3 +115,89 @@ missing annotation is not proof of a false relation. Results must be
 reported with these limits. Dataset files are fetched at CI runtime from a
 pinned upstream commit and are not committed to WISE. See
 [the v1.8 linguistic connection integration design](WISE-N-v1.8-linguistic-connection-integration.md).
+
+
+---
+
+## Goal 7 — meaning-centred understanding
+
+**Research objective:** WISE should construct a coherent, inspectable interpretation of what an utterance expresses, preserve competing interpretations when the evidence is insufficient, and use that representation as the basis for later reasoning. Better word prediction alone is not sufficient evidence of understanding.
+
+This goal builds on the existing v1.7 linguistic-transfer, v1.8 semantic-connection and v1.9 Lenticular Semantic Engine research. Those systems provide useful components, but none is a complete natural-language meaning system. In particular, v1.7 argument hypotheses are not a full dependency parse; v1.8 connection induction depends on supplied concept and relation evidence; and current LSE/SciER candidate-view recurrence is not validated view-selection accuracy.
+
+### Stage 1 — shared utterance meaning representation
+
+**Status: initial contract implemented on research/utterance-meaning-v1.**
+
+Introduce WISE.UtteranceMeaning.v1 as a non-executable graph that separates:
+- source mentions from canonical entities;
+- predicates from event instances;
+- semantic participant roles from grammatical roles;
+- event frames from relations between events/entities;
+- polarity from modality;
+- asserted claims from inferences, hypotheses and unknowns;
+- selected interpretations from unresolved alternatives;
+- evidence and provenance from the claims they support.
+
+The contract includes explicit scope operators for negation, modality, quantification, conditionals, causality, temporal relationships, reported speech and focus. It includes cross-mention discourse links and source-offset validation.
+
+**Exit gate:** serialization and invariant tests pass; invalid or unsupported references fail closed; the representation remains separate from executable TaskIR; existing WISE task schemas remain backward compatible.
+
+### Stage 2 — syntax-to-predicate and participant grounding
+
+Connect the current v1.8 prepared sentence representation and predicate-scoped LSE candidates to UtteranceMeaning.v1.
+
+For every event:
+- identify its predicate anchor;
+- associate only participants supported by that predicate's syntax and evidence;
+- assign semantic roles independently of surface order;
+- preserve multiple role/attachment candidates for the same predicate;
+- keep different predicates as separate coexisting events;
+- record grammatical evidence, lexical evidence and provenance separately.
+
+Test argument swaps, active/passive alternations, multiple predicates, embedded clauses, PP attachment, coordination and misleading nearby nouns. An unlinked mention pair is not automatically a negative fact, and adjacency alone is not a participant relation.
+
+**Exit gate:** independently annotated predicate/argument cases achieve preregistered predicate-anchor and role-assignment precision/coverage on document-separated human text. LSE must not promote candidate views from structural recurrence alone; view selection requires gold attachment/view labels or other independently trusted supervision.
+
+### Stage 3 — compositional semantics
+
+Build meaning by composing predicates, participants, modifiers, clauses and operators. Start with event arguments and modifiers, then coordination, embedding, negation, modality, quantifier scope, temporal order and causal relations.
+
+Use contrastive pairs where small changes must change the graph, and paraphrases where different syntax should preserve the same meaning. Preserve scope and attachment alternatives instead of flattening the sentence into an unordered bag of words.
+
+**Exit gate:** exact meaning-graph and semantic-role metrics improve over transparent baselines on unseen compositions and constructions. Report every phenomenon separately.
+
+### Stage 4 — discourse understanding
+
+Connect mentions across sentences using explicit coreference/anaphora links. Add ellipsis and omitted-argument hypotheses only when supported by the discourse context. Preserve multiple antecedent candidates and ask for clarification or abstain when evidence does not resolve them.
+
+**Exit gate:** document-separated evaluation on human-written multi-sentence examples measures reference resolution, ambiguity, context retention and false-link rates. No pronoun is resolved solely because one candidate is nearby.
+
+### Stage 5 — evidence-carrying reasoning
+
+Build bounded inference operators over the meaning graph:
+- entailment and contradiction;
+- temporal ordering and event consistency;
+- causal links, kept distinct from correlation or narrative order;
+- quantifier and scope reasoning;
+- contextual inference with explicit premises.
+
+Each conclusion must record its premises, rule/operator, provenance, confidence, and claim status. A derived conclusion remains inferred or hypothesized; it is never silently rewritten as a directly observed fact.
+
+**Exit gate:** independently checked proofs or counterexamples, held-out operator compositions, adversarial negatives, and calibrated abstention. Proposed operators remain non-executable until separately validated.
+
+### Stage 6 — independent generalisation
+
+Build a human-authored, document-separated English meaning benchmark. Hold out domains, vocabulary, paraphrases, grammatical constructions, predicate combinations, discourse contexts and reasoning operators. Include unknown, ambiguous, contradictory and out-of-scope inputs.
+
+Report exact graph accuracy, predicate detection, semantic-role precision/recall/F1, sense ranking, scope accuracy, discourse-link accuracy, inference correctness, contradiction detection, calibration, coverage, selective risk and unsupported-claim rates. Compare against fair symbolic and compact-model baselines where feasible.
+
+**Exit gate:** preregistered thresholds are met on untouched test data across multiple domains and genres. Synthetic relational-world results remain useful mechanism tests but cannot substitute for this gate.
+
+### Implementation order and research integrity
+
+Implement one stage at a time, with focused tests and reproducible evaluation before advancing. Do not merge a downstream stage into the development line while its upstream contract or evidence gates are failing. Keep the v1.8, LSE and utterance-meaning research branches isolated until their dependencies are reviewed.
+
+The roadmap is an intended research programme, not a claim that these capabilities already exist. A larger vocabulary, higher SemCor word-sense accuracy, a candidate relation, or structural recurrence must not be described as general understanding without independent end-to-end evidence.
+
+See [the Utterance Meaning v1 contract](WISE-N-utterance-meaning-v1.md) and the implementation branch research/utterance-meaning-v1.
