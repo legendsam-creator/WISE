@@ -677,7 +677,7 @@ def build_utterance_meaning_v2(
                 )
                 model_evidence_id = add_evidence(
                     "semcor_contextual_sense_candidate",
-                    f"rank={rank};synset_id={synset_id};raw_model_score={score:.8f};"
+                    f"rank={rank};synset_id={synset_id};uncalibrated_ranking_weight={score:.8f};"
                     f"prediction_status={prediction.status};model_method={prediction.method}",
                     "WISE.WordSensePrediction.v1 / SemCor-trained contextual model",
                     token=token,
