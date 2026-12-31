@@ -276,22 +276,35 @@ class Plan:
 
 
 class Rulebook:
-    def __init__(self, text: str = "", max_facts: int = 100_000) -> None:
+    def __init__(
+        self, text: str = "", max_facts: int = 100_000,
+        max_rule_matches: int = 50_000,
+    ) -> None:
         if isinstance(max_facts, bool) or not isinstance(max_facts, int) or max_facts < 1:
             raise ValueError("max_facts must be a positive integer")
+        if (
+            isinstance(max_rule_matches, bool)
+            or not isinstance(max_rule_matches, int)
+            or max_rule_matches < 1
+        ):
+            raise ValueError("max_rule_matches must be a positive integer")
         self.rules: list[Rule] = []
         self.actions: list[Action] = []
         self.facts: set[Fact] = set()
         self.closed: set[str] = set()
         self.arity: dict[str, int] = {}
         self.max_facts = max_facts
+        self.max_rule_matches = max_rule_matches
         self._parse(text)
         self._check()
         if len(self.facts) > self.max_facts:
             raise BudgetExceeded(f"more than {self.max_facts} base facts")
 
     @classmethod
-    def load(cls, *packs: str, max_facts: int = 100_000) -> "Rulebook":
+    def load(
+        cls, *packs: str, max_facts: int = 100_000,
+        max_rule_matches: int = 50_000,
+    ) -> "Rulebook":
         """Load named rule packs from this directory only."""
         if packs:
             paths = []
@@ -305,7 +318,10 @@ class Rulebook:
                 paths.append(path)
         else:
             paths = sorted(RULEBOOK_DIR.glob("*.rules"))
-        return cls("\n".join(p.read_text(encoding="utf-8") for p in paths), max_facts=max_facts)
+        return cls(
+            "\n".join(p.read_text(encoding="utf-8") for p in paths),
+            max_facts=max_facts, max_rule_matches=max_rule_matches,
+        )
 
     def _parse(self, text: str) -> None:
         parser = _Parser(text)
@@ -331,6 +347,8 @@ class Rulebook:
                 else:
                     self._register(head)
                     self.facts.add((head.pred, *head.args))
+                    if len(self.facts) > self.max_facts:
+                        raise BudgetExceeded(f"more than {self.max_facts} base facts")
             parser.take(".")
 
     def _register(self, literal: Literal) -> None:
@@ -414,6 +432,9 @@ class Rulebook:
                 if any(not isinstance(term, str) or not term for term in fact[1:]):
                     raise RuleError(f"fact arguments must be non-empty strings: {fact!r}")
                 self._known(fact[0], len(fact) - 1)
+                if fact not in provided and fact not in self.facts:
+                    if len(self.facts) + len(provided) + 1 > self.max_facts:
+                        raise BudgetExceeded(f"more than {self.max_facts} base facts")
                 provided.add(fact)
         except TypeError as exc:
             raise RuleError("facts must be an iterable of fact tuples") from exc
@@ -421,6 +442,7 @@ class Rulebook:
         if len(combined) > self.max_facts:
             raise BudgetExceeded(f"more than {self.max_facts} base facts")
         store = Store(combined)
+        rule_matches = 0
         for rules in self.strata:
             delta: Store | None = None
             while delta is None or delta.facts:
@@ -435,6 +457,11 @@ class Rulebook:
                         ]
                     for chosen in passes:
                         for env, used in store.solve(rule.body, delta=chosen):
+                            rule_matches += 1
+                            if rule_matches > self.max_rule_matches:
+                                raise BudgetExceeded(
+                                    f"more than {self.max_rule_matches} rule matches in one inference"
+                                )
                             fact = _ground(rule.head, env)
                             if fact not in store.facts and fact not in new:
                                 new[fact] = (rule, used)
@@ -497,13 +524,21 @@ class Rulebook:
         return "unknown"
 
     def find(self, goal: str, facts: Iterable[Fact] = ()) -> list[dict]:
-        """All bindings of the named variables that satisfy the goal."""
+        """All bindings of the named variables that satisfy the goal, under a match cap."""
         literals = parse_goal(goal)
         self._validate_query(literals, allow_variables=True)
-        rows = {
-            tuple(sorted((k, v) for k, v in env.items() if not k.startswith("_")))
-            for env, _ in self.infer(facts).solve(literals)
-        }
+        store = self.infer(facts)
+        rows = set()
+        matches = 0
+        for env, _ in store.solve(literals):
+            matches += 1
+            if matches > self.max_rule_matches:
+                raise BudgetExceeded(
+                    f"more than {self.max_rule_matches} query matches"
+                )
+            rows.add(tuple(sorted(
+                (key, value) for key, value in env.items() if not key.startswith("_")
+            )))
         return [dict(row) for row in sorted(rows)]
 
     def explain(self, question: str, facts: Iterable[Fact] = ()) -> list[str]:
@@ -605,8 +640,14 @@ class Rulebook:
         return tuple(missing)
 
     def _successors(self, state: frozenset, store: Store) -> Iterator[tuple[str, frozenset]]:
+        matches = 0
         for action in self.actions:
             for env, _ in store.solve(action.when):
+                matches += 1
+                if matches > self.max_rule_matches:
+                    raise BudgetExceeded(
+                        f"more than {self.max_rule_matches} action matches in one state"
+                    )
                 nxt = set(state)
                 nxt.difference_update(_ground(e, env) for e in action.delete)
                 nxt.update(_ground(e, env) for e in action.add)
@@ -622,11 +663,15 @@ class Rulebook:
         positive = [(tuple(l for l in body if not l.naf and not l.is_comparison),
                      tuple(l for l in body if l.is_comparison), effects, price)
                     for body, effects, price in steps]
+        work = 0
         changed = True
         while changed:
             changed = False
             for body, tests, effects, price in positive:
                 for env, used in relaxed.solve(body + tests):
+                    work += 1
+                    if work > self.max_rule_matches:
+                        return 0
                     total = price + sum(cost.get(f, 0) for f in used)
                     for effect in effects:
                         fact = _ground(effect, env)
@@ -641,6 +686,9 @@ class Rulebook:
             l for l in goal if l.is_comparison
         )
         for _, used in relaxed.solve(wanted):
+            work += 1
+            if work > self.max_rule_matches:
+                return 0
             best = min(best, sum(cost.get(f, 0) for f in used))
         return best
 
@@ -659,9 +707,17 @@ class Rulebook:
             raise ValueError("shortest must be a boolean")
         literals = parse_goal(goal)
         self._validate_query(literals, allow_variables=True)
-        start = frozenset(set(facts) | self.facts)
+        start_values = set(self.facts)
+        for fact in facts:
+            start_values.add(fact)
+            if len(start_values) > self.max_facts:
+                return Plan("budget", states_generated=1)
+        start = frozenset(start_values)
         # Validate the initial state and enforce max_facts before search begins.
-        self.infer(start)
+        try:
+            self.infer(start)
+        except BudgetExceeded:
+            return Plan("budget", states_generated=1)
         missing = self.missing_rules(literals, start)
         if missing:
             return Plan("missing_rule", missing=missing)
@@ -684,7 +740,10 @@ class Rulebook:
 
         while queue:
             _priority, _sequence, state = heapq.heappop(queue)
-            store = self.infer(state)
+            try:
+                store = self.infer(state)
+            except BudgetExceeded:
+                return Plan("budget", states_expanded=expanded, states_generated=len(parent))
             if next(store.solve(literals), None) is not None:
                 return Plan(
                     "solved", reconstruct(state), expanded,
@@ -708,7 +767,10 @@ class Rulebook:
                 if shortest:
                     priority = depth[nxt]
                 else:
+                    try:
                     priority = self._estimate(self.infer(nxt), literals)
+                except BudgetExceeded:
+                    return Plan("budget", states_expanded=expanded, states_generated=len(parent))
                 heapq.heappush(queue, (priority, next(order), nxt))
 
         return Plan("impossible", states_expanded=expanded, states_generated=len(parent))
