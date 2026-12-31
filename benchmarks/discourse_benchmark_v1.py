@@ -1514,6 +1514,8 @@ def evaluate_split(
     clause_missed_connectors: Counter[str] = Counter()
     clause_false_positive_connectors: Counter[str] = Counter()
     clause_error_examples: list[dict] = []
+    clause_missed_error_examples: list[dict] = []
+    clause_false_positive_error_examples: list[dict] = []
     quote_counts = Counter()
     for report in document_reports:
         coref = report["coreference"]
@@ -1567,6 +1569,14 @@ def evaluate_split(
         clause_error_examples.extend(
             {"document_id": report["document_id"], **example}
             for example in report["clauses"].get("error_examples", [])
+        )
+        clause_missed_error_examples.extend(
+            {"document_id": report["document_id"], **example}
+            for example in report["clauses"].get("missed_error_examples", [])
+        )
+        clause_false_positive_error_examples.extend(
+            {"document_id": report["document_id"], **example}
+            for example in report["clauses"].get("false_positive_error_examples", [])
         )
         for name in ("open_boundaries", "close_boundaries"):
             for metric_name in ("true_positive", "false_positive", "false_negative"):
@@ -1699,6 +1709,8 @@ def evaluate_split(
         "missed_connectors": dict(clause_missed_connectors.most_common(40)),
         "false_positive_connectors": dict(clause_false_positive_connectors.most_common(40)),
         "error_examples": clause_error_examples[:30],
+        "missed_error_examples": clause_missed_error_examples[:80],
+        "false_positive_error_examples": clause_false_positive_error_examples[:50],
         "scope": "event-headed clause arcs; gold acl:relcl and non-event-headed clauses are reported separately per document",
     })
     acts_eligible = act_counts["eligible_sentences"]
