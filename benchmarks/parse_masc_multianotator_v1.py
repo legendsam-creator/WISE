@@ -98,6 +98,12 @@ def _lemma(path: str) -> str:
     return re.sub(r"-(?:p-wn|wn|s|p)$", "", stem, flags=re.I)
 
 
+def _iaa_lemma(path: str) -> str:
+    stem = PurePosixPath(path).stem
+    stem = re.sub(r"\.\d+ann$", "", stem, flags=re.I)
+    return re.sub(r"\.(?:masi|alpha-scores)$", "", stem, flags=re.I)
+
+
 def _sense_value_shape(value: str) -> str:
     value = re.sub(r"\s+", " ", value.strip())
     if not value or value in {"_", "-", "NA", "N/A", "null"}:
@@ -212,7 +218,9 @@ def _direct_feature_values(fs: ET.Element) -> dict[str, list[str]]:
     return dict(values)
 
 
-def parse_graf_wordnet_xml(raw: bytes, *, source_path: str) -> dict:
+def parse_graf_wordnet_xml(
+    raw: bytes, *, source_path: str, sense_map: dict[str, dict] | None = None
+) -> dict:
     """Parse MASC Full_set WordNet GrAF annotation sets.
 
     MASC stores one outer feature structure per target occurrence. Its
@@ -230,6 +238,7 @@ def parse_graf_wordnet_xml(raw: bytes, *, source_path: str) -> dict:
     outer_occurrence_count = 0
     slot_count = Counter()
     sense_shapes = Counter()
+    mapping_statuses = Counter()
     source_span_count = 0
     source_path_count = 0
 
@@ -301,6 +310,8 @@ def parse_graf_wordnet_xml(raw: bytes, *, source_path: str) -> dict:
         )
         if paths or locations:
             source_path_count += 1
+        context_values = direct.get("orig-text") or nested.get("orig-text", [])
+        context_text = next((value for value in context_values if value), None)
 
         # Keep a stable target identity even if the source span is unavailable.
         # The fallback ordinal is scoped to one annotation file, and all nested
@@ -330,12 +341,42 @@ def parse_graf_wordnet_xml(raw: bytes, *, source_path: str) -> dict:
                 continue
             for annotator, sense in zip(annotators, senses):
                 sense_shapes[_sense_value_shape(sense)] += 1
+                mapped_labels, mapped_kinds = _mapped_labels(sense, sense_map or {})
+                source_ids = [
+                    item.strip()
+                    for item in re.split(r"[,;]", sense.strip().strip("{}[]"))
+                    if item.strip()
+                ]
+                matched_ids = sum(1 for item in source_ids if item in (sense_map or {}))
+                if sense_map and matched_ids == len(source_ids):
+                    mapping_status = "mapped"
+                elif matched_ids:
+                    mapping_status = "partially_mapped"
+                elif any(kind == "unmapped_source_sense_id" for kind in mapped_kinds):
+                    mapping_status = "unmapped"
+                elif not sense_map:
+                    mapping_status = "no_round_inventory"
+                else:
+                    mapping_status = "explicit_non_sense"
+                mapping_statuses[mapping_status] += 1
+                label_kind = (
+                    "set_valued_wordnet_senses" if len(mapped_labels) > 1
+                    else mapped_kinds[0]
+                )
+                context_ref = (
+                    _hash("MASC-context", source_doc, start, end, context_text)
+                    if context_text else None
+                )
                 votes.append({
                     "raw_sense_value": sense,
+                    "raw_masc_sense_ids": source_ids,
                     "occurrence_id": occurrence_id,
                     "annotator_id": annotator,
-                    "label_set": [sense],
-                    "label_kind": _label_kind(sense),
+                    "label_set": sorted(set(mapped_labels)),
+                    "label_kind": label_kind,
+                    "sense_mapping_status": mapping_status,
+                    "context_text": context_text,
+                    "context_ref": context_ref,
                     "source_path": source_path,
                     "source_document_ref": source_document_ref,
                     "lemma": _lemma(source_path),
@@ -352,6 +393,7 @@ def parse_graf_wordnet_xml(raw: bytes, *, source_path: str) -> dict:
     diagnostics["occurrences_with_source_path"] = source_path_count
     diagnostics["annotation_slot_counts"] = dict(slot_count)
     diagnostics["sense_value_shape_counts"] = dict(sense_shapes)
+    diagnostics["sense_mapping_status_counts"] = dict(mapping_statuses)
     return {"judgments": votes, "diagnostics": dict(diagnostics)}
 
 
@@ -413,6 +455,63 @@ def _readme_metadata(files: dict[str, bytes], round_dir: str) -> tuple[list[str]
     return annotators, dict(sense_maps)
 
 
+def _sentence_index_catalog(files: dict[str, bytes]) -> tuple[dict, dict]:
+    """Load sentence-index rows for in-process joins without exporting their text."""
+    catalog = {}
+    diagnostics = Counter()
+    pattern = re.compile(r"^(round\d+(?:\.\d+)?)-(.+)-sentences\.txt$", re.I)
+    for path, raw in files.items():
+        match = pattern.fullmatch(PurePosixPath(path).name)
+        if not match:
+            continue
+        round_id, lemma = match.group(1).casefold(), match.group(2).casefold()
+        path_round = re.search(r"/(round\d+(?:\.\d+)?)/", path, re.I)
+        if path_round and path_round.group(1).casefold() != round_id:
+            diagnostics["sentence_index_round_path_mismatches"] += 1
+            continue
+        try:
+            decoded = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            diagnostics["sentence_index_decode_failures"] += 1
+            continue
+        rows = [line.rstrip("\r\n") for line in decoded.splitlines()]
+        key = (round_id, lemma)
+        if key in catalog:
+            diagnostics["duplicate_sentence_index_files"] += 1
+            continue
+        catalog[key] = {"path": path, "round": round_id, "lemma": lemma, "rows": rows}
+        diagnostics["sentence_index_files_loaded"] += 1
+        diagnostics["sentence_index_rows_loaded"] += len(rows)
+    return catalog, dict(diagnostics)
+
+
+def _sentence_index_for_table(
+    catalog: dict, round_id: str, lemma: str, expected_rows: int, diagnostics: Counter
+) -> dict | None:
+    entry = catalog.get((round_id.casefold(), lemma.casefold()))
+    if entry is None:
+        diagnostics["tables_without_sentence_index"] += 1
+        return None
+    if len(entry["rows"]) != expected_rows:
+        diagnostics["table_sentence_index_row_count_mismatches"] += 1
+        return None
+    diagnostics["tables_joined_to_sentence_index"] += 1
+    return entry
+
+
+def _sentence_index_fields(entry: dict, ordinal: int) -> dict:
+    record = entry["rows"][ordinal - 1]
+    return {
+        "sentence_index_file": entry["path"],
+        "sentence_index_ordinal": ordinal,
+        "sentence_index_record": record,
+        "sentence_context_ref": (
+            _hash("MASC-IAA-context", entry["round"], entry["lemma"], ordinal, record)
+            if record.strip() else None
+        ),
+    }
+
+
 def _mapped_labels(raw_value: str, sense_map: dict[str, dict]) -> tuple[list[str], list[str]]:
     values = [x.strip() for x in re.split(r"[,;]", raw_value.strip().strip("{}[]")) if x.strip()]
     labels, kinds = [], []
@@ -445,6 +544,8 @@ def _masi(left: tuple[str, ...], right: tuple[str, ...]) -> float:
 
 def _parse_iaa(files: dict[str, bytes]) -> dict:
     votes, metrics, diagnostics = [], [], Counter()
+    sentence_indexes, sentence_index_load_diagnostics = _sentence_index_catalog(files)
+    sentence_index_join_diagnostics = Counter()
     special, masi_scores = Counter(), []
     masi_exact = masi_disjoint = 0
     table_files = Counter()
@@ -460,7 +561,7 @@ def _parse_iaa(files: dict[str, bytes]) -> dict:
         if name.casefold().startswith("readme") or name.casefold().endswith("-sentences.txt"):
             continue
         text = raw.decode("utf-8-sig", errors="replace")
-        lemma = re.sub(r"\.\d+ann$", "", PurePosixPath(name).stem, flags=re.I)
+        lemma = _iaa_lemma(path)
         sense_map = maps_by_lemma.get(lemma.casefold(), {})
 
         if ".alpha-scores." in low:
@@ -477,8 +578,16 @@ def _parse_iaa(files: dict[str, bytes]) -> dict:
         if ".masi." in low:
             ids = raters if len(raters) == 2 else ["rater_slot_1", "rater_slot_2"]
             seen = 0
-            for index, line in enumerate(text.splitlines(), 1):
-                row = _fields(line)
+            masi_rows = [
+                (line_number, _fields(line))
+                for line_number, line in enumerate(text.splitlines(), 1)
+                if line.strip()
+            ]
+            sentence_entry = _sentence_index_for_table(
+                sentence_indexes, round_id, lemma, len(masi_rows),
+                sentence_index_join_diagnostics,
+            )
+            for item_ordinal, (index, row) in enumerate(masi_rows, 1):
                 if len(row) < 3:
                     diagnostics["masi_rows_skipped"] += 1
                     continue
@@ -498,12 +607,16 @@ def _parse_iaa(files: dict[str, bytes]) -> dict:
                     label_kind = "set_valued_wordnet_senses" if len(labels) > 1 else kinds[0]
                     if any(x.startswith("explicit_") for x in kinds):
                         special.update(x for x in kinds if x.startswith("explicit_"))
-                    votes.append({
+                    vote = {
                         "occurrence_id": occurrence, "annotator_id": rater,
                         "label_set": sorted(set(labels)), "label_kind": label_kind,
                         "source_path": path, "lemma": lemma, "round": round_id,
-                        "item_index": index, "rater_identity_linked": len(raters) == 2,
-                    })
+                        "item_index": item_ordinal, "rater_identity_linked": len(raters) == 2,
+                    }
+                    if sentence_entry is not None:
+                        vote.update(_sentence_index_fields(sentence_entry, item_ordinal))
+                        sentence_index_join_diagnostics["votes_with_sentence_index_record"] += 1
+                    votes.append(vote)
                 seen += 1
             diagnostics["masi_rows_seen"] += seen + diagnostics["masi_rows_skipped"]
             continue
@@ -540,11 +653,15 @@ def _parse_iaa(files: dict[str, bytes]) -> dict:
             raters if linked else [f"rater_slot_{i+1}" for i in range(vote_width)]
         )
         table_files[round_id] += 1
-        for line_no, row in rows:
+        sentence_entry = _sentence_index_for_table(
+            sentence_indexes, round_id, lemma, len(rows),
+            sentence_index_join_diagnostics,
+        )
+        for item_ordinal, (line_no, row) in enumerate(rows, 1):
             if len(row) != width:
                 diagnostics["wrong_width_rows"] += 1
                 continue
-            item_id = row[0] if item_column else str(line_no)
+            item_id = row[0] if item_column else str(item_ordinal)
             labels = row[1:] if item_column else row
             occurrence = _hash("MASC-IAA", round_id, lemma, item_id)
             for rater, raw_label in zip(rater_ids, labels):
@@ -560,14 +677,18 @@ def _parse_iaa(files: dict[str, bytes]) -> dict:
                         special[kind] += 1
                     elif kind == "collocation":
                         special["collocation"] += 1
-                votes.append({
+                vote = {
                     "occurrence_id": occurrence, "annotator_id": rater,
                     "label_set": sorted(set(mapped_labels)),
                     "label_kind": "set_valued_wordnet_senses" if len(mapped_labels) > 1 else kinds[0],
                     "raw_masc_sense_ids": [x.strip() for x in re.split(r"[,;]", raw_label.strip().strip("{}[]")) if x.strip()],
                     "source_path": path, "lemma": lemma, "round": round_id,
-                    "item_index": line_no, "rater_identity_linked": linked,
-                })
+                    "item_index": item_ordinal, "rater_identity_linked": linked,
+                }
+                if sentence_entry is not None:
+                    vote.update(_sentence_index_fields(sentence_entry, item_ordinal))
+                    sentence_index_join_diagnostics["votes_with_sentence_index_record"] += 1
+                votes.append(vote)
         diagnostics["table_files_parsed"] += 1
 
     by_item: dict[str, list[dict]] = defaultdict(list)
@@ -597,6 +718,10 @@ def _parse_iaa(files: dict[str, bytes]) -> dict:
         "iaa_files_by_round": dict(table_files),
         "rater_identity_linked_vote_count": sum(bool(x.get("rater_identity_linked")) for x in votes),
         "unlinked_rater_slot_vote_count": sum(not bool(x.get("rater_identity_linked")) for x in votes),
+        "sentence_index_diagnostics": {
+            **sentence_index_load_diagnostics,
+            **dict(sentence_index_join_diagnostics),
+        },
     }
 
 
@@ -617,7 +742,9 @@ def load_archive(path: str) -> dict:
     xml_diag: Counter[str] = Counter()
     xml_slot_counts: Counter[str] = Counter()
     xml_sense_shapes: Counter[str] = Counter()
+    xml_mapping_counts: Counter[str] = Counter()
     xml_file_summaries = []
+    round_sense_maps: dict[str, dict[str, dict]] = {}
     failures = []
     xml_files = [
         (name, raw) for name, raw in files.items()
@@ -626,7 +753,16 @@ def load_archive(path: str) -> dict:
     ]
     for name, raw in xml_files:
         try:
-            result = parse_graf_wordnet_xml(raw, source_path=name)
+            round_id = _round(name)
+            if round_id not in round_sense_maps:
+                _, maps_by_lemma = _readme_metadata(
+                    files, f"masc_wordsense/data/IAA/{round_id}"
+                )
+                round_sense_maps[round_id] = maps_by_lemma
+            sense_map = round_sense_maps[round_id].get(_lemma(name).casefold(), {})
+            result = parse_graf_wordnet_xml(
+                raw, source_path=name, sense_map=sense_map
+            )
             votes = result["judgments"]
             xml_votes.extend(votes)
             numeric_diagnostics = {}
@@ -651,6 +787,13 @@ def load_archive(path: str) -> dict:
                         if isinstance(count, int) and not isinstance(count, bool)
                     })
                     structured_diagnostics[key] = value
+                elif key == "sense_mapping_status_counts" and isinstance(value, dict):
+                    xml_mapping_counts.update({
+                        str(status): int(count)
+                        for status, count in value.items()
+                        if isinstance(count, int) and not isinstance(count, bool)
+                    })
+                    structured_diagnostics[key] = value
                 else:
                     structured_diagnostics[key] = value
             xml_file_summaries.append({
@@ -669,6 +812,7 @@ def load_archive(path: str) -> dict:
         "xml_diagnostics": dict(xml_diag),
         "xml_annotation_slot_counts": dict(xml_slot_counts),
         "xml_sense_value_shape_counts": dict(xml_sense_shapes),
+        "xml_sense_mapping_status_counts": dict(xml_mapping_counts),
         "xml_file_summaries": xml_file_summaries,
     }
 
@@ -709,6 +853,7 @@ def parse_archive(path: str) -> dict:
             "diagnostics": loaded["xml_diagnostics"],
             "annotation_slot_counts": loaded["xml_annotation_slot_counts"],
             "sense_value_shape_counts": loaded["xml_sense_value_shape_counts"],
+            "sense_mapping_status_counts": loaded["xml_sense_mapping_status_counts"],
             "file_summary_count": len(loaded["xml_file_summaries"]),
             "files_with_judgments": sum(1 for x in loaded["xml_file_summaries"] if x["judgment_count"]),
             "files_without_judgments": sum(1 for x in loaded["xml_file_summaries"] if not x["judgment_count"]),
@@ -720,9 +865,11 @@ def parse_archive(path: str) -> dict:
         ),
         "interpretation_note": (
             "Ties and dissent are disagreement outcomes, not source-annotated abstentions. "
-            "Missing votes are not converted to unresolved labels. Round-specific sense "
-            "inventories are used when the source README supplies a mapping; unmapped "
-            "source IDs remain explicitly unmapped instead of being called WordNet senses."
+            "Missing votes are not converted to unresolved labels. Round- and lemma-specific "
+            "sense inventories are applied to both XML and IAA votes when available; labels "
+            "without a confirmed inventory mapping remain explicitly unmapped. Sentence-index "
+            "rows are joined to agreement items only when the per-lemma row counts match, and "
+            "their text is retained only in the in-process loader, never in the report."
         ),
     }
 
