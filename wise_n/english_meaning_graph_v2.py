@@ -592,9 +592,68 @@ def build_utterance_meaning_v2(
             evidence_ids=evidence_ids,
         )
 
+    # Fingerprint the fitted linguistic model from stable learned statistics.
+    analyzer_state = (
+        int(getattr(analyzer, "training_sentences", 0)),
+        int(getattr(analyzer, "training_tokens", 0)),
+        tuple(sorted(
+            (key, tuple(sorted(counter.items())))
+            for key, counter in getattr(analyzer, "form_pos", {}).items()
+        )),
+        tuple(sorted(
+            (key, tuple(sorted(counter.items())))
+            for key, counter in getattr(analyzer, "lemma_pos", {}).items()
+        )),
+        tuple(sorted(getattr(analyzer, "root_pos", {}).items())),
+        tuple(sorted(getattr(analyzer, "verb_occurrences", {}).items())),
+        tuple(sorted(getattr(analyzer, "verb_relation_counts", {}).items())),
+        tuple(sorted(getattr(analyzer, "verb_relation_child_pos_counts", {}).items())),
+        tuple(sorted(getattr(analyzer, "verb_oblique_marker_counts", {}).items())),
+    )
+    analyzer_fingerprint = hashlib.sha256(
+        repr((ENGLISH_MEANING_GRAPH_SCHEMA, analyzer_state)).encode("utf-8")
+    ).hexdigest()[:24]
+    analyzer_model_evidence_id = add_evidence(
+        "linguistic_analyzer_model_snapshot",
+        f"training_sentences={analyzer_state[0]};training_tokens={analyzer_state[1]};"
+        f"snapshot={analyzer_fingerprint};wordnet_version={getattr(graph, 'version', 'none')}",
+        "WISE.EnglishLinguisticTransfer.v1",
+        source_ref=f"linguistic_model_snapshot:{analyzer_fingerprint}",
+        confidence=None,
+    )
+
+    semcor_model_evidence_id: str | None = None
+    semcor_model_fingerprint: str | None = None
+    semcor_sense_counts: dict = {}
+    if sense_disambiguator is not None:
+        semcor_sense_counts = getattr(sense_disambiguator, "sense_counts", {})
+        model_state = tuple(sorted(
+            (
+                lemma_key,
+                tuple(sorted(sense_counts.items())),
+            )
+            for lemma_key, sense_counts in semcor_sense_counts.items()
+        ))
+        semcor_model_fingerprint = hashlib.sha256(
+            repr(("WISE.SparseSenseDisambiguator.v1", model_state)).encode("utf-8")
+        ).hexdigest()[:24]
+        model_training_examples = sum(
+            sum(counts.values()) for counts in semcor_sense_counts.values()
+        )
+        semcor_model_evidence_id = add_evidence(
+            "semcor_context_model_snapshot",
+            f"training_lemma_pos_pairs={len(semcor_sense_counts)};"
+            f"training_sense_annotations={model_training_examples};"
+            f"snapshot={semcor_model_fingerprint};parameters={sense_model_parameters or {}}",
+            "WISE.SparseSenseDisambiguator.v1 / SemCor train document split",
+            source_ref=f"semcor_model_snapshot:{semcor_model_fingerprint}",
+            confidence=None,
+        )
+
     # First construct source-grounded token mentions and ranked lexical senses.
     ranked_senses_by_token: dict[int, tuple[object, ...]] = {}
     contextual_model_senses_by_token: dict[int, tuple[tuple[str, float], ...]] = {}
+    token_evidence_by_token: dict[int, tuple[str, ...]] = {}
     wordnet_relation_counter = 0
     for token in tokens:
         if token.upos == "PUNCT" or not token.surface.strip():
@@ -614,6 +673,12 @@ def build_utterance_meaning_v2(
             source_ref=f"token:{token.index}",
             confidence=None,
         )
+        token_evidence_ids = tuple(
+            item for item in (token_evidence_id, analyzer_model_evidence_id,
+                              semcor_model_evidence_id)
+            if item is not None
+        )
+        token_evidence_by_token[token.index] = token_evidence_ids
         sense_candidates: list[MeaningCandidate] = []
         candidate_synset_seen: set[str] = set()
         pos = _WORDNET_POS.get(token.upos)
@@ -646,12 +711,13 @@ def build_utterance_meaning_v2(
                     kind="wordnet_synset_candidate",
                     source=f"OpenEnglishWordNet:{graph.version}",
                     confidence=None,
-                    evidence_ids=(sense_evidence,),
+                    evidence_ids=tuple((*token_evidence_ids, sense_evidence)),
                 ))
                 synset_node = concept_node(candidate.sense.synset_id)
                 add_relation(
                     mention_id, "candidate_sense", synset_node,
-                    "lexical_sense_candidate", "hypothesized", sense_evidence,
+                    "lexical_sense_candidate", "hypothesized",
+                    tuple((*token_evidence_ids, sense_evidence)),
                 )
 
                 # Preserve source WordNet edges as candidates tied to this
@@ -686,7 +752,8 @@ def build_utterance_meaning_v2(
                     )
                     add_relation(
                         source_node, edge.relation, target_node,
-                        "wordnet_relation_candidate", "hypothesized", relation_evidence,
+                        "wordnet_relation_candidate", "hypothesized",
+                        tuple((*token_evidence_ids, sense_evidence, relation_evidence)),
                     )
                     wordnet_relation_counter += 1
 
@@ -738,10 +805,12 @@ def build_utterance_meaning_v2(
                 model_evidence_id = add_evidence(
                     "semcor_contextual_sense_candidate",
                     f"rank={rank};synset_id={synset_id};uncalibrated_ranking_weight={score:.8f};"
+                    f"training_sense_examples={semcor_sense_counts.get((normalize_lemma(token.lemma), pos), {}).get(synset_id, 0)};"
+                    f"model_snapshot={semcor_model_fingerprint};"
                     f"prediction_status={prediction.status};model_method={prediction.method}",
                     "WISE.WordSensePrediction.v1 / SemCor-trained contextual model",
                     token=token,
-                    source_ref=f"semcor_contextual_model:{synset_id}",
+                    source_ref=f"semcor_contextual_model:{semcor_model_fingerprint}:{synset_id}",
                     confidence=None,
                 )
                 if synset_id not in candidate_synset_seen:
@@ -752,12 +821,16 @@ def build_utterance_meaning_v2(
                         kind="semcor_contextual_sense_candidate",
                         source="WISE.WordSensePrediction.v1",
                         confidence=None,
-                        evidence_ids=(model_evidence_id,),
+                        evidence_ids=tuple((
+                            *token_evidence_ids,
+                            model_evidence_id,
+                        )),
                     ))
                 add_relation(
                     mention_id, "candidate_sense_contextual_model",
                     concept_node(synset_id), "lexical_sense_candidate",
-                    "hypothesized", model_evidence_id,
+                    "hypothesized",
+                    tuple((*token_evidence_ids, model_evidence_id)),
                 )
 
         if is_predicate:
@@ -777,7 +850,7 @@ def build_utterance_meaning_v2(
             entity_id=None,
             grounding_status=grounding_status,
             candidates=tuple(sense_candidates) if not is_predicate else (),
-            evidence_ids=(token_evidence_id,),
+            evidence_ids=token_evidence_ids,
         )
 
         if is_predicate:
@@ -790,7 +863,7 @@ def build_utterance_meaning_v2(
                 sense_candidates=tuple(sense_candidates),
                 selected_sense_id=None,
                 status="unresolved",
-                evidence_ids=(token_evidence_id,),
+                evidence_ids=token_evidence_ids,
             )
         if token.upos == "X":
             unresolved_id = _stable_id("unresolved", wid, token.index, token.start, token.end)
@@ -948,7 +1021,11 @@ def build_utterance_meaning_v2(
                         mention_id,
                         "predicate_specific_role_candidate",
                         "hypothesized",
-                        tuple((role_evidence_id, *training_support_evidence_ids)),
+                        tuple((
+                            role_evidence_id,
+                            analyzer_model_evidence_id,
+                            *training_support_evidence_ids,
+                        )),
                     )
                     propbank_candidate_count += 1
 
@@ -1023,7 +1100,11 @@ def build_utterance_meaning_v2(
                         mention_by_token[argument.child_index],
                         "wordnet_semantic_role_candidate",
                         "hypothesized",
-                        role_evidence_id,
+                        tuple((
+                            *token_evidence_by_token.get(head_index, ()),
+                            *token_evidence_by_token.get(argument.child_index, ()),
+                            role_evidence_id,
+                        )),
                     )
                     wordnet_role_candidate_count += 1
 
