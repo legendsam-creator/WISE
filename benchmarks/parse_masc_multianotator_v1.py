@@ -429,6 +429,15 @@ def _find_round_readme(files: dict[str, bytes], round_dir: str) -> str | None:
     ), None)
 
 
+def _decode_readme(raw: bytes) -> str:
+    """Decode MASC documentation without silently corrupting UTF-16 files."""
+    for encoding in ("utf-8-sig", "utf-16", "cp1252", "iso-8859-1"):
+        try:
+            return raw.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    raise UnicodeError("unable to decode MASC README")
+
 def _readme_fields(line: str) -> list[str]:
     """Split README inventory rows by their actual column delimiter."""
     value = line.strip()
@@ -447,7 +456,7 @@ def _readme_structure_diagnostics(files: dict[str, bytes], round_dir: str) -> di
     name = _find_round_readme(files, round_dir)
     if not name:
         return {"readme_found": False}
-    text = files[name].decode("utf-8-sig", errors="replace")
+    text = _decode_readme(files[name])
     counts = Counter()
     current_lemma = None
     inside_map = False
