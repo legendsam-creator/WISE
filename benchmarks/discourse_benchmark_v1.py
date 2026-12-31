@@ -1054,6 +1054,11 @@ def _evaluate_clause_links(
     missed_connectors: Counter[str] = Counter()
     false_positive_connectors: Counter[str] = Counter()
     ignored_gold: Counter[str] = Counter()
+    gold_head_event_aligned = 0
+    gold_child_event_aligned = 0
+    gold_pair_event_aligned = 0
+    gold_clause_edge_count = 0
+    event_alignment_examples: list[dict] = []
     error_examples: list[dict] = []
     for sentence in document.sentences:
         gold_edges = _gold_clause_edges(sentence)
@@ -1092,6 +1097,30 @@ def _evaluate_clause_links(
             event_id: gold_spans.get(span)
             for event_id, span in event_spans.items()
         }
+        aligned_event_token_ids = {
+            token_id for token_id in pred_event_tokens.values()
+            if token_id is not None
+        }
+        for edge in gold_edges:
+            gold_clause_edge_count += 1
+            head_present = edge.head_token in aligned_event_token_ids
+            child_present = edge.child_token in aligned_event_token_ids
+            gold_head_event_aligned += int(head_present)
+            gold_child_event_aligned += int(child_present)
+            gold_pair_event_aligned += int(head_present and child_present)
+            if len(event_alignment_examples) < 24 and not (head_present and child_present):
+                head_token = gold_tokens[edge.head_token]
+                child_token = gold_tokens[edge.child_token]
+                event_alignment_examples.append({
+                    "sentence_id": sentence.sentence_id,
+                    "sentence": sentence.text,
+                    "relation": edge.relation,
+                    "head": head_token.form,
+                    "child": child_token.form,
+                    "head_event_detected": head_present,
+                    "child_event_detected": child_present,
+                    "gold_marker": edge.marker or "<implicit>",
+                })
         predicted = set()
         predicted_marker_by_edge: dict[tuple[int, int, str], str] = {}
         predicted_link_by_edge: dict[tuple[int, int, str], object] = {}
@@ -1198,6 +1227,17 @@ def _evaluate_clause_links(
         "predicted_clause_edges": predicted_total,
         "unalignable_predicted_edges": unalignable_predictions,
         "unsupported_or_unalignable_gold_edges_by_relation": dict(ignored_gold),
+        "gold_clause_edge_count": gold_clause_edge_count,
+        "gold_head_event_alignment_recall": round(
+            gold_head_event_aligned / gold_clause_edge_count, 4
+        ) if gold_clause_edge_count else 0.0,
+        "gold_child_event_alignment_recall": round(
+            gold_child_event_aligned / gold_clause_edge_count, 4
+        ) if gold_clause_edge_count else 0.0,
+        "gold_pair_event_alignment_coverage": round(
+            gold_pair_event_aligned / gold_clause_edge_count, 4
+        ) if gold_clause_edge_count else 0.0,
+        "gold_event_alignment_error_examples": event_alignment_examples,
         "gold_edges_by_relation": dict(gold_by_relation),
         "predicted_edges_by_relation": dict(predicted_by_relation),
         "error_counts": dict(error_pairs.most_common(20)),
