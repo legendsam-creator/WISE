@@ -373,10 +373,16 @@ def _candidate_coreference(
                     subject_bonus = 0.10
                     break
             score = min(0.95, 0.55 + recency_bonus + subject_bonus + type_bonus)
-            eligible.append((score, antecedent, antecedent_meaning, reason, distance))
+            eligible.append((
+                score, antecedent, antecedent_meaning, reason, distance, prior_sentence
+            ))
         if not eligible:
             continue
-        eligible.sort(key=lambda item: (-item[0], -item[1].start, item[1].mention_id))
+        # Character offsets restart at each sentence. Across a document, use
+        # sentence order first, then the within-sentence position, for ties.
+        eligible.sort(key=lambda item: (
+            -item[0], -item[5], -item[1].start, item[1].mention_id
+        ))
         best_score = eligible[0][0]
         near = [item for item in eligible if best_score - item[0] < 0.18]
         best = eligible[0]
@@ -399,7 +405,7 @@ def _candidate_coreference(
         status = "selected" if safe_single_resolution else (
             "ambiguous" if len(near) > 1 else "candidate"
         )
-        for score, antecedent, _owner, reason, distance in eligible[:4]:
+        for score, antecedent, _owner, reason, distance, _prior_sentence in eligible[:4]:
             is_best = antecedent.mention_id == best[1].mention_id
             if safe_single_resolution:
                 # Selection applies to exactly one antecedent. More distant
