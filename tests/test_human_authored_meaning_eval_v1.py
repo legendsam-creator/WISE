@@ -314,7 +314,7 @@ def test_gold_masc_role_evidence_enters_shared_reasoning_projection():
         _conll_row(3, "Ben", "Ben", "NNP", 2, "OBJ", args=["(ARG1*)"]),
     ]
     sentence = parse_masc_conll08(
-        "\\n".join("\\t".join(row) for row in rows),
+        chr(10).join(chr(9).join(row) for row in rows),
         source_path="written/give-evidence.conll",
     )[0]
     meaning = meaning_from_gold(sentence)
