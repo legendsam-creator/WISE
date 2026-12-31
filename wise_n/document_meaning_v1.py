@@ -477,6 +477,7 @@ def compose_document(utterances: Sequence[UtteranceMeaning], *,
                 local_candidates = []
                 paragraph_focus_candidates = []
                 background_candidates = []
+                future_candidates = []
                 for prior_index, prior_utterance, prior_mention, prior_paragraph, role, role_score in prior:
                     if getattr(prior_mention, "mention_type", "") == "predicate":
                         continue
@@ -515,6 +516,41 @@ def compose_document(utterances: Sequence[UtteranceMeaning], *,
                     else:
                         background_candidates.append(row)
 
+                # Conservative cataphora hypotheses: only later non-pronominal
+                # mentions in the same sentence, across an overt clause boundary,
+                # with subject-level grammatical evidence. They remain candidates.
+                for future_mention in current_mentions:
+                    if (
+                        future_mention.start <= mention.end
+                        or future_mention.mention_type == "predicate"
+                        or future_mention.surface.casefold() in _PRONOUNS
+                    ):
+                        continue
+                    gap = utterance.text[mention.end:future_mention.start]
+                    if re.search(r"[.!?]", gap) or not re.search(r"[,;:—–]", gap):
+                        continue
+                    role, role_score = _mention_role_prominence(
+                        utterance, future_mention.mention_id
+                    )
+                    if role_score < 0.14:
+                        continue
+                    distance = sum(
+                        1 for candidate in current_mentions
+                        if mention.end < candidate.start <= future_mention.start
+                        and candidate.mention_type != "predicate"
+                    )
+                    recency = 1.0 / (1.0 + 0.18 * max(1, distance))
+                    grounding_bonus = (
+                        0.06 if future_mention.grounding_status == "grounded" else 0.0
+                    )
+                    score = min(0.99, max(
+                        0.01, 0.55 * recency + role_score + 0.06 + grounding_bonus
+                    ))
+                    future_candidates.append((
+                        score, max(1, distance), utterance, future_mention,
+                        role, True, 0, "cataphora_local",
+                    ))
+
                 def _sort_candidates(rows):
                     return sorted(rows, key=lambda row: (
                         -row[0], row[1], row[2].utterance_id,
@@ -524,15 +560,25 @@ def compose_document(utterances: Sequence[UtteranceMeaning], *,
                 local_candidates = _sort_candidates(local_candidates)
                 paragraph_focus_candidates = _sort_candidates(paragraph_focus_candidates)
                 background_candidates = _sort_candidates(background_candidates)
+                future_candidates = _sort_candidates(future_candidates)
 
-                # Preserve the five strongest local candidates and reserve
-                # two slots for salient earlier-paragraph focus.
-                candidates = local_candidates[:5] + paragraph_focus_candidates[:2]
+                # Keep the seven-candidate budget. Up to two slots are reserved
+                # for overt same-sentence cataphora cues; remaining slots retain
+                # local anaphora and salient earlier-paragraph focus.
+                future_selected = future_candidates[:2]
+                remaining_slots = 7 - len(future_selected)
+                local_slots = min(5, remaining_slots)
+                focus_slots = min(2, remaining_slots - local_slots)
+                candidates = (
+                    future_selected + local_candidates[:local_slots]
+                    + paragraph_focus_candidates[:focus_slots]
+                )
                 selected_ids = {(row[2].utterance_id, row[3].mention_id) for row in candidates}
                 if len(candidates) < 7:
                     remainder = [
                         row for row in (
-                            local_candidates[5:] + paragraph_focus_candidates[2:]
+                            local_candidates[local_slots:]
+                            + paragraph_focus_candidates[focus_slots:]
                             + background_candidates
                         )
                         if (row[2].utterance_id, row[3].mention_id) not in selected_ids
@@ -544,10 +590,13 @@ def compose_document(utterances: Sequence[UtteranceMeaning], *,
                     source_ev = _id("evidence-coref-source", utterance.utterance_id,
                                     mention.mention_id, target_u.utterance_id,
                                     target_m.mention_id)
+                    is_cataphora = focus_kind == "cataphora_local"
+                    relation = "cataphora_candidate" if is_cataphora else "anaphora_candidate"
+                    direction = "future" if is_cataphora else "prior"
                     evidence.append(MeaningEvidence(
-                        evidence_id=source_ev, kind="anaphora_candidate",
+                        evidence_id=source_ev, kind=relation,
                         value=(
-                            f"pronoun={pronoun};rank={rank};mention_distance={distance};"
+                            f"pronoun={pronoun};direction={direction};rank={rank};mention_distance={distance};"
                             f"target_role={role};same_paragraph={str(same_paragraph).lower()};"
                             f"paragraph_distance={paragraph_distance};focus={focus_kind};"
                             f"priority_score={score:.6f};not_a_probability;antecedent_not_selected"
@@ -565,7 +614,7 @@ def compose_document(utterances: Sequence[UtteranceMeaning], *,
                         source_mention_id=mention.mention_id,
                         target_utterance_id=target_u.utterance_id,
                         target_mention_id=target_m.mention_id,
-                        relation="anaphora_candidate", rank=rank,
+                        relation=relation, rank=rank,
                         confidence=round(score, 6), evidence_ids=(source_ev,),
                     ))
                 if not candidates:
@@ -573,7 +622,7 @@ def compose_document(utterances: Sequence[UtteranceMeaning], *,
                                         utterance.utterance_id, mention.mention_id)
                     evidence.append(MeaningEvidence(
                         evidence_id=unresolved_id, kind="unresolved_anaphora",
-                        value=f"pronoun={pronoun};no_supported_prior_antecedent",
+                        value=f"pronoun={pronoun};no_supported_antecedent",
                         source="WISE.DocumentComposition.v1", confidence=0.0,
                         start=offsets[utterance.utterance_id] + mention.start,
                         end=offsets[utterance.utterance_id] + mention.end,
