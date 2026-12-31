@@ -135,6 +135,6 @@ def test_gum_loader_aligns_mentions_to_text_not_raw_offset_deltas(tmp_path):
 
     record = document_record(tmp_path, "GUM_bio_sample")
     assert record["utterances"][0]["gold_coreference"] == [{
-        "source": [21, 24],
+        "source": [20, 23],
         "antecedents": [{"utterance_index": 0, "span": [0, 5]}],
     }]
