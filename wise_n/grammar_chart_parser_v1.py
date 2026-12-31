@@ -62,6 +62,9 @@ class Alternative:
     left_id: str | None = None
     right_id: str | None = None
     pos_tag: str | None = None
+    # Direct child references preserve derivations after chart-cell pruning.
+    left: "Alternative | None" = None
+    right: "Alternative | None" = None
 
 @dataclass(frozen=True)
 class PackedForest:
@@ -84,20 +87,15 @@ class PackedForest:
             return frozenset()
         spans = set()
         visited = set()
-        def visit(identifier):
-            if identifier in visited:
+        def visit(item):
+            if item is None or item.alternative_id in visited:
                 return
-            visited.add(identifier)
-            item = by_id.get(identifier)
-            if item is None:
-                return
+            visited.add(item.alternative_id)
             if item.symbol not in POS and not item.symbol.startswith("@"):
                 spans.add((item.start, item.end, item.symbol))
-            if item.left_id:
-                visit(item.left_id)
-            if item.right_id:
-                visit(item.right_id)
-        visit(self.roots[0])
+            visit(item.left or by_id.get(item.left_id))
+            visit(item.right or by_id.get(item.right_id))
+        visit(by_id.get(self.roots[0]))
         return frozenset(spans)
 
 @dataclass(frozen=True)
@@ -116,10 +114,12 @@ class Evaluation:
 class GrammarChartParser:
     schema = "WISE.GrammarChartParser.v1"
 
-    def __init__(self, top_k: int = 8, max_tokens: int = 120):
-        if not 1 <= top_k <= 64 or max_tokens < 1:
+    def __init__(self, top_k: int = 8, max_tokens: int = 120,
+                 max_chart_items: int = 250_000):
+        if not 1 <= top_k <= 64 or max_tokens < 1 or max_chart_items < 1:
             raise ValueError("invalid chart bounds")
         self.top_k, self.max_tokens = top_k, max_tokens
+        self.max_chart_items = max_chart_items
         self.counts = Counter()
         self.lhs_counts = Counter()
         self.lexicon = defaultdict(Counter)
@@ -230,74 +230,158 @@ class GrammarChartParser:
         if len(words) > self.max_tokens: raise ValueError("sentence exceeds chart token limit")
         if pos_candidates is not None and len(pos_candidates) != len(words):
             raise ValueError("POS candidates must align with tokens")
+
+        # Only live chart-cell entries count against the global budget. Direct
+        # child references preserve derivations used by larger constituents.
         chart = defaultdict(lambda: defaultdict(list))
-        kept = {}
+        chart_item_count = 0
+        next_id = 0
         truncated = False
+        budget_exhausted = False
+
+        def new_id(prefix):
+            nonlocal next_id
+            next_id += 1
+            return f"{prefix}{next_id:x}"
+
         def add(item):
-            nonlocal truncated
-            cell = chart[(item.start,item.end)][item.symbol]
-            if any(x.alternative_id == item.alternative_id for x in cell): return False
-            cell.append(item)
-            cell.sort(key=lambda x:(-x.score,x.alternative_id))
-            if len(cell) > self.top_k:
-                del cell[self.top_k:]
+            nonlocal chart_item_count, truncated, budget_exhausted
+            cell = chart[(item.start, item.end)][item.symbol]
+            # Structural deduplication avoids hashing large repr tuples.
+            for old in cell:
+                if (old.rule_id == item.rule_id and old.split == item.split
+                        and old.left_id == item.left_id
+                        and old.right_id == item.right_id
+                        and old.pos_tag == item.pos_tag):
+                    return False
+            if len(cell) >= self.top_k:
                 truncated = True
-            if item in cell:
-                kept[item.alternative_id] = item
-                return True
-            return False
-        def unary_close(start,end):
+                if item.score <= cell[-1].score:
+                    return False
+                cell.pop()
+                chart_item_count -= 1
+            elif chart_item_count >= self.max_chart_items:
+                truncated = True
+                budget_exhausted = True
+                return False
+            cell.append(item)
+            cell.sort(key=lambda x: (-x.score, x.alternative_id))
+            chart_item_count += 1
+            return True
+
+        def unary_close(start, end):
             changed, rounds = True, 0
-            while changed and rounds < 32:
-                changed, rounds = False, rounds+1
-                snapshot = [(sym,tuple(vals)) for sym,vals in chart[(start,end)].items()]
+            while changed and rounds < 32 and not budget_exhausted:
+                changed, rounds = False, rounds + 1
+                snapshot = [(sym, tuple(vals))
+                            for sym, vals in chart[(start, end)].items()]
                 for child_sym, vals in snapshot:
-                    for rule in self.unary.get(child_sym,()):
+                    for rule in self.unary.get(child_sym, ()):
                         for child in vals:
-                            item = Alternative("a-"+ident(rule.rule_id,start,end,child.alternative_id),
-                                rule.lhs,start,end,child.score+math.log(max(rule.probability,1e-12)),
-                                rule.rule_id,left_id=child.alternative_id)
+                            item = Alternative(
+                                new_id("a"), rule.lhs, start, end,
+                                child.score + math.log(max(rule.probability, 1e-12)),
+                                rule.rule_id, left_id=child.alternative_id,
+                                left=child,
+                            )
                             changed = add(item) or changed
+                            if budget_exhausted:
+                                return
+
         for i, word in enumerate(words):
-            candidates = tuple(pos_candidates[i]) if pos_candidates is not None else self.pos_candidates(word)
+            candidates = (tuple(pos_candidates[i]) if pos_candidates is not None
+                          else self.pos_candidates(word))
             for tag, prob in candidates:
                 tag = upos(tag)
                 if prob <= 0 or prob > 1: continue
-                add(Alternative("l-"+ident(i,word,tag),tag,i,i+1,
-                    math.log(max(float(prob),1e-12)),"LEX",pos_tag=tag))
-            unary_close(i,i+1)
+                add(Alternative(new_id("l"), tag, i, i + 1,
+                    math.log(max(float(prob), 1e-12)), "LEX", pos_tag=tag))
+                if budget_exhausted:
+                    break
+            unary_close(i, i + 1)
+            if budget_exhausted:
+                break
+
         n = len(words)
-        for width in range(2,n+1):
-            for start in range(n-width+1):
-                end = start+width
-                for split in range(start+1,end):
-                    left_cell = chart[(start,split)]
-                    right_cell = chart[(split,end)]
-                    if not left_cell or not right_cell:
-                        continue
-                    for left_symbol, left_alternatives in left_cell.items():
-                        for right_symbol, rules in self.binary_by_left.get(left_symbol,()):
-                            right_alternatives = right_cell.get(right_symbol)
-                            if not right_alternatives:
-                                continue
-                            for left in tuple(left_alternatives):
-                                for right in tuple(right_alternatives):
-                                    for rule in rules:
-                                        item = Alternative("a-"+ident(rule.rule_id,start,end,split,
-                                            left.alternative_id,right.alternative_id),rule.lhs,start,end,
-                                            left.score+right.score+math.log(max(rule.probability,1e-12)),
-                                            rule.rule_id,split,left.alternative_id,right.alternative_id)
-                                        add(item)
-                unary_close(start,end)
-        roots = [a.alternative_id for sym in ROOTS for a in chart[(0,n)].get(sym,())]
-        roots.sort(key=lambda x:(-kept[x].score,x))
-        return PackedForest(self.schema,words,tuple(sorted(kept.values(),
-            key=lambda a:(a.start,a.end,a.symbol,-a.score,a.alternative_id))),
-            tuple(roots[:self.top_k]),bool(roots),truncated)
+        if not budget_exhausted:
+            for width in range(2, n + 1):
+                if budget_exhausted:
+                    break
+                for start in range(n - width + 1):
+                    if budget_exhausted:
+                        break
+                    end = start + width
+                    for split in range(start + 1, end):
+                        if budget_exhausted:
+                            break
+                        left_cell = chart[(start, split)]
+                        right_cell = chart[(split, end)]
+                        if not left_cell or not right_cell:
+                            continue
+                        for left_symbol, left_alternatives in tuple(left_cell.items()):
+                            if budget_exhausted:
+                                break
+                            for right_symbol, rules in self.binary_by_left.get(left_symbol, ()):
+                                right_alternatives = right_cell.get(right_symbol)
+                                if not right_alternatives:
+                                    continue
+                                for left in tuple(left_alternatives):
+                                    for right in tuple(right_alternatives):
+                                        for rule in rules:
+                                            item = Alternative(
+                                                new_id("a"), rule.lhs, start, end,
+                                                left.score + right.score
+                                                + math.log(max(rule.probability, 1e-12)),
+                                                rule.rule_id, split,
+                                                left.alternative_id, right.alternative_id,
+                                                left=left, right=right,
+                                            )
+                                            add(item)
+                                            if budget_exhausted:
+                                                break
+                                        if budget_exhausted:
+                                            break
+                                    if budget_exhausted:
+                                        break
+                                if budget_exhausted:
+                                    break
+                    unary_close(start, end)
+
+        root_items = [item for sym in ROOTS for item in chart[(0, n)].get(sym, ())]
+        root_items.sort(key=lambda item: (-item.score, item.alternative_id))
+        # Keep only derivations reachable from complete roots. Without a root,
+        # expose partial chart evidence for high-recall downstream candidates.
+        retained = []
+        if root_items:
+            stack = list(root_items[:self.top_k])
+            visited = set()
+            while stack:
+                item = stack.pop()
+                if item.alternative_id in visited:
+                    continue
+                visited.add(item.alternative_id)
+                retained.append(item)
+                if item.left is not None:
+                    stack.append(item.left)
+                if item.right is not None:
+                    stack.append(item.right)
+        else:
+            retained = [item for cell in chart.values()
+                        for values in cell.values() for item in values]
+        retained.sort(key=lambda a: (
+            a.start, a.end, a.symbol, -a.score, a.alternative_id
+        ))
+        return PackedForest(
+            self.schema, words, tuple(retained),
+            tuple(item.alternative_id for item in root_items[:self.top_k]),
+            bool(root_items), truncated or budget_exhausted,
+        )
 
     def summary(self):
         return {"schema":self.schema,"training_documents":len(self.documents),
-                "rules":len(self.rules),"lexical_forms":len(self.lexicon),"top_k":self.top_k}
+                "rules":len(self.rules),"lexical_forms":len(self.lexicon),
+                "top_k":self.top_k,"max_tokens":self.max_tokens,
+                "max_chart_items":self.max_chart_items}
 
 
 def projected_gold_spans(sentence) -> frozenset[tuple[int,int,str]]:
