@@ -217,4 +217,9 @@ def test_copular_clause_uses_predicative_complement_as_lexical_anchor():
     assert meaning.predicates[0].mention_id is not None
     assert len(meaning.events) == 1
     assert meaning.events[0].participants
+    predicate_mention_id = meaning.predicates[0].mention_id
+    assert all(
+        item.mention_id != predicate_mention_id
+        for item in meaning.events[0].participants
+    )
     assert meaning.events[0].status == "candidate"
