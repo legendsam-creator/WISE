@@ -21,12 +21,12 @@ permissions:
 
 concurrency:
   group: wise-grammar-composition-masc-validation
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   masc-validation:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 180
     env:
       OPENBLAS_NUM_THREADS: "1"
       OMP_NUM_THREADS: "1"
