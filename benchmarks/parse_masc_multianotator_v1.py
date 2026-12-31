@@ -662,12 +662,17 @@ def _sentence_index_for_table(
         if len(widths) != 1 or 0 in widths:
             diagnostics["table_sentence_index_row_structure_mismatches"] += 1
             return None
-        if item_column:
-            ids = [row[0].strip() for row in table_rows]
-            expected_ids = [str(index) for index in range(1, expected_rows + 1)]
-            if ids != expected_ids:
-                diagnostics["table_sentence_index_item_id_mismatches"] += 1
-                return None
+        if not item_column:
+            # Matching row counts and widths only establish shape compatibility.
+            # Without an explicit sequential item ID, an insertion/deletion or
+            # reordered row cannot be detected, so do not attach sentence text.
+            diagnostics["sentence_index_missing_explicit_item_ids"] += 1
+            return None
+        ids = [row[0].strip() for row in table_rows]
+        expected_ids = [str(index) for index in range(1, expected_rows + 1)]
+        if ids != expected_ids:
+            diagnostics["table_sentence_index_item_id_mismatches"] += 1
+            return None
     diagnostics["tables_joined_to_sentence_index"] += 1
     return entry
 
