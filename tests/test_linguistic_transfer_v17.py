@@ -783,3 +783,74 @@ def test_designed_to_investigate_can_be_advcl_only_with_acl_parent_evidence():
         item.relation == "advcl" and item.head_index == 3 and item.child_index == 5
         for item in relations
     )
+
+
+
+def test_clause_relation_channel_does_not_attach_when_across_coordinator_to_distant_matrix():
+    analyzer = EnglishLinguisticTransfer()
+    tokens = _transfer_tokens([
+        ("The", "the", "DET", "unspecified", 0),
+        ("scenario", "scenario", "NOUN", "unspecified", 4),
+        ("was", "be", "AUX", "past", 13),
+        ("found", "find", "VERB", "past", 17),
+        ("in", "in", "ADP", "unspecified", 23),
+        ("situations", "situation", "NOUN", "plural", 26),
+        (",", ",", "PUNCT", "unspecified", 36),
+        ("including", "include", "VERB", "gerund", 38),
+        ("when", "when", "SCONJ", "unspecified", 48),
+        ("one", "one", "PRON", "unspecified", 53),
+        ("studies", "study", "VERB", "present", 57),
+        ("a", "a", "DET", "unspecified", 65),
+        ("language", "language", "NOUN", "unspecified", 67),
+        ("and", "and", "CCONJ", "unspecified", 76),
+        ("when", "when", "SCONJ", "unspecified", 80),
+        ("one", "one", "PRON", "unspecified", 85),
+        ("is", "be", "AUX", "present", 89),
+        ("immersed", "immerse", "VERB", "past_participle", 92),
+        ("in", "in", "ADP", "unspecified", 101),
+        ("a", "a", "DET", "unspecified", 104),
+        ("setting", "setting", "NOUN", "unspecified", 106),
+    ])
+    arguments = (
+        ArgumentHypothesis(3, 1, "nsubj", 0.82, "test"),
+        ArgumentHypothesis(7, 5, "obj", 0.72, "test"),
+        ArgumentHypothesis(10, 9, "nsubj", 0.82, "test"),
+        ArgumentHypothesis(17, 15, "nsubj", 0.82, "test"),
+        ArgumentHypothesis(17, 20, "obl", 0.72, "test", "in"),
+    )
+
+    relations = analyzer._clause_relations(tokens, arguments)
+
+    assert not any(
+        item.relation == "advcl"
+        and item.child_index in {7, 10, 17}
+        and item.head_index == 3
+        for item in relations
+    )
+
+
+def test_clause_relation_channel_keeps_finite_subordinator_without_coordinator():
+    analyzer = EnglishLinguisticTransfer()
+    tokens = _transfer_tokens([
+        ("The", "the", "DET", "unspecified", 0),
+        ("team", "team", "NOUN", "unspecified", 4),
+        ("left", "leave", "VERB", "past", 9),
+        ("because", "because", "SCONJ", "unspecified", 14),
+        ("the", "the", "DET", "unspecified", 22),
+        ("weather", "weather", "NOUN", "unspecified", 26),
+        ("changed", "change", "VERB", "past", 35),
+    ])
+    arguments = (
+        ArgumentHypothesis(2, 1, "nsubj", 0.82, "test"),
+        ArgumentHypothesis(6, 4, "nsubj", 0.82, "test"),
+    )
+
+    relations = analyzer._clause_relations(tokens, arguments)
+
+    assert any(
+        item.relation == "advcl"
+        and item.head_index == 2
+        and item.child_index == 6
+        and item.marker == "because"
+        for item in relations
+    )
