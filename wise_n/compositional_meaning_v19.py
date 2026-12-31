@@ -774,6 +774,7 @@ def evaluate_meaning_examples(
     minimum_margin: float = 0.20,
     training_lemma_pos: frozenset[tuple[str, str]] = frozenset(),
     threshold_grid: Sequence[tuple[float, float]] = (),
+    threshold_source: str = "fixed_v19_default",
 ) -> dict:
     """Evaluate once and optionally report a development-only threshold sweep."""
     engine = CompositionalMeaningEngine(
@@ -781,7 +782,7 @@ def evaluate_meaning_examples(
         evidence_model=model,
         minimum_posterior=minimum_posterior,
         minimum_margin=minimum_margin,
-        threshold_source="document_disjoint_development",
+        threshold_source=threshold_source,
     )
     ranking_engine = LenticularSemanticEngine(model, minimum_posterior=0.01, minimum_margin=0.0)
     considered = candidate_covered = ambiguous = top1_correct = 0
