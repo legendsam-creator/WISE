@@ -23,9 +23,7 @@ from benchmarks.fetch_human_authored_eval_sources import (
 )
 from benchmarks.human_authored_meaning_eval_v1 import (
     GoldSentence,
-    load_semcor_document,
     parse_masc_conll08,
-    stable_document_split,
 )
 from wise_n.english_meaning_graph_v2 import (
     PredicateRoleFrameLearner,
@@ -63,23 +61,6 @@ def _load_masc_archive(path: Path) -> tuple[GoldSentence, ...]:
             f"candidate_files_with_errors={len(failures)}"
         )
     return tuple(parsed)
-
-
-def _load_semcor_archive(path: Path) -> tuple[dict, ...]:
-    rows: list[dict] = []
-    with zipfile.ZipFile(path) as archive:
-        for item in archive.infolist():
-            if item.is_dir() or not item.filename.casefold().endswith((".yaml", ".yml")):
-                continue
-            name = PurePosixPath(item.filename).as_posix()
-            if "/data/" not in f"/{name}/" and not name.startswith("data/"):
-                continue
-            raw = archive.read(item)
-            decoded = raw.decode("utf-8")
-            rows.extend(load_semcor_document(name, decoded))
-    if not rows:
-        raise RuntimeError("SemCor archive contained no lexical-sense examples")
-    return tuple(rows)
 
 
 def _load_semcor_model_splits(path: Path) -> tuple[dict[str, list], dict]:
@@ -509,29 +490,20 @@ def evaluate_masc(
     }
 
 
-def evaluate_semcor(rows: tuple[dict, ...], graph: WordNetLexicalGraph) -> dict:
-    train_rows = [item for item in rows if item.get("split") == "train"]
-    test_rows = [item for item in rows if item.get("split") == "test"]
-    train_lemmas = {
-        normalize_lemma(item["lemma"]) for item in train_rows if item.get("lemma")
-    }
+def evaluate_semcor(splits: dict[str, list], graph: WordNetLexicalGraph) -> dict:
+    """Evaluate contextualized WordNet gloss ranking on held-out SemCor documents."""
+    train_rows = splits["train"]
+    test_rows = splits["test"]
+    train_lemmas = {normalize_lemma(item.lemma) for item in train_rows}
     counters = Counter()
     reciprocal_ranks = []
     novel = Counter()
     for item in test_rows:
-        lemma = normalize_lemma(str(item.get("lemma", "")))
-        if not lemma:
-            continue
-        tag = str(item.get("pos", "")).upper()
-        pos = _PENN_POS.get(tag[:1])
-        if pos is None:
-            counters["unsupported_pos"] += 1
-            continue
         ranking = graph.rank_senses_by_context(
-            lemma, str(item.get("text", "")), pos
+            item.lemma, " ".join(item.context_terms), item.part_of_speech
         )
-        gold = str(item.get("gold_sense", ""))
         candidates = [candidate.sense.synset_id for candidate in ranking.candidates]
+        gold = item.gold_synset_id
         counters["examples"] += 1
         if gold in candidates:
             counters["candidate_coverage"] += 1
@@ -542,7 +514,7 @@ def evaluate_semcor(rows: tuple[dict, ...], graph: WordNetLexicalGraph) -> dict:
             counters["top1_correct"] += 1
         if not candidates:
             counters["no_candidate"] += 1
-        if lemma not in train_lemmas:
+        if item.lemma not in train_lemmas:
             novel["examples"] += 1
             if gold in candidates:
                 novel["candidate_coverage"] += 1
@@ -554,7 +526,7 @@ def evaluate_semcor(rows: tuple[dict, ...], graph: WordNetLexicalGraph) -> dict:
     return {
         "source": "SemCor / Global WordNet reannotation",
         "annotation_scope": "lexical word sense only; not semantic role or predicate attachment",
-        "document_split": "stable SHA-256 Brown document split: 70% train / 15% validation / 15% test",
+        "document_split": "stable SHA-256 Brown source-document split; independent train/dev/test documents",
         "test_examples": total,
         "candidate_coverage": counters["candidate_coverage"] / total if total else 0.0,
         "top1_accuracy": counters["top1_correct"] / total if total else 0.0,
@@ -564,11 +536,11 @@ def evaluate_semcor(rows: tuple[dict, ...], graph: WordNetLexicalGraph) -> dict:
             "examples": novel_total,
             "candidate_coverage": novel["candidate_coverage"] / novel_total if novel_total else 0.0,
             "top1_accuracy": novel["top1_correct"] / novel_total if novel_total else 0.0,
-            "note": "Unseen means absent from SemCor training documents; WordNet lexical definitions remain available.",
+            "note": "Unseen means absent from SemCor training documents; WordNet gloss evidence remains available.",
         },
         "limitations": [
-            "Gloss overlap is a transparent baseline, not a calibrated WSD model.",
-            "The benchmark reports ranking metrics; it does not select a sense for the execution graph.",
+            "Gloss overlap is a transparent, uncalibrated candidate-ranking baseline.",
+            "The graph builder never auto-selects a sense from this ranking.",
         ],
     }
 
@@ -602,7 +574,6 @@ def run(
     if not sentences:
         raise ValueError("MASC archive has no parsed predicate-argument sentences")
 
-    semcor_rows = _load_semcor_archive(semcor_archive)
     semcor_splits, semcor_model_stats = _load_semcor_model_splits(semcor_archive)
     ud_sentences = read_conllu(ud_train)
     if not ud_sentences:
@@ -621,7 +592,7 @@ def run(
         sentences, analyzer, sense_disambiguator=sense_model,
         sense_model_parameters=sense_parameters,
     )
-    semcor_report = evaluate_semcor(semcor_rows, graph)
+    semcor_report = evaluate_semcor(semcor_splits, graph)
     semcor_report["contextual_model"] = _evaluate_semcor_context_model(
         semcor_splits, graph, sense_model, sense_parameters
     )
