@@ -812,12 +812,22 @@ def _clause_links(
                 ]
                 if not subject_candidates:
                     continue
-                marker_between = [
+                gap_tokens = [
                     item for item in rows
                     if antecedent.end <= int(item.start) < int(subordinate_token.start)
-                    and _surface(item, meaning.text).casefold() in relative_markers
                 ]
-                if marker_between:
+                marker_between = [
+                    item for item in gap_tokens
+                    if _surface(item, meaning.text).casefold() in relative_markers
+                ]
+                # A zero-relative gap cannot cross an overt clause marker,
+                # coordinator, or punctuation boundary. Those cues signal a
+                # different construction and should be handled separately.
+                if marker_between or any(
+                    str(getattr(item, "upos", "")).upper()
+                    in {"CCONJ", "SCONJ", "PUNCT"}
+                    for item in gap_tokens
+                ):
                     continue
                 evidence = add_evidence(MeaningEvidence(
                     evidence_id=_stable_id(
