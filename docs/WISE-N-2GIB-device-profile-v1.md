@@ -35,9 +35,10 @@ After cloud training completes and exports the compact assets, CI runs
 repeated inferences under a 1.5 GiB virtual-memory cap and a 512 MiB peak RSS
 budget. These limits apply only to the deployable inference process, not to
 training, corpus loading, fitting, or held-out evaluation. The smoke test loads
-both exported training assets, checks coordinated argument hypotheses,
-evidence integrity, compact-model round-tripping, zero accepted semantic
-roles, and zero executable results.
+both exported linguistic/role assets and, when supplied, the compact
+document-candidate ranker. It checks coordinated argument hypotheses,
+repeated document composition, candidate evidence integrity, compact-model
+round-tripping, zero accepted semantic roles, and zero executable results.
 
 The 2 GiB requirement applies to the complete finished WISE operational
 process and its loaded assets, including document composition, the compact
