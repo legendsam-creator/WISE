@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -30,6 +32,7 @@ def collect_training_pairs(records, analyzer):
     differences = []
     skipped_gold = skipped_negative = 0
     skipped_ambiguous = 0
+    rejection_reasons = Counter()
     for record in records:
         output = _model_candidate_links(
             record["text"], analyzer, str(record["id"]), candidate_budget=512
@@ -39,6 +42,11 @@ def collect_training_pairs(records, analyzer):
         for start, end, target_start, target_end, features in output["link_features"]:
             if (start, end) == source:
                 candidate_features.append(((target_start, target_end), features))
+        mention_details = output.get("mention_details", ())
+        source_detail = next(
+            (item for item in mention_details if _overlaps(source, tuple(item["span"]))),
+            None,
+        )
 
         spans = []
         for span_key, label in (
@@ -79,6 +87,7 @@ def collect_training_pairs(records, analyzer):
         "skipped_gold_pairs_without_candidate_features": skipped_gold,
         "skipped_negative_pairs_without_candidate_features": skipped_negative,
         "examples_without_a_unique_gold_choice": skipped_ambiguous,
+        "candidate_generation_rejection_reasons": dict(sorted(rejection_reasons.items())),
     }
 
 
