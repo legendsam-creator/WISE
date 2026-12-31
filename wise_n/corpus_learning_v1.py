@@ -255,10 +255,11 @@ def masc_conll2008_experiences(
         raise ValueError("invalid split or negative-candidate budget")
     output: list[LearningExperience] = []
     current: list[list[str]] = []
-    sentence_id = "sentence-1"
+    sentence_id: str | None = None
+    sentence_ordinal = 0
 
     def flush():
-        nonlocal current
+        nonlocal current, sentence_id, sentence_ordinal
         if not current:
             return
         # The first ten fields contain the gold syntactic representation.
@@ -283,6 +284,8 @@ def masc_conll2008_experiences(
         for row in current:
             row.extend(["_"] * (required_width - len(row)))
 
+        sentence_ordinal += 1
+        resolved_sentence_id = sentence_id or f"sentence-{sentence_ordinal}"
         arc_rows = []
         for row in current:
             try:
@@ -294,10 +297,10 @@ def masc_conll2008_experiences(
                 "id": token_id, "form": row[1], "lemma": row[2],
                 "upos": _penn_upos(row[3]), "head": head, "relation": row[9],
             })
-        prefix = f"{document_id}/{sentence_id}"
+        prefix = f"{document_id}/{sentence_ordinal}/{resolved_sentence_id}"
         output.extend(_dependency_examples(
             arc_rows, source=source, document_id=document_id,
-            sentence_id=sentence_id, split=split,
+            sentence_id=resolved_sentence_id, split=split,
             objective="masc_dependency_attachment", prefix=prefix,
             negatives_per_token=negatives_per_token,
         ))
@@ -322,14 +325,17 @@ def masc_conll2008_experiences(
                     },
                     target={"roleset": roleset, "role": role},
                     source=source, ref=ref, document_id=document_id, split=split,
-                    metadata={"sentence_id": sentence_id, "predicate_id": pred[0],
+                    metadata={"sentence_id": resolved_sentence_id, "predicate_id": pred[0],
                               "argument_id": arg[0],
                               "annotation_scheme": "MASC CoNLL-2008 PropBank/NomBank APRED"},
                 ))
         current = []
+        sentence_id = None
 
     for line in text.splitlines() + [""]:
         if line.startswith("# sent_id = "):
+            if current:
+                flush()
             sentence_id = line.split("=", 1)[1].strip()
         elif not line.strip():
             flush()

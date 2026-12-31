@@ -98,6 +98,26 @@ def _masc_row(i, form, lemma, penn, head, deprel, pred, role):
     ])
 
 
+def test_masc_documents_without_sent_id_get_unique_ordinal_sentence_ids():
+    text = "\n".join([
+        "\t".join(_masc_row(1, "Ruth", "Ruth", "NNP", 2, "SBJ", "_", "_").split("\t")[:11]),
+        "\t".join(_masc_row(2, "arrived", "arrive", "VBD", 0, "ROOT", "_", "_").split("\t")[:11]),
+        "",
+        "\t".join(_masc_row(1, "Ben", "Ben", "NNP", 2, "SBJ", "_", "_").split("\t")[:11]),
+        "\t".join(_masc_row(2, "left", "leave", "VBD", 0, "ROOT", "_", "_").split("\t")[:11]),
+        "",
+    ])
+    rows = masc_conll2008_experiences(
+        text, document_id="masc-no-sent-id", split="train",
+    )
+    arcs = [x for x in rows if x.objective == "masc_dependency_attachment"]
+    sentence_ids = {item.metadata["sentence_id"] for item in arcs}
+    refs = [item.source_ref for item in arcs]
+    assert sentence_ids == {"sentence-1", "sentence-2"}
+    assert len(refs) == len(set(refs))
+    assert len({item.example_id for item in arcs}) == len(arcs)
+
+
 def test_masc_conll_preserves_roleset_and_predicate_specific_apred_labels():
     text = "\n".join([
         "# sent_id = masc-s1",
