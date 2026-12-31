@@ -196,11 +196,18 @@ def parse_graf_wordnet_xml(raw: bytes, *, source_path: str) -> dict:
             name = attrs.get("name") or attrs.get("key") or ""
             if slot_pattern.fullmatch(name):
                 slots.append((name, child))
+        direct = _direct_feature_values(outer_fs)
+        if not slots and (direct.get("annotator") or direct.get("sense")):
+            # Backward-compatible simple GrAF variant: one direct vote FS.
+            slots = [("annotation_feature_structure", None)]
         if not slots:
+            if direct.get("sense") and not direct.get("annotator"):
+                diagnostics["sense_feature_structures_without_annotator"] += 1
+            elif direct.get("annotator") and not direct.get("sense"):
+                diagnostics["annotator_feature_structures_without_sense"] += 1
             continue
 
         outer_occurrence_count += 1
-        direct = _direct_feature_values(outer_fs)
         nested = _feature_values(outer_fs)
         starts = direct.get("orig-start") or nested.get("orig-start", [])
         ends = direct.get("orig-end") or nested.get("orig-end", [])
@@ -242,14 +249,14 @@ def parse_graf_wordnet_xml(raw: bytes, *, source_path: str) -> dict:
         source_document_ref = _hash("MASC-document", source_doc)
 
         for slot_name, slot_element in slots:
-            slot_fs = next(
-                (child for child in list(slot_element) if _local(child.tag) == "fs"),
-                None,
-            )
-            if slot_fs is None:
-                slot_values = _direct_feature_values(outer_fs)
+            if slot_element is None:
+                slot_values = direct
             else:
-                slot_values = _feature_values(slot_fs)
+                slot_fs = next(
+                    (child for child in list(slot_element) if _local(child.tag) == "fs"),
+                    None,
+                )
+                slot_values = _feature_values(slot_fs) if slot_fs is not None else direct
             annotators = slot_values.get("annotator", [])
             senses = slot_values.get("sense", [])
             if not annotators or not senses:
