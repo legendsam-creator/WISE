@@ -674,14 +674,14 @@ def test_coordination_allows_short_prepositional_fronted_adjunct():
 
 
 def test_bare_complement_requires_an_intervening_embedded_subject():
-    text = "She said he left."
+    text = "Alice said Bob left."
     meaning = _meaning(
         "u-bare-complement-subject",
         text,
-        unresolved_mentions=(("m-she-said", "She"), ("m-he-left", "he")),
+        unresolved_mentions=(("m-alice-said", "Alice"), ("m-bob-left", "Bob")),
         event_specs=(
-            ("e-say-bare", "say", "said", (("m-she-said", "nsubj"),), "asserted"),
-            ("e-leave-bare", "leave", "left", (("m-he-left", "nsubj"),), "asserted"),
+            ("e-say-bare", "say", "said", (("m-alice-said", "nsubj"),), "asserted"),
+            ("e-leave-bare", "leave", "left", (("m-bob-left", "nsubj"),), "asserted"),
         ),
     )
     document = compose_document([meaning], token_sequences=[_tokens(text)])
@@ -696,14 +696,14 @@ def test_bare_complement_requires_an_intervening_embedded_subject():
 
 
 def test_bare_complement_abstains_when_target_has_no_embedded_subject():
-    text = "She said quickly."
+    text = "Alice said quickly ended."
     meaning = _meaning(
         "u-bare-complement-no-subject",
         text,
-        unresolved_mentions=(("m-she-said-alone", "She"),),
+        unresolved_mentions=(("m-alice-said-alone", "Alice"),),
         event_specs=(
-            ("e-say-no-subject", "say", "said", (("m-she-said-alone", "nsubj"),), "asserted"),
-            ("e-fail-no-subject", "fail", "fail", (), "asserted"),
+            ("e-say-no-subject", "say", "said", (("m-alice-said-alone", "nsubj"),), "asserted"),
+            ("e-end-no-subject", "end", "ended", (), "asserted"),
         ),
     )
     document = compose_document([meaning], token_sequences=[_tokens(text)])
