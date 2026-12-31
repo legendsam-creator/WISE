@@ -35,7 +35,8 @@ def collect_training_pairs(records, analyzer):
     rejection_reasons = Counter()
     for record in records:
         output = _model_candidate_links(
-            record["text"], analyzer, str(record["id"]), candidate_budget=512
+            record["text"], analyzer, str(record["id"]), candidate_budget=512,
+            candidate_ranker=False,
         )
         source = tuple(record["pronoun_span"])
         candidate_features = []
