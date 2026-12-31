@@ -1016,6 +1016,14 @@ def _clause_links(
                 item for item in rows
                 if int(token.index) < int(item.index) < int(right[1].index)
             ]
+            # A subordinate marker after the coordinator starts a new clause;
+            # the nearest event on its far side must not be linked to the
+            # unrelated event on the near side.
+            if any(
+                str(getattr(item, "upos", "")).upper() == "SCONJ"
+                for item in between_right
+            ):
+                continue
             if any(
                 str(getattr(item, "upos", "")).upper() == "ADP"
                 and _surface(item, meaning.text).casefold() == "to"
