@@ -240,3 +240,51 @@ def test_wordnet_lookup_is_bounded_and_candidate_only():
     assert found[0].relation == "hypernym"
     assert found[0].source_version == "test"
     assert not hasattr(found[0], "accepted")
+
+
+def test_part_whole_temporal_and_entailment_rules_keep_relation_types_separate():
+    meaning = UtteranceMeaning(
+        "typed-relations",
+        "",
+        entities=tuple(EntityNode(name, name) for name in (
+            "wheel", "car", "vehicle", "event-a", "event-b", "event-c",
+            "claim-a", "claim-b", "claim-c",
+        )),
+        relations=(
+            SemanticRelation("p1", "wheel", "part_of", "car", claim_status="asserted"),
+            SemanticRelation("p2", "car", "part_of", "vehicle", claim_status="asserted"),
+            SemanticRelation("t1", "event-a", "before", "event-b", claim_status="asserted"),
+            SemanticRelation("t2", "event-b", "before", "event-c", claim_status="asserted"),
+            SemanticRelation("e1", "claim-a", "entails", "claim-b", claim_status="asserted"),
+            SemanticRelation("e2", "claim-b", "entails", "claim-c", claim_status="asserted"),
+        ),
+    )
+    result = UtteranceRuleReasoner().reason(meaning)
+    claims = {(item.predicate, item.arguments) for item in result.derived_facts}
+    assert ("part_of", ("wheel", "vehicle")) in claims
+    assert ("has_part", ("vehicle", "wheel")) in claims
+    assert ("before", ("event-a", "event-c")) in claims
+    assert ("after", ("event-c", "event-a")) in claims
+    assert ("entails", ("claim-a", "claim-c")) in claims
+    assert not any(item.predicate == "causes" for item in result.derived_facts)
+
+
+def test_positive_and_negative_evidence_produces_an_explicit_conflict():
+    meaning = UtteranceMeaning(
+        "conflicting-taxonomy",
+        "",
+        entities=(
+            EntityNode("a", "a"), EntityNode("b", "b"), EntityNode("c", "c"),
+        ),
+        relations=(
+            SemanticRelation("ab", "a", "subclass_of", "b", claim_status="asserted"),
+            SemanticRelation("bc", "b", "subclass_of", "c", claim_status="asserted"),
+            SemanticRelation("not-ac", "a", "subclass_of", "c",
+                             polarity="negative", claim_status="asserted"),
+        ),
+    )
+    result = UtteranceRuleReasoner().reason(meaning)
+    assert any(
+        conflict.predicate == "subclass_of" and conflict.arguments == ("a", "c")
+        for conflict in result.conflicts
+    )
