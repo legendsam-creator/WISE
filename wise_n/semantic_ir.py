@@ -19,6 +19,8 @@ SLOT_CLASSIFICATION_SCHEMA = "WISE.SlotClassification.v1"
 SYMBOLIC_RULE_SCHEMA = "WISE.SymbolicRule.v1"
 SYMBOLIC_DISCOVERY_SCHEMA = "WISE.SymbolicDiscovery.v1"
 WORD_SENSE_PREDICTION_SCHEMA = "WISE.WordSensePrediction.v1"
+MATH_PROBLEM_SCHEMA = "WISE.MathProblem.v1"
+DECISION_PROBLEM_SCHEMA = "WISE.DecisionProblem.v1"
 _SUPPORTED_TASK_SCHEMAS = {
     CONCEPT_QUERY_SCHEMA,
     LOGIC_QUERY_SCHEMA,
@@ -27,6 +29,8 @@ _SUPPORTED_TASK_SCHEMAS = {
     SYMBOLIC_RULE_SCHEMA,
     SYMBOLIC_DISCOVERY_SCHEMA,
     WORD_SENSE_PREDICTION_SCHEMA,
+    MATH_PROBLEM_SCHEMA,
+    DECISION_PROBLEM_SCHEMA,
 }
 
 
@@ -268,6 +272,128 @@ def validate_task(task: dict[str, Any]) -> None:
                 "an accepted word-sense prediction requires a candidate and "
                 "calibrated confidence meeting an explicit acceptance threshold"
             )
+        return
+
+    if schema == MATH_PROBLEM_SCHEMA:
+        operation = task.get("operation")
+        if operation not in {
+            "evaluate", "simplify", "solve_linear", "solve_quadratic",
+            "differentiate", "integrate",
+        }:
+            raise ValueError("unsupported math operation")
+        expression = _nonempty(task.get("expression"), "math.expression")
+        if len(expression) > 2048:
+            raise ValueError("math.expression exceeds the supported length limit")
+        variable = task.get("variable")
+        if variable is not None:
+            _nonempty(variable, "math.variable")
+        if operation in {"solve_linear", "solve_quadratic", "differentiate", "integrate"} and variable is None:
+            raise ValueError(f"math.variable is required for {operation}")
+        bindings = task.get("bindings", {})
+        if not isinstance(bindings, dict) or len(bindings) > 32:
+            raise ValueError("math.bindings must be an object with at most 32 entries")
+        for name, value in bindings.items():
+            _nonempty(name, "math.binding name")
+            _nonempty(value, f"math.binding {name}")
+        return
+
+    if schema == DECISION_PROBLEM_SCHEMA:
+        _nonempty(task.get("title"), "decision.title")
+        criteria = task.get("criteria")
+        scenarios = task.get("scenarios")
+        alternatives = task.get("alternatives")
+        evidence = task.get("evidence", [])
+        if not isinstance(criteria, list) or not 1 <= len(criteria) <= 32:
+            raise ValueError("decision.criteria must contain 1 to 32 criteria")
+        if not isinstance(scenarios, list) or not 1 <= len(scenarios) <= 32:
+            raise ValueError("decision.scenarios must contain 1 to 32 scenarios")
+        if not isinstance(alternatives, list) or not 2 <= len(alternatives) <= 50:
+            raise ValueError("decision.alternatives must contain 2 to 50 alternatives")
+        if not isinstance(evidence, list) or len(evidence) > 256:
+            raise ValueError("decision.evidence must be a list of at most 256 items")
+
+        criterion_map: dict[str, dict[str, Any]] = {}
+        total_weight = 0.0
+        for item in criteria:
+            if not isinstance(item, dict):
+                raise ValueError("each decision criterion must be an object")
+            name = _nonempty(item.get("name"), "criterion.name")
+            if name in criterion_map:
+                raise ValueError("decision criterion names must be unique")
+            weight = item.get("weight")
+            low = item.get("minimum")
+            high = item.get("maximum")
+            if isinstance(weight, bool) or not isinstance(weight, (int, float)) or not isfinite(float(weight)) or not 0.0 <= float(weight) <= 1.0:
+                raise ValueError("criterion.weight must be finite and between 0 and 1")
+            if isinstance(low, bool) or not isinstance(low, (int, float)) or not isfinite(float(low)):
+                raise ValueError("criterion.minimum must be finite")
+            if isinstance(high, bool) or not isinstance(high, (int, float)) or not isfinite(float(high)) or float(high) <= float(low):
+                raise ValueError("criterion.maximum must be finite and greater than minimum")
+            if item.get("preference", "higher") not in {"higher", "lower"}:
+                raise ValueError("criterion.preference must be higher or lower")
+            threshold = item.get("required_threshold")
+            if threshold is not None and (
+                isinstance(threshold, bool) or not isinstance(threshold, (int, float))
+                or not isfinite(float(threshold)) or not 0.0 <= float(threshold) <= 1.0
+            ):
+                raise ValueError("criterion.required_threshold must be between 0 and 1")
+            criterion_map[name] = item
+            total_weight += float(weight)
+        if abs(total_weight - 1.0) > 1e-9:
+            raise ValueError("decision criterion weights must sum to 1")
+
+        scenario_names: set[str] = set()
+        total_probability = 0.0
+        for item in scenarios:
+            if not isinstance(item, dict):
+                raise ValueError("each decision scenario must be an object")
+            name = _nonempty(item.get("name"), "scenario.name")
+            if name in scenario_names:
+                raise ValueError("decision scenario names must be unique")
+            probability = item.get("probability")
+            if isinstance(probability, bool) or not isinstance(probability, (int, float)) or not isfinite(float(probability)) or not 0.0 < float(probability) <= 1.0:
+                raise ValueError("scenario.probability must be finite and in (0, 1]")
+            scenario_names.add(name)
+            total_probability += float(probability)
+        if abs(total_probability - 1.0) > 1e-9:
+            raise ValueError("decision scenario probabilities must sum to 1")
+
+        alternative_names: set[str] = set()
+        for item in alternatives:
+            if not isinstance(item, dict):
+                raise ValueError("each decision alternative must be an object")
+            name = _nonempty(item.get("name"), "alternative.name")
+            if name in alternative_names:
+                raise ValueError("decision alternative names must be unique")
+            alternative_names.add(name)
+            reversibility = item.get("reversibility", 0.0)
+            if isinstance(reversibility, bool) or not isinstance(reversibility, (int, float)) or not isfinite(float(reversibility)) or not 0.0 <= float(reversibility) <= 1.0:
+                raise ValueError("alternative.reversibility must be between 0 and 1")
+            outcomes = item.get("outcomes")
+            if not isinstance(outcomes, dict) or set(outcomes) != scenario_names:
+                raise ValueError("alternative outcomes must define every scenario exactly once")
+            for scenario_name, values in outcomes.items():
+                if not isinstance(values, dict) or set(values) != set(criterion_map):
+                    raise ValueError(f"outcomes for {scenario_name!r} must define every criterion exactly once")
+                for criterion_name, raw in values.items():
+                    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not isfinite(float(raw)):
+                        raise ValueError("decision outcome values must be finite numbers")
+                    criterion = criterion_map[criterion_name]
+                    if not float(criterion["minimum"]) <= float(raw) <= float(criterion["maximum"]):
+                        raise ValueError(f"outcome {criterion_name!r} is outside its declared bounds")
+
+        for item in evidence:
+            if not isinstance(item, dict):
+                raise ValueError("each decision evidence item must be an object")
+            _nonempty(item.get("source"), "evidence.source")
+            _nonempty(item.get("claim"), "evidence.claim")
+            reliability = item.get("reliability")
+            if isinstance(reliability, bool) or not isinstance(reliability, (int, float)) or not isfinite(float(reliability)) or not 0.0 <= float(reliability) <= 1.0:
+                raise ValueError("evidence.reliability must be between 0 and 1")
+            applies_to = item.get("alternatives")
+            if applies_to is not None:
+                if not isinstance(applies_to, list) or not set(applies_to).issubset(alternative_names):
+                    raise ValueError("evidence.alternatives must reference known alternatives")
         return
 
     if schema == INTENT_CLASSIFICATION_SCHEMA:
