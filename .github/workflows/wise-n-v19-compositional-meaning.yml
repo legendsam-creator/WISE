@@ -1,0 +1,104 @@
+name: WISE v1.9 Compositional Morphology and Contextual Meaning
+
+on:
+  push:
+    branches:
+      - research/wise-morphology-context-foundation
+  pull_request:
+    branches:
+      - research/lenticular-semantic-engine
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wise-compositional-meaning-\${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      PYTHONHASHSEED: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: requirements.txt
+      - name: Install runtime and WSD dependencies
+        run: python -m pip install -r requirements.txt -r requirements-wsd.txt
+      - name: Run full regression suite under 2 GiB virtual-memory cap
+        run: |
+          ulimit -v 2097152
+          python -m pytest -q
+      - name: Run compositional-meaning tests under 2 GiB virtual-memory cap
+        run: |
+          ulimit -v 2097152
+          python -m pytest -q tests/test_compositional_meaning_v19.py
+
+  document-separated-meaning-benchmark:
+    needs: regression
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      PYTHONHASHSEED: "0"
+      SEMCOR_COMMIT: "8512d600358e22e383a777d22872b42f4487bcaf"
+      EWT_COMMIT: "491be069d36e378f67c29f183699eea88308ea42"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: requirements.txt
+      - name: Install runtime and WSD dependencies
+        run: python -m pip install -r requirements.txt -r requirements-wsd.txt
+      - name: Fetch pinned SemCor and verify source license notices
+        run: |
+          set -euo pipefail
+          git init /tmp/semcor
+          git -C /tmp/semcor remote add origin https://github.com/globalwordnet/semcor.git
+          git -C /tmp/semcor fetch --depth=1 origin "$SEMCOR_COMMIT"
+          git -C /tmp/semcor checkout --detach FETCH_HEAD
+          test "$(git -C /tmp/semcor rev-parse HEAD)" = "$SEMCOR_COMMIT"
+          grep -q "Creative Commons Attribution 4.0" /tmp/semcor/LICENSE.md
+          grep -q "Princeton WordNet" /tmp/semcor/LICENSE.md
+          test "$(find /tmp/semcor/data -name '*.yaml' | wc -l)" -ge 300
+      - name: Download and checksum Open English WordNet 2026
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/wise-wordnet /tmp/wise-ud results
+          SOURCE="https://github.com/globalwordnet/english-wordnet/releases/download/2026-edition/english-wordnet-2026.xml.gz"
+          curl --fail --location --retry 3 --silent --show-error "$SOURCE" -o /tmp/wise-wordnet/english-wordnet-2026.xml.gz
+          echo "4be64823834af267cb311995bcd46fca7a64f1c7d5b5f21c3fd747f78b861c5c  /tmp/wise-wordnet/english-wordnet-2026.xml.gz" | sha256sum --check --strict
+      - name: Download pinned UD English-EWT morphology and syntax training data
+        run: |
+          set -euo pipefail
+          SOURCE="https://raw.githubusercontent.com/UniversalDependencies/UD_English-EWT/$EWT_COMMIT/en_ewt-ud-train.conllu"
+          curl --fail --location --retry 3 --silent --show-error "$SOURCE" -o /tmp/wise-ud/en_ewt-ud-train.conllu
+          test "$(wc -c < /tmp/wise-ud/en_ewt-ud-train.conllu)" -gt 1000000
+      - name: Train on SemCor train documents, calibrate on development documents, and test on frozen documents
+        run: |
+          ulimit -v 2097152
+          python -m benchmarks.compositional_meaning_v19_benchmark \
+            --semcor-root /tmp/semcor/data \
+            --wordnet /tmp/wise-wordnet/english-wordnet-2026.xml.gz \
+            --ud-train /tmp/wise-ud/en_ewt-ud-train.conllu \
+            --output results/wise_v19_compositional_meaning_report.json
+      - name: Upload aggregate metrics only
+        uses: actions/upload-artifact@v4
+        with:
+          name: wise-v19-compositional-meaning-report
+          path: results/wise_v19_compositional_meaning_report.json
+          if-no-files-found: error
+          retention-days: 90
