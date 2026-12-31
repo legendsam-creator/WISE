@@ -1843,17 +1843,10 @@ def _clause_links(
             for item in between
         ):
             continue
-        left_finite = str(getattr(left_token, "morphology", "")).casefold()
-        right_finite = str(getattr(right_token, "morphology", "")).casefold()
-        left_is_finite = (
-            "verbform=fin" in left_finite
-            or left_finite in {"finite", "present", "past"}
-        )
-        right_is_finite = (
-            "verbform=fin" in right_finite
-            or right_finite in {"finite", "present", "past"}
-        )
-        if not (left_is_finite and right_is_finite):
+        if not (
+            event_has_finite_support(left_token)
+            and event_has_finite_support(right_token)
+        ):
             continue
         evidence = add_evidence(MeaningEvidence(
             evidence_id=_stable_id(
@@ -1881,9 +1874,42 @@ def _clause_links(
             evidence_ids=(evidence,),
         ))
 
+    def event_has_finite_support(event_token: object) -> bool:
+        morphology = str(
+            getattr(event_token, "morphology", "")
+        ).casefold()
+        if (
+            "verbform=fin" in morphology
+            or morphology in {"finite", "present", "past", "third_person_singular"}
+        ):
+            return True
+        # A nonfinite lexical verb can still head a finite predicate phrase
+        # when it is governed by a nearby auxiliary/modal ("could spend").
+        # Do not cross another lexical verb, a clause marker, or punctuation.
+        preceding = [
+            item for item in rows
+            if 0 < int(event_token.index) - int(item.index) <= 3
+        ]
+        for auxiliary in reversed(preceding):
+            if str(getattr(auxiliary, "upos", "")).upper() == "VERB":
+                break
+            if str(getattr(auxiliary, "upos", "")).upper() == "AUX":
+                return str(getattr(auxiliary, "lemma", "")).casefold() in {
+                    "be", "am", "is", "are", "was", "were", "been", "being",
+                    "have", "has", "had", "do", "does", "did",
+                    "can", "could", "may", "might", "must", "shall", "should",
+                    "will", "would",
+                }
+            if str(getattr(auxiliary, "upos", "")).upper() in {
+                "PUNCT", "CCONJ", "SCONJ",
+            }:
+                break
+        return False
+
     # Explicit "that is," reformulations: the discourse marker follows a
     # colon, is followed by a comma, and introduces a clause with its own
-    # overt subject. Handle this as a narrowly scoped parataxis pattern.
+    # overt subject. Use finite predicates rather than the nearest event
+    # frame, which may be anchored to a noun with erroneous VERB POS.
     for position, token in enumerate(rows):
         if _surface(token, meaning.text) != ":":
             continue
@@ -1899,10 +1925,12 @@ def _clause_links(
         left_events = [
             (event_id, event_token) for event_id, event_token in event_tokens.items()
             if int(event_token.end) <= int(token.start)
+            and event_has_finite_support(event_token)
         ]
         right_events = [
             (event_id, event_token) for event_id, event_token in event_tokens.items()
             if int(event_token.start) >= int(comma_token.end)
+            and event_has_finite_support(event_token)
         ]
         if not left_events or not right_events:
             continue
