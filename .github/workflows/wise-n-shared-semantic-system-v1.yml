@@ -1,0 +1,48 @@
+name: WISE shared semantic system v1
+
+on:
+  push:
+    branches:
+      - research/human-instruction-meaning-v1
+    paths:
+      - ".github/workflows/wise-n-shared-semantic-system-v1.yml"
+      - "wise_n/shared_semantic_system_v1.py"
+      - "wise_n/english_meaning_graph_v2.py"
+      - "wise_n/utterance_meaning_v1.py"
+      - "wise_n/document_meaning_v1.py"
+      - "wise_n/mrs_drs_v1.py"
+      - "tests/test_shared_semantic_system_v1.py"
+      - "requirements.txt"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wise-shared-semantic-system-v1-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      PYTHONHASHSEED: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: requirements.txt
+      - name: Install runtime dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Run shared semantic contract tests
+        run: python -m pytest -q tests/test_shared_semantic_system_v1.py
+      - name: Run related meaning graph and discourse regressions
+        run: python -m pytest -q tests/test_utterance_meaning_v1.py tests/test_document_meaning_v1.py tests/test_utterance_meaning_adapter_v1.py tests/test_english_meaning_graph_v2.py
+      - name: Run complete repository regression suite
+        run: python -m pytest -q
