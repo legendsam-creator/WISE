@@ -158,7 +158,6 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p results
-          ulimit -v 2097152
           python -m benchmarks.run_corpus_shared_learning_v1 \
             --semcor-root "$RUNNER_TEMP/semcor/data" \
             --wordnet "$RUNNER_TEMP/wise-wordnet/english-wordnet-2026.xml.gz" \

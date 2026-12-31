@@ -410,6 +410,52 @@ class LearningStore:
             raise ValueError("training reconstruction may use only train examples of its objective")
         return ordered
 
+    def training_document_keys_by_id(
+        self, example_ids: Iterable[str], objective: str, *,
+        query_batch_size: int = 800,
+    ) -> tuple[str, ...]:
+        """Validate training IDs and return document keys without decoding rows.
+
+        Run registration needs only objective/split/source/document metadata.
+        Loading every JSON feature and evidence payload again after fitting
+        duplicates the largest corpus allocation, so this query projects only
+        the required columns and works in bounded batches.
+        """
+        ids = tuple(example_ids)
+        objective = _nonempty(objective, "objective")
+        if not ids:
+            raise ValueError("at least one training example ID is required")
+        if len(ids) != len(set(ids)):
+            raise ValueError("training example IDs must be unique")
+        if isinstance(query_batch_size, bool) or not isinstance(query_batch_size, int) or query_batch_size < 1:
+            raise ValueError("query_batch_size must be a positive integer")
+
+        found: set[str] = set()
+        document_keys: set[str] = set()
+        with self._lock:
+            for start in range(0, len(ids), query_batch_size):
+                batch = ids[start:start + query_batch_size]
+                placeholders = ",".join("?" for _ in batch)
+                rows = self._conn.execute(
+                    "SELECT example_id,objective,split,source,document_id "
+                    f"FROM learning_experiences WHERE example_id IN ({placeholders})",
+                    batch,
+                ).fetchall()
+                for row in rows:
+                    example_id = str(row["example_id"])
+                    if row["objective"] != objective or row["split"] != "train":
+                        raise ValueError(
+                            "training reconstruction may use only train examples "
+                            "of its objective"
+                        )
+                    found.add(example_id)
+                    document_keys.add(
+                        f"{row['source']}\x1f{row['document_id']}"
+                    )
+        if found != set(ids):
+            raise ValueError("one or more stored training examples are missing")
+        return tuple(sorted(document_keys))
+
     def record_run(
         self, *, run_id: str, objective: str, adapter_name: str,
         training_ids: Iterable[str], model_fingerprint: str,
@@ -419,10 +465,7 @@ class LearningStore:
         adapter_name = _nonempty(adapter_name, "adapter_name")
         fingerprint = _nonempty(model_fingerprint, "model_fingerprint")
         ids = tuple(training_ids)
-        examples = self.training_experiences_by_id(ids, objective)
-        document_keys = tuple(sorted({
-            f"{item.source}\x1f{item.document_id}" for item in examples
-        }))
+        document_keys = self.training_document_keys_by_id(ids, objective)
         ids_json, docs_json = canonical_json(ids), canonical_json(document_keys)
         with self._transaction() as conn:
             existing = conn.execute(

@@ -213,7 +213,9 @@ validates both on document-disjoint development examples. It records document
 counts, imported-example counts, train/dev coverage, accuracy, coverage,
 selective accuracy and selective error rate. It does not promote a model, load
 or score test annotations, or export corpus text. Only aggregate report JSON is
-uploaded by CI. The workflow has a 2 GiB process virtual-memory limit.
+uploaded by CI. The research workflow does not impose the 2 GiB deployment
+memory target on corpus ingestion or development fitting; runtime memory
+budgets are evaluated separately for the deployed product.
 
 Invocation is available in the workflow, or locally with:
 

@@ -190,3 +190,54 @@ def test_built_in_learners_share_the_same_registration_contract(tmp_path: Path):
 def test_validation_policy_rejects_invalid_thresholds():
     with pytest.raises(ValueError, match="min_coverage"):
         ValidationPolicy(min_coverage=1.2)
+
+
+def test_training_document_projection_avoids_rehydrating_feature_and_evidence_json():
+    store = LearningStore(":memory:")
+    try:
+        rows = [
+            experience("projection-1", "demo_lookup", "train", "source-doc-a",
+                       {"key": "alpha"}, {"value": "A"}),
+            experience("projection-2", "demo_lookup", "train", "source-doc-b",
+                       {"key": "beta"}, {"value": "B"}),
+        ]
+        store.add_many(rows)
+
+        def forbidden_full_reconstruction(*args, **kwargs):
+            raise AssertionError("run registration reloaded full training JSON payloads")
+
+        store.training_experiences_by_id = forbidden_full_reconstruction
+        keys = store.training_document_keys_by_id(
+            ["projection-1", "projection-2"], "demo_lookup", query_batch_size=1,
+        )
+        assert keys == (
+            "human-authored-fixture\x1fsource-doc-a",
+            "human-authored-fixture\x1fsource-doc-b",
+        )
+        stored = store.record_run(
+            run_id="projection-run",
+            objective="demo_lookup",
+            adapter_name="projection-adapter",
+            training_ids=["projection-1", "projection-2"],
+            model_fingerprint="fixture-fingerprint",
+        )
+        assert stored.training_document_keys == keys
+    finally:
+        store.close()
+
+
+def test_training_document_projection_rejects_dev_examples_and_missing_ids():
+    store = LearningStore(":memory:")
+    try:
+        store.add_many([
+            experience("projection-train", "demo_lookup", "train", "train-doc",
+                       {"key": "alpha"}, {"value": "A"}),
+            experience("projection-dev", "demo_lookup", "dev", "dev-doc",
+                       {"key": "beta"}, {"value": "B"}),
+        ])
+        with pytest.raises(ValueError, match="train examples"):
+            store.training_document_keys_by_id(["projection-dev"], "demo_lookup")
+        with pytest.raises(ValueError, match="missing"):
+            store.training_document_keys_by_id(["not-stored"], "demo_lookup")
+    finally:
+        store.close()
