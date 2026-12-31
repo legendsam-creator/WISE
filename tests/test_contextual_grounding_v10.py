@@ -193,3 +193,9 @@ def test_symbolic_contextual_route_does_not_import_numpy():
     result = subprocess.run([sys.executable, "-c", code], capture_output=True,
                             text=True, check=False)
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("phrase", ["not connected to", "without being connected to", "that isn't connected to"])
+def test_negation_is_refused_rather_than_dropped(lexicon, phrase):
+    with pytest.raises(ParseError, match="negation and alternatives"):
+        WISENContextual(lexicon).interpret(f"Count the blue stones {phrase} a red tree.")

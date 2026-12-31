@@ -17,6 +17,8 @@ CONTEXT_STOP_WORDS = set(
     "please tell show find count list identify return give number many much total "
     "what which who whose how there here are".split()
 )
+# The shallow parser cannot express these, and dropping them reverses the meaning.
+UNSUPPORTED_LOGIC = frozenset("not no never neither nor without except or".split())
 ACTION_PATTERNS = (
     (re.compile(r"^(?:how many|count|number of|give the number of|what is the number of|what number of|total)\b", re.I), "count"),
     (re.compile(r"^(?:list|show|find|identify|name|return|give me)\b", re.I), "list"),
@@ -273,6 +275,14 @@ def parse_contextual_query(text: str, lexicon: ContextualLexicon):
                    if pattern.search(stripped)), None)
     if action is None:
         raise ParseError("instruction needs a recognizable count, list, or existence action")
+
+    logic = [
+        match.group(0).casefold() for match in TOKEN_RE.finditer(stripped.replace("\u2019", "'"))
+        if match.group(0).casefold() in UNSUPPORTED_LOGIC
+        or match.group(0).casefold().endswith(("n't", "cannot"))
+    ]
+    if logic:
+        raise ParseError("negation and alternatives are not supported: " + ", ".join(logic))
 
     grounded, unresolved = lexicon.ground_with_status(stripped)
     filler = CONTEXT_STOP_WORDS
