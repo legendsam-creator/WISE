@@ -1344,6 +1344,30 @@ def _clause_links(
                 matrix_event = event_by_id.get(matrix_id)
                 if matrix_id == target_id or matrix_event is None:
                     continue
+                # A reduced-relative antecedent cannot be the very token
+                # currently serving as the matrix predicate (e.g. "mixed
+                # classroom training"), and a copular auxiliary alone is not
+                # a reliable governor for an event-to-event ACL link.
+                if (
+                    int(antecedent.start) <= int(matrix_token.start) < int(antecedent.end)
+                    or str(getattr(matrix_token, "upos", "")).upper() == "AUX"
+                ):
+                    continue
+                target_participant_ids = {
+                    participant.mention_id
+                    for participant in (event_by_id.get(target_id).participants
+                                        if event_by_id.get(target_id) else ())
+                }
+                nonlocal_target_subject = any(
+                    mention_by_id.get(subject_id) is not None
+                    and mention_by_id[subject_id].end <= int(antecedent.start)
+                    for subject_id in target_subjects
+                )
+                if (
+                    antecedent.mention_id not in target_participant_ids
+                    and not nonlocal_target_subject
+                ):
+                    continue
                 antecedent_roles = [
                     (participant.grammatical_role or "").split(":", 1)[0]
                     for participant in matrix_event.participants
