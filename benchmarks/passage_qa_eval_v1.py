@@ -43,9 +43,11 @@ def read_records(path: Path, *, expected_split: str) -> tuple[dict, ...]:
             )
         if item.get("authorship") != "human":
             raise ValueError(f"line {line_number}: source text must be marked human-authored")
-        for field in ("source", "source_license", "annotator_id"):
+        for field in ("source", "source_license"):
             if not str(item.get(field, "")).strip():
                 raise ValueError(f"line {line_number}: {field} is required")
+        if not str(item.get("annotator_id", item.get("annotator_provenance", ""))).strip():
+            raise ValueError(f"line {line_number}: annotator provenance is required")
         if item.get("annotation_status") != "adjudicated":
             raise ValueError(f"line {line_number}: annotations must be adjudicated")
         utterances = item.get("utterances")
