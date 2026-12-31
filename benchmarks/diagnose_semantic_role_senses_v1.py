@@ -58,7 +58,7 @@ def diagnose(train, validation):
                 predicted = model.predict(candidate).top_role
                 pair = f"{gold}->{predicted}"
                 role_confusion[gold][predicted] += 1
-                by_roleset[pred.roleset][pair] += 1
+                by_roleset[f"{pred.lemma.casefold()}.{pred.roleset}"][pair] += 1
                 by_lemma[pred.lemma.casefold()][pair] += 1
                 by_path[">".join(path) if path else "UNCONNECTED"][pair] += 1
                 counts["candidates"] += 1
@@ -91,6 +91,13 @@ def diagnose(train, validation):
         n for (lemma, _sense), n in validation_senses.items()
         if lemma in ambiguous_lemmas
     )
+    swap_totals = Counter()
+    for gold, predicted_counts in role_confusion.items():
+        for predicted, n in predicted_counts.items():
+            pair = f"{gold}->{predicted}"
+            if pair in swaps:
+                swap_totals[pair] += n
+
     return {
         "schema": "WISE.SemanticRoleSenseDiagnostics.v1",
         "scope": "validation_only_conditional_on_gold_predicates_and_argument_heads",
@@ -110,8 +117,7 @@ def diagnose(train, validation):
             "candidate_accuracy": counts["correct"] / max(1, counts["candidates"]),
             "candidate_errors": counts["errors"],
             "a0_a1_swap_counts": {
-                pair: sum(matrix[pair] for matrix in role_confusion.values())
-                for pair in swaps
+                pair: swap_totals[pair] for pair in swaps
             },
             "largest_roleset_error_buckets": top_errors(by_roleset),
             "largest_predicate_lemma_error_buckets": top_errors(by_lemma),
