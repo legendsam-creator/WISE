@@ -993,3 +993,61 @@ def test_prepositional_with_nominal_phrase_is_not_an_adverbial_clause():
         item.relation == "adverbial_clause_candidate" and item.marker == "with"
         for item in document.clause_links
     )
+
+
+
+def test_designed_to_investigate_is_retained_as_a_purpose_infinitive_candidate():
+    # GUM_academic_exposure-11 labels this infinitival purpose clause advcl;
+    # WISE currently represents its selector relation as an infinitival
+    # complement candidate. Keep the attachment visible while the relation
+    # mapping is evaluated separately.
+    text = "The studies were designed to investigate the effects."
+    meaning = _meaning(
+        "u-gum-designed-to-investigate",
+        text,
+        unresolved_mentions=(("m-studies-designed", "studies"), ("m-effects-investigate", "effects")),
+        event_specs=(
+            ("e-designed", "design", "designed", (("m-studies-designed", "nsubj"),), "asserted"),
+            ("e-investigate", "investigate", "investigate", (("m-effects-investigate", "obj"),), "asserted"),
+        ),
+    )
+    tokens = tuple(
+        replace(token, upos="VERB")
+        if token.surface.casefold() == "investigate" else token
+        for token in _tokens(text)
+    )
+    document = compose_document([meaning], token_sequences=[tokens])
+
+    assert any(
+        item.relation == "infinitival_complement_candidate"
+        and item.source_event_id == "e-designed"
+        and item.target_event_id == "e-investigate"
+        for item in document.clause_links
+    )
+
+
+def test_gerund_inside_nominal_in_phrase_is_not_misattached_as_an_adverbial_clause():
+    # Contrast with the positive "with one study testing..." case: here
+    # "in acquiring grammar" completes the noun "difficulties", rather than
+    # modifying a matrix event as an adjunct.
+    text = "The difficulties in acquiring grammar remained."
+    meaning = _meaning(
+        "u-gum-difficulties-in-acquiring",
+        text,
+        unresolved_mentions=(("m-difficulties-acquiring", "difficulties"),),
+        event_specs=(
+            ("e-acquiring", "acquire", "acquiring", (), "asserted"),
+            ("e-remained", "remain", "remained", (("m-difficulties-acquiring", "nsubj"),), "asserted"),
+        ),
+    )
+    tokens = tuple(
+        replace(token, upos="VERB")
+        if token.surface.casefold() == "remained" else token
+        for token in _tokens(text)
+    )
+    document = compose_document([meaning], token_sequences=[tokens])
+
+    assert not any(
+        item.relation == "adverbial_clause_candidate" and item.marker == "in"
+        for item in document.clause_links
+    )
