@@ -87,7 +87,7 @@ def build_coreference_candidates(
     for sentence_index, sentence in enumerate(sentences):
         forest = sentence.forest
         np_spans = sorted(
-            (start, end) for start, end, label in forest.best_spans()
+            (start, end) for start, end, label in forest.spans()
             if label == "NP" and end > start
         )
         pos_by_index = {}
