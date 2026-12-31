@@ -625,9 +625,11 @@ def _readme_metadata(files: dict[str, bytes], round_dir: str) -> tuple[list[str]
         annotators = re.findall(r"\d+", match.group(1))
 
     if PurePosixPath(name).name.casefold() == "readme.round1":
-        round1_maps, _ = _round1_global_sense_inventory(text)
-        return annotators, round1_maps
-
+        round1_maps, round1_diagnostics = _round1_global_sense_inventory(text)
+        if round1_diagnostics["header_found"]:
+            return annotators, round1_maps
+        # Some packaged fixtures and mirrors retain the later per-lemma schema.
+        # Fall through only when the global crosswalk header is genuinely absent.
     sense_maps: dict[str, dict[str, dict]] = defaultdict(dict)
     current_lemma: str | None = None
     inside_map = False
