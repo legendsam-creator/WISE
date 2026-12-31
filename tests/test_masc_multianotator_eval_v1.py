@@ -915,3 +915,43 @@ def test_sentence_index_join_rejects_row_count_match_without_item_ids():
     assert diagnostics["sentence_index_missing_explicit_item_ids"] == 1
     assert diagnostics.get("tables_joined_to_sentence_index", 0) == 0
     assert all("sentence_index_record" not in vote for vote in result["judgments"])
+
+
+def test_round_one_global_wordnet_31_crosswalk_maps_exact_sense_numbers_and_keys():
+    readme = """SENSE INVENTORY
+wn-3.1 sense | wn-sense-key
+1 | demolish%2:30:00::
+2 | demolish%2:30:01::
+1 | development%1:09:00::
+WORDNET SENSES USED
+word-pos | wn senses | senses used | tokens
+demolish-v | 4 | 2 | 50
+""".encode("utf-8")
+    files = {
+        "masc_wordsense/data/Full_set/round1/README.round1": readme
+    }
+    _, maps = parser._readme_metadata(
+        files, "masc_wordsense/data/IAA/round1"
+    )
+    demolish = maps["demolish-v"]
+    assert demolish["1"]["wordnet_sense_number"] == "1"
+    assert demolish["demolish%2:30:00::"]["wordnet_sense_number"] == "1"
+    assert demolish["2"]["wordnet_sense_number"] == "2"
+    labels, kinds = parser._mapped_labels("demolish%2:30:00::", demolish)
+    assert labels == ["1"]
+    assert kinds == ["wordnet_sense"]
+
+
+def test_round_one_crosswalk_does_not_fuzzy_map_unknown_sense_keys():
+    maps, diagnostics = parser._round1_global_sense_inventory(
+        "SENSE INVENTORY\n"
+        "wn-3.1 sense | wn-sense-key\n"
+        "1 | demolish%2:30:00::\n"
+        "WORDNET SENSES USED\n"
+    )
+    assert diagnostics["crosswalk_rows_parsed"] == 1
+    labels, kinds = parser._mapped_labels(
+        "demolish%2:30:99::", maps["demolish-v"]
+    )
+    assert labels == ["demolish%2:30:99::"]
+    assert kinds == ["unmapped_sense_code"]
