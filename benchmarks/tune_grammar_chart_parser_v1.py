@@ -138,7 +138,7 @@ def main():
         "selected_config_full_validation": metrics(final_validation),
         "selection_rule": "best parse F1, then forest oracle recall, then fewer truncated sentences, then lower budget",
     }
-    Path(args.report).write_text(json.dumps(report, indent=2) + "\\n", encoding="utf-8")
+    Path(args.report).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(report, indent=2))
 
 
