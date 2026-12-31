@@ -1357,8 +1357,8 @@ def test_fronted_gerund_with_shared_matrix_subject_is_csubj_candidate():
 
 
 
-def test_colon_led_that_is_reformulation_is_parataxis_candidate():
-    text = "We examine the results: that is, they lead to change."
+def test_colon_led_that_is_reformulation_uses_finite_matrix_not_nearby_nominal_noise():
+    text = "We examine neurocognition: that is, they lead to change."
     meaning = _meaning(
         "u-parataxis-that-is-reformulation",
         text,
@@ -1367,13 +1367,21 @@ def test_colon_led_that_is_reformulation_is_parataxis_candidate():
         event_specs=(
             ("e-examine-reformulation", "examine", "examine",
              (("m-we-reformulation", "nsubj"),), "asserted"),
+            # Simulates an upstream POS error that marks a nearby noun as
+            # verbal; the parataxis selector must prefer finite predicates.
+            ("e-neurocognition-noise", "neurocognition", "neurocognition",
+             (), "asserted"),
             ("e-lead-reformulation", "lead", "lead",
              (("m-they-reformulation", "nsubj"),), "asserted"),
         ),
     )
     tokens = tuple(
-        replace(token, upos="VERB", morphology="VerbForm=Fin")
-        if token.surface in {"examine", "lead"} else token
+        replace(
+            token,
+            upos="VERB",
+            morphology="VerbForm=Fin" if token.surface in {"examine", "lead"} else "unspecified",
+        )
+        if token.surface in {"examine", "neurocognition", "lead"} else token
         for token in _tokens(text)
     )
 
@@ -1384,5 +1392,40 @@ def test_colon_led_that_is_reformulation_is_parataxis_candidate():
         and item.source_event_id == "e-examine-reformulation"
         and item.target_event_id == "e-lead-reformulation"
         and item.marker == "that"
+        for item in document.clause_links
+    )
+
+
+def test_modal_auxiliary_supports_finite_left_clause_in_parataxis():
+    text = "Kim could spend the night, I told you."
+    meaning = _meaning(
+        "u-parataxis-modal-left-clause",
+        text,
+        unresolved_mentions=(("m-kim-modal-parataxis", "Kim"),
+                             ("m-i-modal-parataxis", "I")),
+        event_specs=(
+            ("e-spend-modal-parataxis", "spend", "spend",
+             (("m-kim-modal-parataxis", "nsubj"),), "asserted"),
+            ("e-tell-modal-parataxis", "tell", "told",
+             (("m-i-modal-parataxis", "nsubj"),), "asserted"),
+        ),
+    )
+    tokens = tuple(
+        replace(token, upos="AUX")
+        if token.surface == "could"
+        else replace(token, morphology="VerbForm=Fin")
+        if token.surface == "told"
+        else replace(token, morphology="VerbForm=Inf", upos="VERB")
+        if token.surface == "spend"
+        else token
+        for token in _tokens(text)
+    )
+
+    document = compose_document([meaning], token_sequences=[tokens])
+
+    assert any(
+        item.relation == "paratactic_clause_candidate"
+        and item.source_event_id == "e-spend-modal-parataxis"
+        and item.target_event_id == "e-tell-modal-parataxis"
         for item in document.clause_links
     )
