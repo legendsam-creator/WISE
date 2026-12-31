@@ -1809,6 +1809,7 @@ def _clause_links(
                 if (
                     int(antecedent.start) <= int(matrix_token.start) < int(antecedent.end)
                     or str(getattr(matrix_token, "upos", "")).upper() == "AUX"
+                    or not event_has_finite_support(matrix_token)
                 ):
                     continue
                 target_event_for_relative = event_by_id.get(target_id)
