@@ -26,13 +26,16 @@ change the existing graph schemas.
 
 `UtteranceMeaning.to_mrs()` / `build_mrs()` creates a flat set of:
 
-- variables for entity mentions, predicates, events, and handles;
+- variables for entity-like mentions, predicates, events, and handles; lexical
+  modifiers are not incorrectly represented as individual entities;
 - elementary predications linked to existing predicate, event, participant,
   and semantic-relation nodes;
 - event-variable properties for tense, aspect, polarity, modality, and claim
   status;
 - explicit scope candidates, including parent-scope references where the
-  source graph supplies them;
+  source graph supplies them; operator handles are pre-registered so nested
+  scope is independent of tuple order, and scopal targets use an EP handle
+  when the source node has one;
 - composition candidates for an overt connective only when exactly one
   recognized connective occurs between two adjacent predicate anchors;
 - unresolved source IDs and all source evidence references.
@@ -56,11 +59,14 @@ look complete. True ambiguity remains underspecified.
 
 `DocumentMeaning.to_drs()` / `build_drs()` builds:
 
-- a document root and one ordered context per utterance;
+- a document root, explicit paragraph contexts, and one ordered utterance
+  context nested under its paragraph;
 - nested contexts for existing negation, modality, quantifier, and other
-  explicit WISE scope operators;
+  explicit WISE scope operators, with the deepest unambiguous operator owning
+  its target event; scope order does not depend on tuple serialization;
 - reported-speech contexts for quote boundaries already present in
-  `DocumentMeaning`;
+  `DocumentMeaning`; an explicit scope targeting an event inside a quote is
+  nested under that quote context;
 - discourse referents for source mentions and event variables;
 - conditions for events, semantic relations, clause relations, speech acts,
   quote boundaries, and candidate discourse references;
@@ -68,7 +74,8 @@ look complete. True ambiguity remains underspecified.
 
 The accessibility model follows the core DRT direction: a parent context is
 accessible in a subordinate context, but a subordinate context does not
-automatically export its referents to the parent. For document progression,
+automatically export its referents to the parent. Paragraph boxes preserve the
+source paragraph partition. For document progression,
 referents in an earlier main-utterance context are offered to later contexts
 as **candidate memory**, while referents confined to quote or explicit scope
 boxes are not exported. This is a conservative candidate-memory policy, not
@@ -93,7 +100,8 @@ requires an explicit `ScopeOperator`, avoiding guessed quantifier scope.
 | Overt coordination/causal/conditional/temporal cue | Candidate link only, with exact cue span |
 | Quantifier cue | Narrow adjacent-determiner candidate; no RSTR/BODY construction |
 | Document referents and event conditions | Candidate DRS records |
-| Quote and explicit operator contexts | Nested candidate boxes |
+| Paragraph contexts | Explicit boxes; utterance boxes preserve paragraph parentage |
+| Quote and explicit operator contexts | Nested candidate boxes with order-independent scope ownership |
 | Forward accessibility | Earlier main-context candidates only |
 | Coreference resolution | Not implemented; links remain candidates |
 | Model-theoretic truth evaluation | Not implemented |
