@@ -121,8 +121,26 @@ class PassageQuestionReasonerV1:
                         mentioned_in_question.append(mention.mention_id)
 
                 candidates = []
+                event_target_roles = set(target_roles)
+                if focus == "who":
+                    predicate_tokens = _tokens(predicate.lemma)
+                    question_tokens = _tokens(q)
+                    predicate_positions = [
+                        index for index, token in enumerate(question_tokens)
+                        if _stem(token) in {_stem(value) for value in predicate_tokens}
+                    ]
+                    who_position = question_tokens.index("who")
+                    predicate_position = min(predicate_positions) if predicate_positions else len(question_tokens)
+                    has_auxiliary_did = "did" in question_tokens[:predicate_position]
+                    if not mentioned_in_question and who_position < predicate_position and not has_auxiliary_did:
+                        event_target_roles = {"agent", "experiencer", "speaker"}
+                    elif mentioned_in_question:
+                        event_target_roles = {
+                            role.semantic_role.casefold() for role in event.participants
+                            if role.mention_id not in mentioned_in_question
+                        }
                 for role in event.participants:
-                    if role.semantic_role.casefold() not in target_roles:
+                    if role.semantic_role.casefold() not in event_target_roles:
                         continue
                     if role.mention_id in mentioned_in_question:
                         continue

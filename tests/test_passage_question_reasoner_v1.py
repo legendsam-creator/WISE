@@ -2,7 +2,7 @@ from wise_n.document_meaning_v1 import compose_document
 from wise_n.shared_semantic_system_v1 import SharedSemanticSystemV1
 from wise_n.passage_question_reasoner_v1 import PassageQuestionReasonerV1
 from wise_n.utterance_meaning_v1 import (
-    EventFrame, MeaningEvidence, MeaningMention, PredicateNode,
+    EventFrame, MeaningCandidate, MeaningEvidence, MeaningMention, PredicateNode,
     RoleAssignment, UtteranceMeaning,
 )
 
@@ -21,8 +21,12 @@ def _passage():
         MeaningMention("m-maya", "Maya", 0, 4, evidence_ids=("ev-m",)),
         MeaningMention("m-omar", "Omar", 29, 33, evidence_ids=("ev-o",)),
     )
-    predicate = PredicateNode("p", "deliver", "m-p", status="resolved",
-                              sense_candidates=(), evidence_ids=("ev-p",))
+    sense = MeaningCandidate("sense-deliver", "deliver.verb", "lexical_sense", "fixture")
+    predicate = PredicateNode(
+        "p", "deliver", "m-p", sense_candidates=(sense,),
+        selected_sense_id="sense-deliver", status="resolved",
+        evidence_ids=("ev-p",),
+    )
     event = EventFrame(
         "e", "p",
         (
