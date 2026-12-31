@@ -8,6 +8,7 @@ on:
       - ".github/workflows/wise-semantic-role-labeler-v1.yml"
       - "wise_n/semantic_role_labeler_v1.py"
       - "benchmarks/evaluate_semantic_role_labeler_v1.py"
+      - "benchmarks/diagnose_semantic_role_senses_v1.py"
       - "benchmarks/evaluate_grammar_chart_parser_v1.py"
       - "benchmarks/human_authored_meaning_eval_v1.py"
       - "tests/test_semantic_role_labeler_v1.py"
