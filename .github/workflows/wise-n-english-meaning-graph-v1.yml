@@ -133,7 +133,7 @@ jobs:
       - name: Verify the 2 GiB device inference profile
         run: |
           ulimit -v 1572864
-          python -m benchmarks.english_2gib_runtime_smoke_v1 --iterations 250 --max-rss-mib 512
+          python -m benchmarks.english_2gib_runtime_smoke_v1 --iterations 250 --max-rss-mib 512 --role-frame-model results/wise_predicate_role_frames_v1.json
 
       - name: Upload aggregate reports only
         uses: actions/upload-artifact@v4
