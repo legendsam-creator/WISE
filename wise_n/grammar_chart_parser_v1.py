@@ -231,10 +231,11 @@ class GrammarChartParser:
         if pos_candidates is not None and len(pos_candidates) != len(words):
             raise ValueError("POS candidates must align with tokens")
 
-        # Only live chart-cell entries count against the global budget. Direct
-        # child references preserve derivations used by larger constituents.
+        # Count every admitted node, including nodes later pruned from a cell:
+        # a parent may still reference a pruned child. This bounds the entire
+        # reachable packed forest, not merely the visible chart cells.
         chart = defaultdict(lambda: defaultdict(list))
-        chart_item_count = 0
+        created_item_count = 0
         next_id = 0
         truncated = False
         budget_exhausted = False
@@ -245,7 +246,7 @@ class GrammarChartParser:
             return f"{prefix}{next_id:x}"
 
         def add(item):
-            nonlocal chart_item_count, truncated, budget_exhausted
+            nonlocal created_item_count, truncated, budget_exhausted
             cell = chart[(item.start, item.end)][item.symbol]
             # Structural deduplication avoids hashing large repr tuples.
             for old in cell:
@@ -254,19 +255,18 @@ class GrammarChartParser:
                         and old.right_id == item.right_id
                         and old.pos_tag == item.pos_tag):
                     return False
+            if created_item_count >= self.max_chart_items:
+                truncated = True
+                budget_exhausted = True
+                return False
             if len(cell) >= self.top_k:
                 truncated = True
                 if item.score <= cell[-1].score:
                     return False
                 cell.pop()
-                chart_item_count -= 1
-            elif chart_item_count >= self.max_chart_items:
-                truncated = True
-                budget_exhausted = True
-                return False
             cell.append(item)
             cell.sort(key=lambda x: (-x.score, x.alternative_id))
-            chart_item_count += 1
+            created_item_count += 1
             return True
 
         def unary_close(start, end):
