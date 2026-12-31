@@ -764,7 +764,7 @@ class EnglishLinguisticTransfer:
         if not tokens:
             return ()
         rows = tuple(tokens)
-        if sum(item.upos == "VERB" for item in rows) < 2:
+        if sum(item.upos == "VERB" for item in rows) < 1:
             return ()
 
         hard_punctuation = {".", "!", "?", ";", ":"}
@@ -876,6 +876,23 @@ class EnglishLinguisticTransfer:
                 or morphology in reduced_forms
             )
 
+        def is_finite(item: TransferToken) -> bool:
+            morphology = str(item.morphology or "").casefold()
+            if any(value in morphology for value in (
+                "verbform=inf", "verbform=ger", "verbform=part",
+                "infinitive", "gerund", "participle",
+                "past_participle", "present_participle",
+            )):
+                return False
+            return item.upos == "VERB"
+
+        def has_subject_before(predicate_index: int) -> bool:
+            return any(
+                argument.relation in {"nsubj", "csubj"}
+                and argument.child_index < predicate_index
+                for argument in arguments_by_head.get(predicate_index, ())
+            )
+
         # Keep auxiliary-to-lexical-predicate arcs so event alignment can
         # canonicalize "have been attributed" to the lexical predicate
         # rather than the first auxiliary in the chain.
@@ -936,6 +953,8 @@ class EnglishLinguisticTransfer:
                 "reduced_relative_nominal_modifier", 0.52)
 
         # Finite and non-finite adverbial clauses with overt subordinators.
+        # Ignore a nearby participial modifier as the matrix predicate. The
+        # matrix endpoint must be finite and carry its own subject evidence.
         for marker_index, item in enumerate(rows):
             marker = item.surface.casefold()
             if marker not in subordinators:
@@ -943,13 +962,30 @@ class EnglishLinguisticTransfer:
             child_index = next_verb(marker_index + 1, stop_at_clause_marker=True)
             if child_index is None:
                 continue
-            parent_index = previous_verb(marker_index - 1)
+            child_subject = any(
+                argument.relation in {"nsubj", "csubj"}
+                and marker_index < argument.child_index < child_index
+                for argument in arguments
+            )
+            if not child_subject and not is_participial(rows[child_index]):
+                continue
+            previous_candidates = [
+                index for index in range(marker_index - 1, -1, -1)
+                if is_finite(rows[index]) and has_subject_before(index)
+            ]
+            parent_index = previous_candidates[0] if previous_candidates else None
             if parent_index is None:
-                parent_index = following_clause_parent(child_index)
+                after_clause = following_clause_parent(child_index)
+                if (
+                    after_clause is not None
+                    and is_finite(rows[after_clause])
+                    and has_subject_before(after_clause)
+                ):
+                    parent_index = after_clause
             if parent_index is None or parent_index == child_index:
                 continue
             add(parent_index, child_index, "advcl", marker,
-                "overt_subordinator_clause", 0.58)
+                "overt_subordinator_with_finite_matrix_subject", 0.60)
 
         # Prepositional participial clauses: an NP or explicit participant
         # must occur between the marker and the participial predicate.
@@ -973,9 +1009,15 @@ class EnglishLinguisticTransfer:
                 argument.relation in {"obj", "iobj", "obl"}
                 for argument in arguments_by_head.get(child_index, ())
             )
-            if local_nominal or has_subject or has_object:
+            matrix_has_subject = has_subject_before(parent_index)
+            controlled_by_or_without = (
+                marker in {"by", "without"}
+                and matrix_has_subject
+                and has_object
+            )
+            if local_nominal or has_subject or controlled_by_or_without:
                 add(parent_index, child_index, "advcl", marker,
-                    "prepositional_participial_clause", 0.52)
+                    "prepositional_participial_clause_with_subject_evidence", 0.54)
 
         # "to"-infinitive relations use learned UD attachment preferences.
         # Only emit advcl when the governing verb occurs with advcl more often
@@ -1002,9 +1044,18 @@ class EnglishLinguisticTransfer:
                 or "participle" in parent_morphology
                 or parent_morphology in {"participle", "past_participle"}
             )
+            parent_is_nominal_acl_predicate = any(
+                relation.relation == "acl"
+                and relation.child_index == parent_index
+                for relation in candidates.values()
+            )
             selected_advcl = (
                 advcl_support >= 2 and advcl_support > xcomp_support
-            ) or (participial_parent and child_has_object)
+            ) or (
+                participial_parent
+                and parent_is_nominal_acl_predicate
+                and child_has_object
+            )
             if selected_advcl:
                 add(parent_index, child_index, "advcl", "to",
                     "ud_frame_supported_purpose_infinitive", 0.54)
@@ -1021,14 +1072,18 @@ class EnglishLinguisticTransfer:
             left_subjects = {
                 argument.child_index for argument in arguments_by_head.get(left_index, ())
                 if argument.relation in {"nsubj", "csubj"}
+                and argument.child_index < left_index
             }
             right_subjects = {
                 argument.child_index for argument in arguments_by_head.get(right_index, ())
                 if argument.relation in {"nsubj", "csubj"}
+                and separator_index < argument.child_index < right_index
             }
             if (
                 not left_subjects or not right_subjects
                 or left_subjects.intersection(right_subjects)
+                or not is_finite(rows[left_index])
+                or not is_finite(rows[right_index])
             ):
                 continue
             if any(
