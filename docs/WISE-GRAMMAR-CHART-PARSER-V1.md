@@ -18,9 +18,13 @@
   forest, with an explicit truncation flag.
 - Transfer-analysis POS hypotheses can be combined with grammar lexical
   alternatives through `parse_transfer`.
-- A separate coreference candidate generator uses chart-derived NP spans and
-  quotation boundaries to produce broad antecedent lists. It does not select
-  a link; its scores are ranking heuristics, not calibrated probabilities.
+- A chart-derived attachment candidate layer uses packed NP/PP/adjectival
+  spans to generate multiple predicate-participant relation options inside
+  clause boundaries. It does not select an attachment.
+- A separate coreference candidate generator uses all packed NP spans and
+  explicit quotation boundaries to produce broad antecedent lists, including
+  prior-pronoun chain candidates. It does not select a link; scores are
+  ranking heuristics, not calibrated probabilities.
 
 ## Evaluation contract
 
@@ -28,8 +32,9 @@
 MASC-CONLL archive, uses its deterministic document split, induces grammar
 only from train documents, and evaluates once on held-out test documents.
 It reports complete-parse coverage, best-derivation span precision/recall/F1,
-and packed-forest oracle span recall. It rejects train/test document overlap.
-The report contains aggregate metrics only.
+packed-forest oracle span recall, and predicate-conditioned gold argument-span
+candidate recall split by grammatical relation. It rejects train/evaluation
+document overlap. The report contains aggregate metrics only.
 
 **Important annotation boundary:** MASC-CONLL provides human-annotated
 dependency trees and PropBank/NomBank argument spans, not independent
@@ -52,8 +57,9 @@ annotations must be acquired, split by document, and evaluated independently.
 - POS candidate priors are corpus-derived; unseen-word ambiguity remains broad.
 - Dependency-projected phrase labels are coarse and inherit dependency
   annotation limitations.
-- The parser currently scores phrase-span recovery. Predicate/argument
-  attachment and coreference need their own metrics and source-aligned gold.
+- Predicate-conditioned argument-span coverage is measured, but this is
+  candidate recall—not attachment precision, semantic-role accuracy or
+  coreference accuracy.
 - Top-K pruning is explicit; oracle coverage must always be reported alongside
   best-parse metrics so a narrow beam cannot hide alternatives.
 - No test-set errors may be used to update grammar rules or thresholds. Rule
@@ -63,8 +69,9 @@ annotations must be acquired, split by document, and evaluated independently.
 ## Next gates
 
 1. Run the MASC validation chart benchmark and inspect structural error classes.
-2. Use development-only errors to improve grammar induction and attachment
-   hypotheses; preserve high-recall alternatives and abstention.
+2. Use development-only span and predicate-conditioned argument errors to
+   improve grammar induction and attachment candidate recall; preserve
+   high-recall alternatives and abstention.
 3. Acquire a licensed, human-annotated document-level coreference corpus
    (for example, GUM) and add quotation/speaker-aware evaluation before
    promoting coreference heuristics.
