@@ -1354,3 +1354,35 @@ def test_fronted_gerund_with_shared_matrix_subject_is_csubj_candidate():
         for item in document.clause_links
     )
 
+
+
+
+def test_colon_led_that_is_reformulation_is_parataxis_candidate():
+    text = "We examine the results: that is, they lead to change."
+    meaning = _meaning(
+        "u-parataxis-that-is-reformulation",
+        text,
+        unresolved_mentions=(("m-we-reformulation", "We"),
+                             ("m-they-reformulation", "they")),
+        event_specs=(
+            ("e-examine-reformulation", "examine", "examine",
+             (("m-we-reformulation", "nsubj"),), "asserted"),
+            ("e-lead-reformulation", "lead", "lead",
+             (("m-they-reformulation", "nsubj"),), "asserted"),
+        ),
+    )
+    tokens = tuple(
+        replace(token, upos="VERB", morphology="VerbForm=Fin")
+        if token.surface in {"examine", "lead"} else token
+        for token in _tokens(text)
+    )
+
+    document = compose_document([meaning], token_sequences=[tokens])
+
+    assert any(
+        item.relation == "paratactic_clause_candidate"
+        and item.source_event_id == "e-examine-reformulation"
+        and item.target_event_id == "e-lead-reformulation"
+        and item.marker == "that"
+        for item in document.clause_links
+    )
