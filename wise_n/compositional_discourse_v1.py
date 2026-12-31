@@ -558,8 +558,9 @@ def _clause_links(
                 item for item in rows
                 if cue_end <= int(item.start) < subject.start
             ]
-            if len(prefix) <= 3 and all(
-                str(getattr(item, "upos", "")).upper() in {"DET", "ADJ", "NUM"}
+            if len(prefix) <= 6 and all(
+                str(getattr(item, "upos", "")).upper()
+                in {"DET", "ADJ", "NUM", "NOUN", "PROPN"}
                 for item in prefix
             ):
                 return True
@@ -587,6 +588,8 @@ def _clause_links(
             relation = "relative_clause_candidate"
         elif marker in _COMPLEMENT and upos == "SCONJ":
             relation = "complement_clause_candidate"
+        elif marker in {"with", "by", "for", "in", "from", "without", "despite"} and upos == "ADP":
+            relation = "adverbial_clause_candidate"
         elif marker in {"and", "but", "or", "nor", "yet"} and upos == "CCONJ":
             relation = "coordinate_clause_candidate"
         elif marker == "to" and upos in {"ADP", "PART"} and position + 1 < len(rows):
@@ -615,6 +618,52 @@ def _clause_links(
 
         left = _nearest_event(token, event_tokens, left=True)
         right = _nearest_event(token, event_tokens, left=False)
+
+        # Overt relative clauses attach to the event governing the antecedent
+        # nominal, not merely the closest predicate before the relative marker.
+        # This handles object, oblique and subject antecedents without
+        # requiring the upstream adapter to represent "who/which" as an
+        # explicit event participant.
+        if relation == "relative_clause_candidate" and right is not None:
+            antecedents = [
+                mention for mention in meaning.mentions
+                if mention.mention_type != "predicate"
+                and mention.end <= int(token.start)
+                and token.start - mention.end <= 120
+                and mention.surface.casefold().strip(".,!?;:()[]{}\\\"'“”‘’") not in _PRONOUNS
+            ]
+            antecedent_events = []
+            for antecedent in antecedents:
+                for event_id, event_token in event_tokens.items():
+                    event = event_by_id.get(event_id)
+                    if event is None or event_id == right[0]:
+                        continue
+                    if int(event_token.start) >= int(antecedent.start):
+                        continue
+                    if any(
+                        participant.mention_id == antecedent.mention_id
+                        for participant in event.participants
+                    ):
+                        antecedent_events.append((int(antecedent.end), int(event_token.index), event_id, event_token))
+            if antecedent_events:
+                _end, _index, matrix_id, matrix_token = max(
+                    antecedent_events, key=lambda item: (item[0], item[1])
+                )
+                left = (matrix_id, matrix_token)
+        if relation == "complement_clause_candidate" and right is not None:
+            if event_has_subject_after(right[0], token) is False:
+                later = sorted(
+                    (
+                        (event_id, event_token)
+                        for event_id, event_token in event_tokens.items()
+                        if int(event_token.index) > int(token.index)
+                        and event_id != right[0]
+                        and event_has_subject_after(event_id, token) is True
+                    ),
+                    key=lambda item: int(item[1].index),
+                )
+                if later:
+                    right = later[0]
         if marker == "if" and left is not None:
             left_event = next((event for event in meaning.events if event.event_id == left[0]), None)
             left_predicate = next(
@@ -670,13 +719,11 @@ def _clause_links(
                 continue
 
         if relation == "relative_clause_candidate":
-            # Do not confuse complementizers/demonstratives with relative
-            # pronouns. The cue must be attached to the subordinate event.
-            relative_attachment = event_uses_relative_marker(right[0], token)
-            if relative_attachment is False:
+            # A relative marker alone is not sufficient: the antecedent
+            # selection above must have found an event participant.
+            if left is None or right is None or left[0] == right[0]:
                 continue
-            if relative_attachment is None:
-                confidence = min(confidence, 0.45)
+            confidence = min(confidence, 0.58)
         elif relation not in {
             "coordinate_clause_candidate",
             "infinitival_complement_candidate",
