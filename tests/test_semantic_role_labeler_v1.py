@@ -33,8 +33,12 @@ class Sentence:
 
 
 def _row(doc, split, tokens, pos, heads, rels, pred, args):
+    # Fixtures specify one relation per non-root token; insert the root edge.
+    relation_values = list(rels)
+    if len(relation_values) == len(tokens) - 1:
+        relation_values.insert(pred, "ROOT")
     return Sentence(
-        doc, split, tuple(tokens), tuple(pos), tuple(heads), tuple(rels),
+        doc, split, tuple(tokens), tuple(pos), tuple(heads), tuple(relation_values),
         (Predicate(pred, tokens[pred].casefold(), tuple(
             Argument(role, start, end) for role, start, end in args
         )),),
