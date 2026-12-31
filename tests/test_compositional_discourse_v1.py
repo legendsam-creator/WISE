@@ -23,6 +23,7 @@ def _tokens(text: str):
         "want", "wants", "retain", "leave", "work", "fail", "failed",
         "repair", "repaired", "call", "called", "ask", "asked", "wonder",
         "include", "included", "discuss", "laugh", "laughed", "run", "ran",
+        "read", "bought", "buy", "underlie",
     }
     auxiliaries = {"can", "could", "will", "would", "did", "do", "does", "is", "are", "was"}
     subordinators = {"that", "if", "because", "although", "when", "while", "whether", "since", "before", "after", "until"}
