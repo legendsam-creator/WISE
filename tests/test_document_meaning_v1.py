@@ -204,7 +204,7 @@ def test_document_preserves_salient_cross_paragraph_focus_candidates():
 
     prior = tuple(
         subject_utterance(f"u-{name.lower()}", name)
-        for name in ("Ruth", "Ben", "Milo", "Nora", "Zoe")
+        for name in ("Ruth", "Ben", "Milo", "Nora", "Zoe", "Ava", "Leo")
     )
     pronoun = _utterance(
         "u-she", "She waited.", (_mention("m-she", "She", 0, 3),)
@@ -215,7 +215,7 @@ def test_document_preserves_salient_cross_paragraph_focus_candidates():
         item for item in document.discourse_references
         if item.source_mention_id == "m-she"
     ]
-    assert len(links) <= 5
+    assert len(links) <= 7
     assert any(item.target_mention_id == "m-ruth" for item in links)
     evidence = {item.evidence_id: item.value for item in document.evidence}
     ruth_link = next(item for item in links if item.target_mention_id == "m-ruth")
