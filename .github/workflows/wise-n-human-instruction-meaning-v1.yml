@@ -1,0 +1,66 @@
+name: WISE human instruction meaning v1
+
+on:
+  push:
+    branches:
+      - research/human-instruction-meaning-v1
+    paths:
+      - ".github/workflows/wise-n-human-instruction-meaning-v1.yml"
+      - "benchmarks/human_instruction_meaning_v1.py"
+      - "benchmarks/massive_v11_benchmark.py"
+      - "wise_n/human_instruction_meaning_v1.py"
+      - "wise_n/sparse_language_v11.py"
+      - "wise_n/utterance_meaning_v1.py"
+      - "tests/test_human_instruction_meaning_v1.py"
+      - "requirements-benchmark.txt"
+  pull_request:
+    branches:
+      - research/human-instruction-meaning-v1
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wise-human-instruction-meaning-v1-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  end-to-end-human-instructions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      PYTHONHASHSEED: "0"
+      PYTHONUNBUFFERED: "1"
+      WISE_MASSIVE_CACHE: /tmp/wise-massive-cache
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install core dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Run focused instruction meaning tests
+        run: |
+          ulimit -v 2097152
+          python -m pytest -q tests/test_human_instruction_meaning_v1.py
+      - name: Run complete repository regression suite
+        run: |
+          ulimit -v 2097152
+          python -m pytest -q
+      - name: Install evaluation-only Parquet reader
+        run: python -m pip install -r requirements-benchmark.txt
+      - name: Score raw human-written English instructions on official MASSIVE partitions
+        run: |
+          ulimit -v 2097152
+          python -m benchmarks.human_instruction_meaning_v1 \
+            --output results/massive_instruction_meaning_v1.json
+      - name: Upload aggregate metrics only
+        uses: actions/upload-artifact@v4
+        with:
+          name: wise-human-instruction-meaning-v1
+          path: results/massive_instruction_meaning_v1.json
+          if-no-files-found: error
+          retention-days: 14
