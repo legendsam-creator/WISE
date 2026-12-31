@@ -207,35 +207,36 @@ def _source_indexes(
     meaning: UtteranceMeaning,
     analysis: LinguisticTransferAnalysis,
 ) -> tuple[dict[int, str], dict[int, str], dict[int, str]]:
-    mentions_by_span: dict[tuple[int, int], list[str]] = defaultdict(list)
-    for mention in meaning.mentions:
-        mentions_by_span[(mention.start, mention.end)].append(mention.mention_id)
-    predicates_by_span: dict[tuple[int, int], list[str]] = defaultdict(list)
-    for predicate in meaning.predicates:
-        if predicate.mention_id is None:
-            continue
-        mention = next(
-            (item for item in meaning.mentions if item.mention_id == predicate.mention_id),
-            None,
-        )
-        if mention is not None:
-            predicates_by_span[(mention.start, mention.end)].append(predicate.predicate_id)
-
+    """Align parser token heads to exact or containing source mentions."""
     token_to_mention: dict[int, str] = {}
     token_to_predicate: dict[int, str] = {}
     token_to_entity: dict[int, str] = {}
+    mention_by_id = {item.mention_id: item for item in meaning.mentions}
+    predicate_by_mention = defaultdict(list)
+    for predicate in meaning.predicates:
+        if predicate.mention_id is not None:
+            predicate_by_mention[predicate.mention_id].append(predicate.predicate_id)
+
     for token in analysis.tokens:
-        span = (token.start, token.end)
-        mentions = mentions_by_span.get(span, ())
-        predicates = predicates_by_span.get(span, ())
-        if len(mentions) == 1:
-            mention_id = mentions[0]
-            token_to_mention[token.index] = mention_id
-            mention = next(item for item in meaning.mentions if item.mention_id == mention_id)
+        exact = [
+            item for item in meaning.mentions
+            if item.start == token.start and item.end == token.end
+        ]
+        matches = exact or [
+            item for item in meaning.mentions
+            if item.start <= token.start and token.end <= item.end
+        ]
+        # A multiword entity profile may cover its syntactic head. Use it only
+        # when exactly one source mention contains that token; never guess among
+        # overlapping or nested mentions.
+        if len(matches) == 1:
+            mention = matches[0]
+            token_to_mention[token.index] = mention.mention_id
             if mention.entity_id is not None:
                 token_to_entity[token.index] = mention.entity_id
-        if len(predicates) == 1:
-            token_to_predicate[token.index] = predicates[0]
+            predicates = predicate_by_mention.get(mention.mention_id, ())
+            if len(predicates) == 1:
+                token_to_predicate[token.index] = predicates[0]
     return token_to_mention, token_to_predicate, token_to_entity
 
 
