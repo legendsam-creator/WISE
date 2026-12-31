@@ -10,6 +10,7 @@ on:
       - "wise_n/document_meaning_v1.py"
       - "wise_n/__init__.py"
       - "tests/test_mrs_drs_v1.py"
+      - "benchmarks/mrs_drs_runtime_smoke_v1.py"
       - "tests/test_utterance_meaning_v1.py"
       - "tests/test_document_meaning_v1.py"
       - ".github/workflows/wise-n-mrs-drs-v1.yml"
@@ -59,3 +60,9 @@ jobs:
             tests/test_utterance_meaning_v1.py \
             tests/test_document_meaning_v1.py \
             tests/test_utterance_rulebook_v1.py
+      - name: Run bounded MRS/DRS component memory smoke
+        run: |
+          ulimit -v 1572864
+          python -m benchmarks.mrs_drs_runtime_smoke_v1 \
+            --iterations 250 \
+            --rss-cap-mib 512
