@@ -110,6 +110,9 @@ def test_archive_report_keeps_raw_votes_internal_and_does_not_export_them():
     loaded = parser.load_archive(str(temp))
     assert loaded["xml_judgments"][0]["annotator_id"] == "107"
     assert loaded["xml_judgments"][0]["label_set"] == ["2"]
+    assert loaded["xml_annotation_slot_counts"]["annotation_feature_structure"] == 1
+    assert loaded["xml_diagnostics"]["judgments_emitted"] == 1
+    assert len(loaded["xml_file_summaries"]) == 1
     report = parser.parse_archive(str(temp))
     dumped = json.dumps(report)
     assert report["raw_judgments_exported"] is False
