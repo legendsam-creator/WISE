@@ -960,7 +960,12 @@ def _clause_links(
             # noun-phrase shape; do not apply this to ordinary finite clauses
             # or fronted adjuncts such as "and in August left".
             target_morphology = str(getattr(right[1], "morphology", "")).casefold()
-            if "verbform=part" in target_morphology:
+            target_surface = _surface(right[1], meaning.text).casefold()
+            has_participial_form = (
+                "verbform=part" in target_morphology
+                or target_surface.endswith(("ed", "ing", "en"))
+            )
+            if has_participial_form:
                 after_marker = [
                     item for item in between_right
                     if str(getattr(item, "upos", "")).upper() not in {"DET", "ADV", "NUM"}
