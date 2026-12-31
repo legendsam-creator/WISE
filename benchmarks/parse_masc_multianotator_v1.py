@@ -616,6 +616,7 @@ def load_archive(path: str) -> dict:
     xml_votes = []
     xml_diag: Counter[str] = Counter()
     xml_slot_counts: Counter[str] = Counter()
+    xml_sense_shapes: Counter[str] = Counter()
     xml_file_summaries = []
     failures = []
     xml_files = [
@@ -643,6 +644,13 @@ def load_archive(path: str) -> dict:
                         if isinstance(count, int) and not isinstance(count, bool)
                     })
                     structured_diagnostics[key] = value
+                elif key == "sense_value_shape_counts" and isinstance(value, dict):
+                    xml_sense_shapes.update({
+                        str(shape): int(count)
+                        for shape, count in value.items()
+                        if isinstance(count, int) and not isinstance(count, bool)
+                    })
+                    structured_diagnostics[key] = value
                 else:
                     structured_diagnostics[key] = value
             xml_file_summaries.append({
@@ -660,6 +668,7 @@ def load_archive(path: str) -> dict:
         "xml_files_seen": len(xml_files), "xml_files_failed": failures,
         "xml_diagnostics": dict(xml_diag),
         "xml_annotation_slot_counts": dict(xml_slot_counts),
+        "xml_sense_value_shape_counts": dict(xml_sense_shapes),
         "xml_file_summaries": xml_file_summaries,
     }
 
@@ -699,6 +708,7 @@ def parse_archive(path: str) -> dict:
             "files_seen": loaded["xml_files_seen"], "files_failed": loaded["xml_files_failed"],
             "diagnostics": loaded["xml_diagnostics"],
             "annotation_slot_counts": loaded["xml_annotation_slot_counts"],
+            "sense_value_shape_counts": loaded["xml_sense_value_shape_counts"],
             "file_summary_count": len(loaded["xml_file_summaries"]),
             "files_with_judgments": sum(1 for x in loaded["xml_file_summaries"] if x["judgment_count"]),
             "files_without_judgments": sum(1 for x in loaded["xml_file_summaries"] if not x["judgment_count"]),
