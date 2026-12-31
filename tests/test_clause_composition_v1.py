@@ -146,7 +146,7 @@ def test_negation_and_modal_scope_attach_to_the_lexical_predicate():
         _token(4, ".", 17, 18, "PUNCT"),
     ], [
         ArgumentHypothesis(3, 1, "aux", 0.96, "ud_gold"),
-        ArgumentHypothesis(3, 2, "neg", 0.97, "ud_gold"),
+        ArgumentHypothesis(3, 2, "advmod", 0.97, "ud_gold"),
     ])
 
     result = compose_clause_graph(meaning, analysis)
@@ -203,3 +203,81 @@ def test_duplicate_application_is_idempotent():
     assert twice.relations == once.relations
     assert twice.evidence == once.evidence
     assert twice.scope_operators == once.scope_operators
+
+
+
+def test_composes_conditional_clause_without_claiming_a_causal_relation():
+    text = "If it rains, roads flood."
+    meaning = _graph(text, [("flood", "flood", 19, 24), ("rains", "rain", 6, 11)])
+    analysis = _analysis(text, [
+        _token(0, "If", 0, 2, "SCONJ"),
+        _token(1, "it", 3, 5, "PRON"),
+        _token(2, "rains", 6, 11, "VERB"),
+        _token(3, ",", 11, 12, "PUNCT"),
+        _token(4, "roads", 13, 18, "NOUN"),
+        _token(5, "flood", 19, 24, "VERB"),
+        _token(6, ".", 24, 25, "PUNCT"),
+    ], [ArgumentHypothesis(5, 2, "advcl", 0.91, "ud_gold", "if")])
+
+    result = compose_clause_graph(meaning, analysis)
+
+    assert len(result.relations) == 1
+    assert result.relations[0].relation_type == "conditional"
+    assert result.relations[0].label == "if"
+
+
+def test_relative_clause_attaches_to_the_explicit_antecedent_mention():
+    text = "The pilot who arrived waved."
+    pilot_evidence = MeaningEvidence(
+        "ev-pilot", "source_span", "pilot", "test", 1.0, 4, 9
+    )
+    arrived_evidence = MeaningEvidence(
+        "ev-arrived", "predicate_anchor", "arrive", "test", 1.0, 14, 21
+    )
+    waved_evidence = MeaningEvidence(
+        "ev-waved", "predicate_anchor", "wave", "test", 1.0, 22, 27
+    )
+    pilot = MeaningMention(
+        "m-pilot", "pilot", 4, 9, mention_type="entity",
+        grounding_status="unresolved", evidence_ids=("ev-pilot",)
+    )
+    arrived = MeaningMention(
+        "m-arrived", "arrived", 14, 21, mention_type="predicate",
+        grounding_status="not_required", evidence_ids=("ev-arrived",)
+    )
+    waved = MeaningMention(
+        "m-waved", "waved", 22, 27, mention_type="predicate",
+        grounding_status="not_required", evidence_ids=("ev-waved",)
+    )
+    meaning = UtteranceMeaning(
+        utterance_id="u-relative",
+        text=text,
+        mentions=(pilot, arrived, waved),
+        predicates=(
+            PredicateNode("p-arrived", "arrive", "m-arrived", status="unresolved",
+                          evidence_ids=("ev-arrived",)),
+            PredicateNode("p-waved", "wave", "m-waved", status="unresolved",
+                          evidence_ids=("ev-waved",)),
+        ),
+        events=(
+            EventFrame("e-arrived", "p-arrived", (), status="candidate"),
+            EventFrame("e-waved", "p-waved", (), status="candidate"),
+        ),
+        evidence=(pilot_evidence, arrived_evidence, waved_evidence),
+    )
+    analysis = _analysis(text, [
+        _token(0, "The", 0, 3, "DET"),
+        _token(1, "pilot", 4, 9, "NOUN"),
+        _token(2, "who", 10, 13, "PRON"),
+        _token(3, "arrived", 14, 21, "VERB"),
+        _token(4, "waved", 22, 27, "VERB"),
+        _token(5, ".", 27, 28, "PUNCT"),
+    ], [ArgumentHypothesis(1, 3, "acl:relcl", 0.93, "ud_gold")])
+
+    result = compose_clause_graph(meaning, analysis)
+
+    assert len(result.relations) == 1
+    relation = result.relations[0]
+    assert relation.source_id == "m-pilot"
+    assert relation.target_id == "p-arrived"
+    assert relation.relation_type == "relative_clause"
