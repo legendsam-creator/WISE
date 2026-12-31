@@ -250,6 +250,7 @@ class MeaningCandidate:
     source: str
     synset_id: str | None
     sense_id: str | None = None
+    morphology_confidence: float = 0.0
     morphemes: tuple[str, ...] = ()
     operation: str | None = None
     matched_context_terms: tuple[str, ...] = ()
@@ -285,6 +286,7 @@ class MeaningAnalysis:
                     "gloss": item.gloss,
                     "source": item.source,
                     "synset_id": item.synset_id,
+                    "morphology_confidence": item.morphology_confidence,
                     "morphemes": list(item.morphemes),
                     "operation": item.operation,
                     "matched_context_terms": list(item.matched_context_terms),
@@ -413,6 +415,15 @@ class CompositionalMeaningEngine:
     ) -> list[MeaningCandidate]:
         if " " in expression or not expression.isalpha():
             return []
+        allowed_exact_pos = {"a", "s"} if part_of_speech == "a" else (
+            {part_of_speech} if part_of_speech else None
+        )
+        if any(
+            allowed_exact_pos is None or sense.part_of_speech in allowed_exact_pos
+            for sense in self.graph.senses_for(expression)
+        ):
+            # A lexicalized known form wins over speculative re-segmentation.
+            return []
         proposals: list[tuple[str, str, str, tuple[str, ...], tuple[str, ...], float, int, str]] = []
 
         for affix, operation, _description, base_pos, derived_pos in _PREFIX_RULES:
@@ -458,8 +469,9 @@ class CompositionalMeaningEngine:
                 if learned:
                     for rule in learned:
                         learned_operation = _RELATION_OPERATORS[rule.relation][0]
+                        output_pos = "a" if rule.derived_pos == "s" else rule.derived_pos
                         proposals.append((
-                            stem, affix, learned_operation, (pos,), (rule.derived_pos,),
+                            stem, affix, learned_operation, (pos,), (output_pos,),
                             rule.confidence, rule.support, "oewn_morphosemantic_relation",
                         ))
                 else:
@@ -491,6 +503,7 @@ class CompositionalMeaningEngine:
                         source=source,
                         synset_id=sense.synset_id,
                         sense_id=sense.sense_id,
+                        morphology_confidence=confidence,
                         morphemes=(expression[:len(expression)-len(stem)], stem)
                         if expression.startswith(affix) else (stem, affix),
                         operation=operation,
@@ -536,9 +549,10 @@ class CompositionalMeaningEngine:
             for feature in sorted(set(context_features))[:48]:
                 add("context_structure", feature, "ud_or_local_context", 0.5)
             if candidate.operation:
-                add("morph_operation", candidate.operation, "morphological_composition", 0.95)
+                candidate_confidence = max(0.10, min(0.80, candidate.morphology_confidence))
+                add("morph_operation", candidate.operation, "morphological_composition", candidate_confidence)
                 for morpheme in candidate.morphemes:
-                    add("morpheme", morpheme, "morphological_composition", 0.8)
+                    add("morpheme", morpheme, "morphological_composition", candidate_confidence)
             views.append(InterpretationView(
                 view_id=candidate.view_id,
                 predicate_id=predicate_id,
