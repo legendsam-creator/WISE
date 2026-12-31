@@ -715,18 +715,18 @@ def test_bare_complement_abstains_when_target_has_no_embedded_subject():
 
 
 def test_zero_marker_object_relative_is_a_low_confidence_candidate():
-    text = "I read the book I bought."
+    text = "Alice read the book Bob bought."
     meaning = _meaning(
         "u-implicit-object-relative",
         text,
         unresolved_mentions=(
-            ("m-i-read", "I"),
+            ("m-alice-read", "Alice"),
             ("m-book-read", "book"),
-            ("m-i-bought", "I"),
+            ("m-bob-bought", "Bob"),
         ),
         event_specs=(
-            ("e-read", "read", "read", (("m-i-read", "nsubj"), ("m-book-read", "obj")), "asserted"),
-            ("e-buy", "buy", "bought", (("m-i-bought", "nsubj"),), "asserted"),
+            ("e-read", "read", "read", (("m-alice-read", "nsubj"), ("m-book-read", "obj")), "asserted"),
+            ("e-buy", "buy", "bought", (("m-bob-bought", "nsubj"),), "asserted"),
         ),
     )
     document = compose_document([meaning], token_sequences=[_tokens(text)])
@@ -744,23 +744,66 @@ def test_zero_marker_object_relative_is_a_low_confidence_candidate():
 
 
 def test_zero_marker_relative_abstains_across_a_coordinator():
-    text = "I read the book and I slept."
+    text = "Alice read the book and Bob slept."
     meaning = _meaning(
         "u-no-implicit-relative-across-coordination",
         text,
         unresolved_mentions=(
-            ("m-i-read-coord", "I"),
+            ("m-alice-read-coord", "Alice"),
             ("m-book-coord", "book"),
-            ("m-i-slept-coord", "I"),
+            ("m-bob-slept-coord", "Bob"),
         ),
         event_specs=(
-            ("e-read-coord", "read", "read", (("m-i-read-coord", "nsubj"), ("m-book-coord", "obj")), "asserted"),
-            ("e-sleep-coord", "sleep", "slept", (("m-i-slept-coord", "nsubj"),), "asserted"),
+            ("e-read-coord", "read", "read", (("m-alice-read-coord", "nsubj"), ("m-book-coord", "obj")), "asserted"),
+            ("e-sleep-coord", "sleep", "slept", (("m-bob-slept-coord", "nsubj"),), "asserted"),
         ),
     )
     document = compose_document([meaning], token_sequences=[_tokens(text)])
 
     assert not any(
         item.relation == "relative_clause_candidate" and item.marker == ""
+        for item in document.clause_links
+    )
+
+
+def test_reduced_subject_relative_uses_shared_nominal_head_evidence():
+    text = "The mechanisms underlying learning changed."
+    meaning = _meaning(
+        "u-reduced-subject-relative",
+        text,
+        unresolved_mentions=(("m-mechanisms", "mechanisms"),),
+        event_specs=(
+            ("e-underlying", "underlie", "underlying", (("m-mechanisms", "nsubj"),), "asserted"),
+            ("e-change", "change", "changed", (("m-mechanisms", "nsubj"),), "asserted"),
+        ),
+    )
+    document = compose_document([meaning], token_sequences=[_tokens(text)])
+
+    assert any(
+        item.relation == "relative_clause_candidate"
+        and item.source_event_id == "e-change"
+        and item.target_event_id == "e-underlying"
+        and item.confidence <= 0.45
+        for item in document.clause_links
+    )
+
+
+def test_that_complement_can_follow_a_non_question_selecting_predicate():
+    text = "The studies suggest that learners improve."
+    meaning = _meaning(
+        "u-suggest-that",
+        text,
+        unresolved_mentions=(("m-studies", "studies"), ("m-learners", "learners")),
+        event_specs=(
+            ("e-suggest", "suggest", "suggest", (("m-studies", "nsubj"),), "asserted"),
+            ("e-improve", "improve", "improve", (("m-learners", "nsubj"),), "asserted"),
+        ),
+    )
+    document = compose_document([meaning], token_sequences=[_tokens(text)])
+
+    assert any(
+        item.relation == "complement_clause_candidate"
+        and item.source_event_id == "e-suggest"
+        and item.target_event_id == "e-improve"
         for item in document.clause_links
     )
