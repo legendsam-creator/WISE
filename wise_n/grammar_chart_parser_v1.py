@@ -111,16 +111,26 @@ class Evaluation:
     oracle_span_recall: float
     document_overlap: tuple[str, ...]
     truncated_sentences: int = 0
+    best_missed_by_label: tuple[tuple[str, int], ...] = ()
+    forest_missed_by_label: tuple[tuple[str, int], ...] = ()
+    best_extra_by_label: tuple[tuple[str, int], ...] = ()
 
 class GrammarChartParser:
     schema = "WISE.GrammarChartParser.v1"
 
     def __init__(self, top_k: int = 8, max_tokens: int = 120,
-                 max_chart_items: int = 250_000):
-        if not 1 <= top_k <= 64 or max_tokens < 1 or max_chart_items < 1:
-            raise ValueError("invalid chart bounds")
+                 max_chart_items: int = 250_000,
+                 lexical_weight: float = 1.0,
+                 grammar_weight: float = 1.0):
+        if (not 1 <= top_k <= 64 or max_tokens < 1 or max_chart_items < 1
+                or not math.isfinite(lexical_weight) or lexical_weight < 0
+                or not math.isfinite(grammar_weight) or grammar_weight < 0
+                or lexical_weight + grammar_weight == 0):
+            raise ValueError("invalid chart bounds or ranking weights")
         self.top_k, self.max_tokens = top_k, max_tokens
         self.max_chart_items = max_chart_items
+        self.lexical_weight = float(lexical_weight)
+        self.grammar_weight = float(grammar_weight)
         self.counts = Counter()
         self.lhs_counts = Counter()
         self.lexicon = defaultdict(Counter)
@@ -273,7 +283,7 @@ class GrammarChartParser:
                         for child in vals:
                             item = Alternative(
                                 new_id("a"), rule.lhs, start, end,
-                                child.score + math.log(max(rule.probability, 1e-12)),
+                                child.score + self.grammar_weight * math.log(max(rule.probability, 1e-12)),
                                 rule.rule_id, left_id=child.alternative_id,
                                 left=child,
                             )
@@ -288,7 +298,8 @@ class GrammarChartParser:
                 tag = upos(tag)
                 if prob <= 0 or prob > 1: continue
                 add(Alternative(new_id("l"), tag, i, i + 1,
-                    math.log(max(float(prob), 1e-12)), "LEX", pos_tag=tag))
+                    self.lexical_weight * math.log(max(float(prob), 1e-12)),
+                    "LEX", pos_tag=tag))
                 if budget_exhausted:
                     break
             unary_close(i, i + 1)
@@ -326,7 +337,7 @@ class GrammarChartParser:
                                             item = Alternative(
                                                 new_id("a"), rule.lhs, start, end,
                                                 left.score + right.score
-                                                + math.log(max(rule.probability, 1e-12)),
+                                                + self.grammar_weight * math.log(max(rule.probability, 1e-12)),
                                                 rule.rule_id, split,
                                                 left.alternative_id, right.alternative_id,
                                                 left=left, right=right,
@@ -387,7 +398,9 @@ class GrammarChartParser:
         return {"schema":self.schema,"training_documents":len(self.documents),
                 "rules":len(self.rules),"lexical_forms":len(self.lexicon),
                 "top_k":self.top_k,"max_tokens":self.max_tokens,
-                "max_chart_items":self.max_chart_items}
+                "max_chart_items":self.max_chart_items,
+                "lexical_weight":self.lexical_weight,
+                "grammar_weight":self.grammar_weight}
 
 
 def projected_gold_spans(sentence) -> frozenset[tuple[int,int,str]]:
@@ -415,6 +428,7 @@ def projected_gold_spans(sentence) -> frozenset[tuple[int,int,str]]:
 
 def evaluate_projected_spans(parser: GrammarChartParser, sentences: Iterable[object]) -> Evaluation:
     count=complete=gold_n=pred_n=match=oracle=truncated=0
+    best_missed, forest_missed, best_extra = Counter(), Counter(), Counter()
     for sentence in sentences:
         count+=1
         forest=parser.parse(sentence.tokens)
@@ -425,8 +439,19 @@ def evaluate_projected_spans(parser: GrammarChartParser, sentences: Iterable[obj
         oracle_spans=forest.spans()
         gold_n+=len(gold); pred_n+=len(predicted)
         match+=len(gold & predicted); oracle+=len(gold & oracle_spans)
+        for _start, _end, label in gold - predicted:
+            best_missed[label] += 1
+        for _start, _end, label in gold - oracle_spans:
+            forest_missed[label] += 1
+        for _start, _end, label in predicted - gold:
+            best_extra[label] += 1
     precision=match/pred_n if pred_n else 0.0
     recall=match/gold_n if gold_n else 0.0
     f1=2*precision*recall/(precision+recall) if precision+recall else 0.0
-    return Evaluation(count,complete,gold_n,pred_n,match,precision,recall,f1,
-                      oracle/gold_n if gold_n else 0.0,(),truncated)
+    return Evaluation(
+        count, complete, gold_n, pred_n, match, precision, recall, f1,
+        oracle/gold_n if gold_n else 0.0, (), truncated,
+        tuple(sorted(best_missed.items())),
+        tuple(sorted(forest_missed.items())),
+        tuple(sorted(best_extra.items())),
+    )
