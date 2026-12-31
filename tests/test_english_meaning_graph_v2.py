@@ -187,3 +187,22 @@ def test_wordnet_candidate_limits_are_enforced():
         build_utterance_meaning_v2(
             "Nora repairs engine", _analyzer(_graph()), max_senses_per_token=100
         )
+
+
+def test_copular_clause_uses_predicative_complement_as_lexical_anchor():
+    from wise_n.linguistic_transfer_v17 import EnglishLinguisticTransfer
+
+    copular = ConlluSentence((
+        ConlluToken(1, "Nora", "Nora", "PROPN", "_", 2, "nsubj"),
+        ConlluToken(2, "is", "be", "AUX", "Tense=Pres", 0, "root"),
+        ConlluToken(3, "engineer", "engineer", "NOUN", "_", 2, "attr"),
+    ))
+    analyzer = EnglishLinguisticTransfer().fit((copular, copular, copular))
+    meaning = build_utterance_meaning_v2("Nora is engineer", analyzer)
+
+    assert len(meaning.predicates) == 1
+    assert meaning.predicates[0].lemma == "engineer"
+    assert meaning.predicates[0].mention_id is not None
+    assert len(meaning.events) == 1
+    assert meaning.events[0].participants
+    assert meaning.events[0].status == "candidate"
