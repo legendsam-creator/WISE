@@ -105,6 +105,36 @@ def _iaa_lemma(path: str) -> str:
     return re.sub(r"\.(?:masi|alpha-scores)$", "", stem, flags=re.I)
 
 
+def _lemma_base(lemma: str) -> str:
+    """Drop a final Penn-style POS suffix for guarded README fallback only."""
+    return re.sub(r"-(?:n|v|j|r)$", "", lemma.casefold(), flags=re.I)
+
+
+def _select_sense_inventory(
+    sense_maps: dict[str, dict[str, dict]],
+    xml_lemma: str,
+    xml_lemmas_in_round: set[str],
+) -> tuple[dict[str, dict], str]:
+    """Prefer exact lemma keys; use a base lemma only when round-unique."""
+    xml_lemma = xml_lemma.casefold()
+    exact = sense_maps.get(xml_lemma)
+    if exact:
+        return exact, "exact_lemma"
+    base = _lemma_base(xml_lemma)
+    base_inventory = sense_maps.get(base)
+    if not base_inventory:
+        return {}, "no_inventory"
+    aliases = {
+        candidate for candidate in xml_lemmas_in_round
+        if _lemma_base(candidate) == base
+    }
+    if aliases == {xml_lemma}:
+        return base_inventory, "unique_base_lemma_fallback"
+    return {}, "ambiguous_base_lemma"
+
+
+
+
 def _sense_value_shape(value: str) -> str:
     value = re.sub(r"\s+", " ", value.strip())
     if not value or value in {"_", "-", "NA", "N/A", "null"}:
@@ -927,6 +957,9 @@ def load_archive(path: str) -> dict:
         if name.casefold().endswith("-wn.xml")
         and "/data/full_set/" in name.casefold()
     ]
+    xml_lemmas_by_round: dict[str, set[str]] = defaultdict(set)
+    for xml_name, _ in xml_files:
+        xml_lemmas_by_round[_round(xml_name)].add(_lemma(xml_name).casefold())
     for name, raw in xml_files:
         try:
             round_id = _round(name)
@@ -943,13 +976,21 @@ def load_archive(path: str) -> dict:
                     "xml_files_seen": 0,
                     "xml_lemmas_with_inventory": 0,
                     "xml_lemmas_without_inventory": 0,
+                    "xml_lemma_match_mode_counts": {},
                     "mapping_status_counts": {},
                     "readme_structure": _readme_structure_diagnostics(files, round_dir),
                 }
             xml_lemma = _lemma(name).casefold()
-            sense_map = round_sense_maps[round_id].get(xml_lemma, {})
+            sense_map, lemma_match_mode = _select_sense_inventory(
+                round_sense_maps[round_id],
+                xml_lemma,
+                xml_lemmas_by_round[round_id],
+            )
             round_diag = round_sense_map_diagnostics[round_id]
             round_diag["xml_files_seen"] += 1
+            round_diag["xml_lemma_match_mode_counts"][lemma_match_mode] = (
+                round_diag["xml_lemma_match_mode_counts"].get(lemma_match_mode, 0) + 1
+            )
             if sense_map:
                 round_diag["xml_lemmas_with_inventory"] += 1
             else:
