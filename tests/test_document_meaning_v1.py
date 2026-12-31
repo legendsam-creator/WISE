@@ -430,3 +430,31 @@ def test_packaged_document_candidate_ranker_is_compact_and_loadable():
     assert payload["training_split"] == "development"
     assert payload["inference_policy"]["automatic_antecedent_selection"] is False
     assert payload["blend"] == 0.2
+
+
+def test_document_candidate_evidence_records_default_ranker_provenance():
+    first = _utterance(
+        "u1", "Nora called Milo.",
+        (
+            _mention("m-nora", "Nora", 0, 4),
+            _mention("m-called", "called", 5, 11, "predicate"),
+            _mention("m-milo", "Milo", 12, 16),
+        ),
+        (PredicateNode("p-call", "call", mention_id="m-called"),),
+        (EventFrame("e-call", "p-call", (
+            RoleAssignment("m-nora", "Agent", "nsubj"),
+            RoleAssignment("m-milo", "Patient", "obj"),
+        )),),
+    )
+    second = _utterance(
+        "u2", "She answered.", (_mention("m-she", "She", 0, 3),)
+    )
+    document = compose_document((first, second))
+    link = next(
+        item for item in document.discourse_references
+        if item.source_mention_id == "m-she"
+    )
+    evidence = {item.evidence_id: item.value for item in document.evidence}
+    assert "ranker=WISE.DocumentCandidateRanker.v1;blend=0.20" in evidence[
+        link.evidence_ids[0]
+    ]
