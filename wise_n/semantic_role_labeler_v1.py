@@ -27,6 +27,10 @@ class RoleCandidate:
     direction: str = "unknown"
     marker: str | None = None
     dependency_path: tuple[str, ...] = ()
+    argument_parent_lemma: str = ""
+    argument_parent_pos: str = ""
+    argument_parent_relation: str = ""
+    argument_grandparent_relation: str = ""
 
 
 @dataclass(frozen=True)
@@ -91,6 +95,10 @@ def candidate_features(candidate: RoleCandidate) -> tuple[str, ...]:
     )
     path_signature = ">".join(path) if path else "unknown"
     path_length = str(len(path)) if len(path) <= 3 else "long"
+    parent_lemma = candidate.argument_parent_lemma.casefold() or "unknown"
+    parent_pos = candidate.argument_parent_pos.upper() or "unknown"
+    parent_rel = _relation_family(candidate.argument_parent_relation)
+    grandparent_rel = _relation_family(candidate.argument_grandparent_relation)
     return (
         "bias",
         f"pred={pred}",
@@ -110,6 +118,41 @@ def candidate_features(candidate: RoleCandidate) -> tuple[str, ...]:
         f"pred_argpos={pred}|{apos}",
         f"arg_rel={arg}|{rel}",
         f"pred_pos_rel={ppos}|{rel}",
+        f"argument_parent_lemma={parent_lemma}",
+        f"argument_parent_pos={parent_pos}",
+        f"argument_parent_relation={parent_rel}",
+        f"argument_grandparent_relation={grandparent_rel}",
+        f"path_parent={path_signature}|{parent_pos}|{parent_rel}",
+        f"pred_parent={pred}|{parent_lemma}|{parent_pos}",
+        f"parent_arg={parent_lemma}|{arg}|{apos}",
+        f"parent_rel_argpos={parent_rel}|{apos}",
+        f"grandparent_parent={grandparent_rel}|{parent_rel}|{parent_pos}",
+    )
+
+
+def _role_candidate(sentence: object, predicate: object, child: int) -> RoleCandidate:
+    """Build a candidate with local governor context available at inference."""
+    parent = sentence.heads[child]
+    grandparent = sentence.heads[parent] if 0 <= parent < len(sentence.heads) else -1
+    parent_valid = 0 <= parent < len(sentence.tokens)
+    grandparent_valid = 0 <= grandparent < len(sentence.tokens)
+    return RoleCandidate(
+        predicate_lemma=predicate.lemma,
+        predicate_pos=sentence.pos[predicate.token_index],
+        argument_lemma=sentence.tokens[child].casefold(),
+        argument_pos=sentence.pos[child],
+        grammatical_relation=sentence.dependency_relations[child],
+        token_distance=child - predicate.token_index,
+        direction="left" if child < predicate.token_index else "right",
+        dependency_path=_dependency_path(
+            predicate.token_index, child, sentence.heads,
+            sentence.dependency_relations,
+        ),
+        argument_parent_lemma=sentence.tokens[parent].casefold() if parent_valid else "",
+        argument_parent_pos=sentence.pos[parent] if parent_valid else "",
+        argument_parent_relation=sentence.dependency_relations[child] if parent_valid else "",
+        argument_grandparent_relation=sentence.dependency_relations[parent]
+            if parent_valid and grandparent_valid else "",
     )
 
 
@@ -231,20 +274,7 @@ class SemanticRoleLabeler:
                         self.conflicting_gold_candidates += 1
                         continue
                     label = next(iter(labels)) if labels else NO_ROLE
-                    path = _dependency_path(
-                        predicate.token_index, child, sentence.heads,
-                        sentence.dependency_relations,
-                    )
-                    candidate = RoleCandidate(
-                        predicate_lemma=predicate.lemma,
-                        predicate_pos=sentence.pos[predicate.token_index],
-                        argument_lemma=sentence.tokens[child].casefold(),
-                        argument_pos=sentence.pos[child],
-                        grammatical_relation=sentence.dependency_relations[child],
-                        token_distance=child - predicate.token_index,
-                        direction="left" if child < predicate.token_index else "right",
-                        dependency_path=path,
-                    )
+                    candidate = _role_candidate(sentence, predicate, child)
                     self._observe(label, candidate_features(candidate))
                     self.training_candidates += 1
 
