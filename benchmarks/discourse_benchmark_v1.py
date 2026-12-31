@@ -1250,6 +1250,7 @@ def _evaluate_clause_links(
                 "infinitival_complement_candidate": "xcomp",
                 "adverbial_infinitive_candidate": "advcl",
                 "adverbial_clause_candidate": "advcl",
+                "controlled_adverbial_participle_candidate": "advcl",
                 "coordinate_clause_candidate": "conj",
                 "relative_clause_candidate": "acl",
                 "paratactic_clause_candidate": "parataxis",
