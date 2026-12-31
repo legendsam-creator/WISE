@@ -499,3 +499,42 @@ def test_readme_fields_prioritize_pipe_delimiter_over_tab_alignment():
     assert parser._readme_fields("1\t|\t4\t|\tfirst sense gloss") == [
         "1", "4", "first sense gloss"
     ]
+
+
+
+def test_utf16_masc_readme_maps_sense_inventory_entries():
+    readme = (
+        "README.mascSenseIA.rounds2-5.data.round3\n"
+        "annotators: 107, 108\n"
+        "senses, chance-n:\n"
+        "masc_sense_id | wn_sensenum | wn_sense\n"
+        "1 | 2 | first gloss\n"
+        "2 | 5 | second gloss\n"
+        "999 | 999 | GLOB\n"
+    ).encode("utf-16")
+    files = {
+        "MASC/masc_wordsense/data/IAA/round3/README.data.round3": readme
+    }
+
+    raters, maps = parser._readme_metadata(
+        files, "masc_wordsense/data/IAA/round3"
+    )
+    assert raters == ["107", "108"]
+    assert maps["chance-n"]["1"]["wordnet_sense_number"] == "2"
+    assert maps["chance-n"]["2"]["wordnet_sense_number"] == "5"
+    assert maps["chance-n"]["999"]["label_kind"] == "collocation"
+
+    diagnostics = parser._readme_structure_diagnostics(
+        files, "masc_wordsense/data/IAA/round3"
+    )
+    assert diagnostics["sense_header_count"] == 1
+    assert diagnostics["inventory_header_count"] == 1
+    assert diagnostics["inventory_candidate_rows"] == 3
+    assert diagnostics["inventory_syntax_counts"]["rows_accepted_by_current_mapping_rule"] == 3
+
+
+def test_readme_decoder_uses_utf8_then_utf16_then_legacy_fallbacks():
+    assert parser._decode_readme("senses, fair:\n".encode("utf-8")) == "senses, fair:\n"
+    assert parser._decode_readme("senses fair:\n".encode("utf-16")) == "senses fair:\n"
+    legacy = "senses, café-j:\n".encode("cp1252")
+    assert parser._decode_readme(legacy) == "senses, café-j:\n"
