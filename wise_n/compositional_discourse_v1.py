@@ -637,6 +637,11 @@ def _clause_links(
         if left is None or right is None:
             continue
 
+        if relation == "infinitival_complement_candidate" and (
+            str(getattr(right[1], "upos", "")).upper() not in {"VERB", "AUX"}
+        ):
+            continue
+
         if marker == "as" and upos == "ADP":
             # ADP "as" often introduces a nominal supplement ("as a result"),
             # not a clause. Require the right event's subject to begin directly
