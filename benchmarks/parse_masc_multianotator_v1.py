@@ -429,6 +429,19 @@ def _find_round_readme(files: dict[str, bytes], round_dir: str) -> str | None:
     ), None)
 
 
+def _readme_fields(line: str) -> list[str]:
+    """Split README inventory rows by their actual column delimiter."""
+    value = line.strip()
+    if not value:
+        return []
+    # MASC tables may mix tabs for alignment with visible pipe separators.
+    # The pipe is the field delimiter and must take precedence.
+    if "|" in value:
+        return [part.strip() for part in value.split("|")]
+    if "\t" in value:
+        return [part.strip() for part in value.split("\t")]
+    return re.split(r"\s+", value)
+
 def _readme_metadata(files: dict[str, bytes], round_dir: str) -> tuple[list[str], dict[str, dict[str, dict]]]:
     """Parse annotator IDs and source sense-ID -> WordNet sense mappings."""
     name = _find_round_readme(files, round_dir)
@@ -456,7 +469,7 @@ def _readme_metadata(files: dict[str, bytes], round_dir: str) -> tuple[list[str]
             continue
         if not inside_map:
             continue
-        row = _fields(line)
+        row = _readme_fields(line)
         if len(row) >= 2 and re.fullmatch(r"\d+", row[0]) and re.fullmatch(r"\d+", row[1]):
             source_id, wn_id = row[0], row[1]
             display = row[2] if len(row) >= 3 else ""
@@ -467,7 +480,7 @@ def _readme_metadata(files: dict[str, bytes], round_dir: str) -> tuple[list[str]
                     "collocation" if source_id == "999" else "wordnet_sense"
                 ),
             }
-        elif line.strip() and not line.lstrip().startswith("#") and "|" not in line:
+        elif line.strip() and not line.lstrip().startswith("#"):
             inside_map = False
     return annotators, dict(sense_maps)
 
