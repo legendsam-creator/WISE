@@ -1,7 +1,7 @@
 """Human-written instruction -> evidence-carrying meaning graph (research v1).
 
 This route is deliberately limited to the single-turn assistant-request domain
-covered by MASSIVE. It predicts intent and token-level BIO slots from raw text,
+covered by MASSIVE. It predicts intent and token-level slot spans from raw text,
 then projects only source-grounded predictions into UtteranceMeaning. It never
 creates executable TaskIR.
 """
@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from typing import Iterable, Sequence
 
 from .sparse_language_v11 import (
+    TOKEN_RE,
     SparseLabelMemory,
     SparsePrediction,
     extract_slot_mentions,
