@@ -408,6 +408,8 @@ def _graph_predictions(sentence: GoldSentence, meaning) -> tuple[set, set, set]:
 def evaluate_masc(
     sentences: tuple[GoldSentence, ...],
     analyzer: EnglishLinguisticTransfer,
+    sense_disambiguator=None,
+    sense_model_parameters: dict | None = None,
 ) -> dict:
     train = tuple(item for item in sentences if item.split == "train")
     validation = tuple(item for item in sentences if item.split == "validation")
@@ -436,7 +438,9 @@ def evaluate_masc(
     per_sentence = 0
     for sentence in test:
         meanings = build_utterance_meaning_v2(
-            sentence.text, analyzer, role_frames=role_frames
+            sentence.text, analyzer, role_frames=role_frames,
+            sense_disambiguator=sense_disambiguator,
+            sense_model_parameters=sense_model_parameters,
         )
         pred, attach, roles = _graph_predictions(sentence, meanings)
         offsets = _token_offsets(sentence)
@@ -484,6 +488,8 @@ def evaluate_masc(
         "split_policy": "document-disjoint stable SHA-256; test split is never used for fitting",
         "document_split": _document_split_report(sentences),
         "role_frame_training": role_frames.summary(),
+        "lexical_sense_model": "SemCor train document split only",
+        "lexical_sense_model_parameters": sense_model_parameters or {},
         "test_sentences": per_sentence,
         "predicate_anchors": _scores(gold_predicates, predicted_predicates),
         "grammatical_argument_attachment": _scores(gold_attachments, predicted_attachments),
