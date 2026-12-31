@@ -211,12 +211,19 @@ def _parse_masc_conll_archive(path: Path) -> tuple[dict, dict]:
             if item.is_dir():
                 continue
             name = PurePosixPath(item.filename).as_posix()
+            if "__MACOSX/" in name or PurePosixPath(name).name.startswith("._"):
+                continue
             suffix = PurePosixPath(name).suffix.casefold()
             if suffix not in {".conll", ".txt", ".tsv", ".dep"}:
                 continue
             candidate_count += 1
             raw = archive.read(item)
-            text = raw.decode("iso-8859-1")
+            if raw.startswith((b"\\xff\\xfe", b"\\xfe\\xff")):
+                text = raw.decode("utf-16")
+            elif "utf16" in name.casefold() or raw.count(b"\\x00") > max(8, len(raw) // 10):
+                text = raw.decode("utf-16-le")
+            else:
+                text = raw.decode("iso-8859-1")
             try:
                 rows = parse_masc_conll08(text, source_path=name)
             except (ValueError, IndexError) as exc:
