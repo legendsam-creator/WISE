@@ -103,12 +103,72 @@ def _alignment_analysis(tokens: tuple[str, ...]) -> LinguisticTransferAnalysis:
 
 def _error_record(edge: tuple, metadata: dict) -> dict:
     sentence_id, governor, dependent, relation = edge
+    sentence = metadata[sentence_id]
     return {
-        "document_id": metadata[sentence_id]["document_id"],
+        "document_id": sentence["document_id"],
         "sentence_id": sentence_id,
         "governor_token_index": governor,
         "dependent_token_index": dependent,
         "relation": relation,
+        "gold_dependent_head_index": sentence["heads"][dependent],
+        "gold_dependent_relation": sentence["relations"][dependent],
+        "governor_pos": sentence["pos"][governor],
+        "dependent_pos": sentence["pos"][dependent],
+        "token_distance": abs(governor - dependent),
+        "parse_status": {
+            "complete": sentence["complete"],
+            "truncated": sentence["truncated"],
+            "top_k_pruned": sentence["top_k_pruned"],
+            "budget_exhausted": sentence["budget_exhausted"],
+        },
+    }
+
+
+def _error_profile(edges: set, metadata: dict) -> dict:
+    """Aggregate validation-only structure around false and missed edges."""
+    gold_relations = Counter()
+    governor_pos = Counter()
+    dependent_pos = Counter()
+    distance_bands = Counter()
+    parse_status = Counter()
+    same_head_wrong_relation = 0
+    same_relation_wrong_head = 0
+    both_head_and_relation_differ = 0
+    for sentence_id, governor, dependent, relation in edges:
+        sentence = metadata[sentence_id]
+        gold_head = sentence["heads"][dependent]
+        gold_relation = sentence["relations"][dependent]
+        gold_relations[gold_relation or "<missing>"] += 1
+        governor_pos[sentence["pos"][governor]] += 1
+        dependent_pos[sentence["pos"][dependent]] += 1
+        distance = abs(governor - dependent)
+        distance_bands[
+            "adjacent" if distance == 1 else "same_position" if distance == 0
+            else "2_to_3" if distance <= 3 else "4_or_more"
+        ] += 1
+        parse_status[
+            "budget_exhausted" if sentence["budget_exhausted"]
+            else "top_k_pruned" if sentence["top_k_pruned"]
+            else "truncated" if sentence["truncated"]
+            else "complete"
+        ] += 1
+        head_matches = gold_head == governor
+        relation_matches = gold_relation == relation
+        if head_matches and not relation_matches:
+            same_head_wrong_relation += 1
+        elif relation_matches and not head_matches:
+            same_relation_wrong_head += 1
+        elif not head_matches and not relation_matches:
+            both_head_and_relation_differ += 1
+    return {
+        "gold_dependent_relation_counts": dict(sorted(gold_relations.items())),
+        "governor_pos_counts": dict(sorted(governor_pos.items())),
+        "dependent_pos_counts": dict(sorted(dependent_pos.items())),
+        "token_distance_bands": dict(sorted(distance_bands.items())),
+        "parse_status_counts": dict(sorted(parse_status.items())),
+        "same_gold_head_wrong_relation": same_head_wrong_relation,
+        "same_gold_relation_wrong_head": same_relation_wrong_head,
+        "both_head_and_relation_differ": both_head_and_relation_differ,
     }
 
 
@@ -134,13 +194,20 @@ def evaluate_validation(
     complete = truncated = top_k_pruned = budget_exhausted = 0
 
     for sentence in rows:
-        metadata[sentence.sentence_id] = {
-            "document_id": sentence.document_id,
-        }
         for relation in sentence.dependency_relations:
             if relation:
                 source_relation_counts[str(relation).casefold()] += 1
         forest = parser.parse(sentence.tokens)
+        metadata[sentence.sentence_id] = {
+            "document_id": sentence.document_id,
+            "pos": tuple(str(value).casefold() for value in sentence.pos),
+            "heads": tuple(int(value) for value in sentence.heads),
+            "relations": tuple(str(value).casefold() for value in sentence.dependency_relations),
+            "complete": bool(forest.complete),
+            "truncated": bool(forest.truncated),
+            "top_k_pruned": bool(forest.top_k_pruned),
+            "budget_exhausted": bool(forest.budget_exhausted),
+        }
         complete += int(forest.complete)
         truncated += int(forest.truncated)
         top_k_pruned += int(forest.top_k_pruned)
@@ -185,6 +252,8 @@ def evaluate_validation(
             _error_record(edge, metadata)
             for edge in missed[:max_errors_per_family]
         ]
+        summary["false_positive_profile"] = _error_profile(predicted - gold, metadata)
+        summary["missed_attachment_profile"] = _error_profile(gold - predicted, metadata)
         summary["examples_truncated"] = (
             len(false_positives) > max_errors_per_family
             or len(missed) > max_errors_per_family
@@ -209,6 +278,8 @@ def evaluate_validation(
             _error_record(edge, metadata)
             for edge in missed[:max_errors_per_family]
         ]
+        summary["false_positive_profile"] = _error_profile(relation_predicted - relation_gold, metadata)
+        summary["missed_attachment_profile"] = _error_profile(relation_gold - relation_predicted, metadata)
         summary["examples_truncated"] = (
             len(false_positives) > max_errors_per_family
             or len(missed) > max_errors_per_family
