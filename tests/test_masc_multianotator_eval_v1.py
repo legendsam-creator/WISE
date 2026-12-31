@@ -424,3 +424,62 @@ def test_unmapped_numeric_masc_id_is_not_promoted_to_wordnet_sense():
     assert vote["label_set"] == ["6"]
     assert vote["label_kind"] == "unmapped_source_sense_id"
     assert vote["sense_mapping_status"] == "no_round_inventory"
+
+
+
+def test_round_readme_lookup_and_mapping_support_real_masc_header_variants():
+    files = {
+        "MASC/masc_wordsense/data/IAA/round3/README.data.round3": (
+            b"annotators: 107, 108, 105\n"
+            b"senses,chance-n:\n"
+            b"masc_sense_id | wn_sensenum | wn_sense\n"
+            b"1 | 2 | first gloss\n"
+            b"2 | 5 | second gloss\n"
+            b"999 | 999 | GLOB\n"
+            b"senses cool-j:\n"
+            b"masc_sense_id | wn_sensenum | wn_sense\n"
+            b"1 | 3 | cool gloss\n"
+        )
+    }
+    raters, maps = parser._readme_metadata(
+        files, "masc_wordsense/data/IAA/round3"
+    )
+    assert raters == ["107", "108", "105"]
+    assert maps["chance-n"]["1"]["wordnet_sense_number"] == "2"
+    assert maps["chance-n"]["2"]["wordnet_sense_number"] == "5"
+    assert maps["chance-n"]["999"]["label_kind"] == "collocation"
+    assert maps["cool-j"]["1"]["wordnet_sense_number"] == "3"
+
+
+def test_inspector_pairs_annotator_suffixed_tables_with_sentence_indexes():
+    payload = io.BytesIO()
+    with zipfile.ZipFile(payload, "w") as archive:
+        archive.writestr(
+            "MASC/masc_wordsense/data/IAA/round2.2/fair-j.5ann.txt",
+            b"101\t102\n1\t2\n3\t4\n",
+        )
+        archive.writestr(
+            "MASC/masc_wordsense/data/IAA/round2.2/fair-j.6ann.txt",
+            b"101\t102\t103\t105\t107\t108\n1\t2\t3\t4\t5\t6\n"
+            b"1\t2\t3\t4\t5\t6\n",
+        )
+        archive.writestr(
+            "MASC/masc_wordsense/data/IAA/round2.2/round2.2-fair-j-sentences.txt",
+            b"opaque sentence context one\nopaque sentence context two\n",
+        )
+    archive_path = Path("/tmp/masc-sentence-index-suffixed-tables.zip")
+    archive_path.write_bytes(payload.getvalue())
+
+    report = inspector.inspect_archive(str(archive_path))
+    pairings = report["sentence_index_pairings"]
+    assert len(pairings) == 2
+    assert {item["lemma"] for item in pairings} == {"fair-j"}
+    assert {item["status"] for item in pairings} == {
+        "row_count_matches_with_possible_annotator_header"
+    }
+    assert {Path(item["agreement_table_file"]).name for item in pairings} == {
+        "fair-j.5ann.txt",
+        "fair-j.6ann.txt",
+    }
+    exported = json.dumps(report)
+    assert "opaque sentence context" not in exported
