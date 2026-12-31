@@ -2458,3 +2458,63 @@ def test_temporal_marker_abstains_when_nearest_candidate_has_no_subject():
         and item.target_event_id == "e-mean-temporal"
         for item in document.clause_links
     )
+
+
+
+def test_nominal_acl_uses_bounded_subject_fallback_when_pp_governor_is_not_projected():
+    text = (
+        "Despite the difficulties in acquiring L2 grammar, "
+        "adult learners can approximate native-like levels."
+    )
+    meaning = _meaning(
+        "u-acl-bounded-subject-fallback",
+        text,
+        unresolved_mentions=(
+            ("m-difficulties-fallback", "difficulties"),
+            ("m-grammar-fallback", "grammar"),
+            ("m-learners-fallback", "adult learners"),
+            ("m-levels-fallback", "native-like levels"),
+        ),
+        event_specs=(
+            ("e-acquire-fallback", "acquire", "acquiring",
+             (("m-grammar-fallback", "obj"),), "asserted"),
+            ("e-approximate-fallback", "approximate", "approximate",
+             (("m-learners-fallback", "nsubj"),
+              ("m-levels-fallback", "obj")), "asserted"),
+        ),
+    )
+    tokens = tuple(
+        replace(
+            token,
+            upos="VERB" if token.surface in {"acquiring", "approximate"} else token.upos,
+            morphology=(
+                "VerbForm=Ger" if token.surface == "acquiring"
+                else "VerbForm=Inf" if token.surface == "approximate"
+                else token.morphology
+            ),
+        )
+        for token in _tokens(text)
+    )
+    acl_evidence = replace(
+        _dependency_evidence(
+            text, "acquiring", "difficulties", "acl",
+            "ev-acquiring-bounded-acl",
+        ),
+        kind="grammatical_clause",
+    )
+    meaning = replace(meaning, evidence=(acl_evidence,))
+
+    document = compose_document([meaning], token_sequences=[tokens])
+
+    link = next(
+        item for item in document.clause_links
+        if item.relation == "nominal_acl_candidate"
+        and item.source_event_id == "e-approximate-fallback"
+        and item.target_event_id == "e-acquire-fallback"
+    )
+    evidence = next(
+        item for item in document.evidence
+        if item.evidence_id in link.evidence_ids
+    )
+    assert evidence.kind == "nominal_acl_bounded_subject_path"
+    assert link.confidence <= 0.56
