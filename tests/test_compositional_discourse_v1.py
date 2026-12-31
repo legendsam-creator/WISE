@@ -8,6 +8,7 @@ from wise_n.linguistic_transfer_v17 import TransferToken
 from wise_n.utterance_meaning_v1 import (
     EntityNode,
     EventFrame,
+    MeaningEvidence,
     MeaningMention,
     PredicateNode,
     RoleAssignment,
