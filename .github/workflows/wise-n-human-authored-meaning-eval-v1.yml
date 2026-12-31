@@ -67,10 +67,16 @@ jobs:
           python benchmarks/fetch_human_authored_eval_sources.py \
             --output-dir "$RUNNER_TEMP/wise-human-gold/raw" \
             --report "$RUNNER_TEMP/wise-human-gold/source-inventory.json"
+          cp "$RUNNER_TEMP/wise-human-gold/source-inventory.json" "$GITHUB_WORKSPACE/source-inventory.json"
       - name: Upload source inventory only
+        uses: actions/upload-artifact@v4
+        with:
+          name: wise-human-authored-eval-source-inventory
+          path: source-inventory.json
         uses: actions/upload-artifact@v4
         with:
           name: wise-human-authored-eval-source-inventory
           path: \${{ runner.temp }}/wise-human-gold/source-inventory.json
           if-no-files-found: error
           retention-days: 14
+
