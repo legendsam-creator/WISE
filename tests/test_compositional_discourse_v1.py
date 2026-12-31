@@ -678,6 +678,7 @@ def test_coordination_allows_short_prepositional_fronted_adjunct():
     }
     assert "clause_connector" in evidence_kinds
     assert "shared_subject_inheritance" in evidence_kinds
+    assert coordinated.confidence >= 0.78
 
 
 def test_bare_complement_requires_an_intervening_embedded_subject():
@@ -1051,3 +1052,32 @@ def test_gerund_inside_nominal_in_phrase_is_not_misattached_as_an_adverbial_clau
         item.relation == "adverbial_clause_candidate" and item.marker == "in"
         for item in document.clause_links
     )
+
+
+
+def test_coordination_uses_independent_subjects_on_opposite_sides_of_marker():
+    text = "Alice arrived and Bob left."
+    meaning = _meaning(
+        "u-independent-subject-coordination",
+        text,
+        unresolved_mentions=(("m-alice-independent", "Alice"), ("m-bob-independent", "Bob")),
+        event_specs=(
+            ("e-arrive-independent", "arrive", "arrived",
+             (("m-alice-independent", "nsubj"),), "asserted"),
+            ("e-leave-independent", "leave", "left",
+             (("m-bob-independent", "nsubj"),), "asserted"),
+        ),
+    )
+    document = compose_document([meaning], token_sequences=[_tokens(text)])
+    coordinated = next(
+        item for item in document.clause_links
+        if item.relation == "coordinate_clause_candidate"
+    )
+    evidence_kinds = {
+        item.kind for item in document.evidence
+        if item.evidence_id in coordinated.evidence_ids
+    }
+
+    assert coordinated.confidence >= 0.72
+    assert "independent_clause_subjects" in evidence_kinds
+    assert "subject_evidence_incomplete" not in evidence_kinds
