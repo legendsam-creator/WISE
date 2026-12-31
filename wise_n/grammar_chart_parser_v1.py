@@ -1,4 +1,4 @@
-"""PCFG chart parser with bounded packed alternatives.
+"""PCFG chart parser with exhaustive research defaults and optional deployment bounds.
 
 Grammar induction uses training-only MASC dependency trees. Constituents are
 contiguous dependency-subtree projections, not independent constituency gold.
