@@ -11,7 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Iterable
 
@@ -130,12 +130,16 @@ def evaluate_validation(
     predicted_by_family = {name: set() for name in FAMILY_RELATIONS}
     gold_by_family = {name: set() for name in FAMILY_RELATIONS}
     metadata = {}
+    source_relation_counts = Counter()
     complete = truncated = top_k_pruned = budget_exhausted = 0
 
     for sentence in rows:
         metadata[sentence.sentence_id] = {
             "document_id": sentence.document_id,
         }
+        for relation in sentence.dependency_relations:
+            if relation:
+                source_relation_counts[str(relation).casefold()] += 1
         forest = parser.parse(sentence.tokens)
         complete += int(forest.complete)
         truncated += int(forest.truncated)
@@ -158,11 +162,12 @@ def evaluate_validation(
         for dependent, (governor, relation) in enumerate(zip(
             sentence.heads, sentence.dependency_relations
         )):
-            family = _family(relation)
+            normalized_relation = str(relation).casefold()
+            family = _family(normalized_relation)
             if family is None or governor < 0:
                 continue
             gold_by_family[family].add((
-                sentence.sentence_id, governor, dependent, relation,
+                sentence.sentence_id, governor, dependent, normalized_relation,
             ))
 
     result = {}
@@ -252,6 +257,20 @@ def evaluate_validation(
         "per_construction": result,
         "per_relation": per_relation,
         "per_relation_examples_cap": max_errors_per_family,
+        "gold_relation_label_normalization": {
+            "method": "casefold_only",
+            "cross_scheme_mapping_applied": False,
+            "note": (
+                "CoNLL-2008 source labels are case-folded to match parser labels. "
+                "No equivalence between Penn Treebank/CoNLL-2008 and UD labels "
+                "is assumed."
+            ),
+        },
+        "gold_relation_counts_validation": dict(sorted(source_relation_counts.items())),
+        "target_relations_without_gold_support": [
+            relation for relation in sorted(TARGET_RELATIONS)
+            if source_relation_counts[relation] == 0
+        ],
         "selection_guidance": (
             "Use only this validation report to change grammar induction, rule "
             "coverage or ranking. Do not inspect or score PUD until grammar choices "
