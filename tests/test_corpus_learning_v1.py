@@ -161,7 +161,7 @@ def test_masc_conll_preserves_empty_pred_field_before_apred_columns():
         # The empty eleventh field is the non-predicate token's PRED cell.
         # APRED A0 must remain in the twelfth column, not shift left.
         "\t".join(["1", "Ruth", "Ruth", "NNP", "_", "Ruth", "Ruth", "NNP",
-                    "2", "SBJ", "", "A0", "_"]),
+                    "2", "SBJ", "", "A0"]),
         _masc_row(2, "gave", "give", "VBD", 0, "ROOT", "give.01", "V"),
         _masc_row(3, "books", "book", "NNS", 2, "OBJ", "_", "A1"),
         "",
