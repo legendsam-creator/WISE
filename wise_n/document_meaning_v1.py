@@ -1,0 +1,301 @@
+"""Document-level composition over WISE's evidence-carrying utterance graphs.
+
+All links produced here are candidates. The module never resolves an antecedent,
+asserts a clause attachment, selects a speech act, or authorizes execution.
+"""
+from __future__ import annotations
+
+import hashlib
+import re
+from dataclasses import asdict, dataclass
+from typing import Iterable, Sequence
+
+from wise_n.utterance_meaning_v1 import MeaningEvidence, UtteranceMeaning
+
+SCHEMA = "WISE.DocumentMeaning.v1"
+_PRONOUNS = {"he", "him", "his", "she", "her", "hers", "it", "its",
+             "they", "them", "their", "theirs", "this", "that", "these", "those"}
+_PLURAL_PRONOUNS = {"they", "them", "their", "theirs", "these", "those"}
+_CONNECTORS = {
+    "because": "cause", "since": "cause", "although": "concession",
+    "though": "concession", "when": "temporal", "while": "temporal",
+    "before": "temporal", "after": "temporal", "if": "condition",
+    "unless": "condition", "that": "complement", "who": "relative",
+    "whom": "relative", "which": "relative", "whose": "relative",
+    "and": "coordination", "but": "contrast", "or": "alternative",
+}
+
+
+def _id(kind: str, *parts: object) -> str:
+    raw = "\x1f".join((kind, *(str(p) for p in parts))).encode("utf-8")
+    return kind + "-" + hashlib.sha256(raw).hexdigest()[:20]
+
+
+@dataclass(frozen=True)
+class ClauseNode:
+    clause_id: str
+    utterance_id: str
+    event_id: str
+    predicate_id: str
+    start: int
+    end: int
+    parent_clause_id: str | None = None
+    relation: str = "root_or_unattached"
+    connective: str | None = None
+    status: str = "candidate"
+    evidence_ids: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class DiscourseReference:
+    link_id: str
+    source_utterance_id: str
+    source_mention_id: str
+    target_utterance_id: str
+    target_mention_id: str
+    relation: str
+    rank: int
+    confidence: float
+    status: str = "candidate"
+    evidence_ids: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class SpeechActFrame:
+    utterance_id: str
+    act: str
+    confidence: float
+    status: str
+    evidence_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class QuoteBoundary:
+    utterance_id: str
+    start: int
+    end: int
+    opening: str
+    closing: str
+    evidence_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class DocumentMeaning:
+    document_id: str
+    text: str
+    utterances: tuple[UtteranceMeaning, ...]
+    clauses: tuple[ClauseNode, ...]
+    discourse_references: tuple[DiscourseReference, ...]
+    speech_acts: tuple[SpeechActFrame, ...]
+    quote_boundaries: tuple[QuoteBoundary, ...]
+    evidence: tuple[MeaningEvidence, ...]
+    schema: str = SCHEMA
+
+    @property
+    def executable(self) -> bool:
+        return False
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+def _speech_act(utterance: UtteranceMeaning, evidence: list[MeaningEvidence],
+                offset: int) -> SpeechActFrame:
+    text = utterance.text.strip()
+    if not text:
+        return SpeechActFrame(utterance.utterance_id, "unknown", 0.0,
+                              "unresolved", ())
+    if text.endswith("?"):
+        act, confidence = "question", 0.96
+    elif text.endswith("!"):
+        act, confidence = "exclamation", 0.88
+    else:
+        first = re.match(r"[A-Za-z]+", text)
+        first_word = first.group(0).casefold() if first else ""
+        # A command is only proposed for a narrow, overt cue; subjectless
+        # imperatives are otherwise easily confused with fragments.
+        if first_word in {"please", "consider", "imagine", "remember", "tell",
+                          "explain", "describe", "show", "give", "let"}:
+            act, confidence = "command", 0.58
+        else:
+            act, confidence = "assertion", 0.72
+    marker = _id("evidence-speech-act", utterance.utterance_id, act)
+    evidence.append(MeaningEvidence(
+        evidence_id=marker, kind="speech_act_surface_cue",
+        value=f"act={act};heuristic_candidate_only",
+        source="WISE.DocumentComposition.v1", confidence=confidence,
+        start=offset, end=offset + len(utterance.text),
+        source_ref=f"utterance:{utterance.utterance_id}",
+    ))
+    return SpeechActFrame(utterance.utterance_id, act, confidence,
+                          "candidate", (marker,))
+
+
+def _clause_nodes(utterance: UtteranceMeaning, evidence: list[MeaningEvidence],
+                  offset: int) -> list[ClauseNode]:
+    mentions = {item.mention_id: item for item in utterance.mentions}
+    events = []
+    for event in utterance.events:
+        predicate = utterance.predicates
+        pred = next((p for p in predicate if p.predicate_id == event.predicate_id), None)
+        mention = mentions.get(pred.mention_id) if pred and pred.mention_id else None
+        if mention is not None:
+            events.append((mention.start, mention.end, event, pred))
+    events.sort(key=lambda row: (row[0], row[1], row[2].event_id))
+    nodes: list[ClauseNode] = []
+    root_id = None
+    for index, (start, end, event, pred) in enumerate(events):
+        relation, connective, status = "root_or_unattached", None, "candidate"
+        parent = root_id if index else None
+        if index:
+            previous_end = events[index - 1][1]
+            between = utterance.text[previous_end:start]
+            words = re.findall(r"[A-Za-z']+", between.casefold())
+            cue = next((word for word in words if word in _CONNECTORS), None)
+            if cue:
+                relation, connective = _CONNECTORS[cue], cue
+            else:
+                relation = "event_sequence_unresolved"
+        evidence_id = _id("evidence-clause", utterance.utterance_id,
+                          event.event_id, start, end, relation, connective)
+        evidence.append(MeaningEvidence(
+            evidence_id=evidence_id, kind="clause_composition_candidate",
+            value=f"relation={relation};connective={connective or 'none'};not_asserted",
+            source="WISE.DocumentComposition.v1", confidence=0.55 if index else 0.72,
+            start=offset + start, end=offset + end,
+            source_ref=f"event:{event.event_id}",
+        ))
+        clause_id = _id("clause", utterance.utterance_id, event.event_id)
+        nodes.append(ClauseNode(
+            clause_id=clause_id, utterance_id=utterance.utterance_id,
+            event_id=event.event_id, predicate_id=event.predicate_id,
+            start=offset + start, end=offset + end,
+            parent_clause_id=parent, relation=relation,
+            connective=connective, status=status, evidence_ids=(evidence_id,),
+        ))
+        if root_id is None:
+            root_id = clause_id
+    return nodes
+
+
+def _quote_boundaries(utterance: UtteranceMeaning, evidence: list[MeaningEvidence],
+                      offset: int) -> list[QuoteBoundary]:
+    pairs = {'"': '"', "“": "”", "‘": "’"}
+    openings = list(pairs)
+    output = []
+    for opening, closing in pairs.items():
+        stack: list[int] = []
+        for match in re.finditer(re.escape(opening) + "|" + re.escape(closing),
+                                 utterance.text):
+            token = match.group(0)
+            if token == opening:
+                stack.append(match.start())
+            elif stack:
+                start = stack.pop()
+                ev = _id("evidence-quote", utterance.utterance_id, start, match.end())
+                evidence.append(MeaningEvidence(
+                    evidence_id=ev, kind="quotation_boundary_candidate",
+                    value="paired quotation delimiters;speaker attribution unresolved",
+                    source="WISE.DocumentComposition.v1", confidence=0.95,
+                    start=offset + start, end=offset + match.end(),
+                    source_ref=f"utterance:{utterance.utterance_id}",
+                ))
+                output.append(QuoteBoundary(
+                    utterance.utterance_id, offset + start, offset + match.end(),
+                    opening, closing, (ev,),
+                ))
+    return sorted(output, key=lambda item: (item.start, item.end))
+
+
+def compose_document(utterances: Sequence[UtteranceMeaning], *,
+                     document_id: str = "document") -> DocumentMeaning:
+    """Compose utterance graphs into a document graph with candidate-only links."""
+    items = tuple(utterances)
+    if not items:
+        raise ValueError("document composition requires at least one utterance")
+    if len({item.utterance_id for item in items}) != len(items):
+        raise ValueError("utterance IDs must be unique within a document")
+    text_parts, offsets, cursor = [], {}, 0
+    for item in items:
+        offsets[item.utterance_id] = cursor
+        text_parts.append(item.text)
+        cursor += len(item.text) + 1
+    document_text = "\n".join(text_parts)
+    evidence: list[MeaningEvidence] = []
+    clauses: list[ClauseNode] = []
+    acts, quotes = [], []
+    for item in items:
+        base = offsets[item.utterance_id]
+        clauses.extend(_clause_nodes(item, evidence, base))
+        acts.append(_speech_act(item, evidence, base))
+        quotes.extend(_quote_boundaries(item, evidence, base))
+
+    references: list[DiscourseReference] = []
+    prior: list[tuple[int, UtteranceMeaning, object]] = []
+    global_index = 0
+    for utterance in items:
+        current_mentions = sorted(utterance.mentions, key=lambda m: (m.start, m.end))
+        for mention in current_mentions:
+            pronoun = mention.surface.casefold()
+            if pronoun not in _PRONOUNS or mention.mention_type == "predicate":
+                continue
+            candidates = []
+            for prior_index, prior_utterance, prior_mention in prior:
+                if getattr(prior_mention, "mention_type", "") == "predicate":
+                    continue
+                surface = prior_mention.surface.casefold()
+                if pronoun in _PLURAL_PRONOUNS and not (
+                    surface.endswith("s") or " and " in surface
+                ):
+                    # Do not invent plural agreement from an arbitrary singular.
+                    continue
+                distance = global_index - prior_index
+                score = 1.0 / (1.0 + 0.18 * distance)
+                candidates.append((score, prior_utterance, prior_mention))
+            candidates.sort(key=lambda row: (-row[0], row[1].utterance_id,
+                                             row[2].start, row[2].mention_id))
+            for rank, (score, target_u, target_m) in enumerate(candidates[:5], 1):
+                source_ev = _id("evidence-coref-source", utterance.utterance_id,
+                                mention.mention_id, target_u.utterance_id,
+                                target_m.mention_id)
+                evidence.append(MeaningEvidence(
+                    evidence_id=source_ev, kind="anaphora_candidate",
+                    value=f"pronoun={pronoun};rank={rank};antecedent_not_selected",
+                    source="WISE.DocumentComposition.v1", confidence=score,
+                    start=offsets[utterance.utterance_id] + mention.start,
+                    end=offsets[utterance.utterance_id] + mention.end,
+                    source_ref=f"mention:{mention.mention_id}",
+                ))
+                references.append(DiscourseReference(
+                    link_id=_id("discourse-candidate", utterance.utterance_id,
+                                mention.mention_id, target_u.utterance_id,
+                                target_m.mention_id),
+                    source_utterance_id=utterance.utterance_id,
+                    source_mention_id=mention.mention_id,
+                    target_utterance_id=target_u.utterance_id,
+                    target_mention_id=target_m.mention_id,
+                    relation="anaphora_candidate", rank=rank,
+                    confidence=round(score, 6), evidence_ids=(source_ev,),
+                ))
+            if not candidates:
+                unresolved_id = _id("evidence-coref-unresolved",
+                                    utterance.utterance_id, mention.mention_id)
+                evidence.append(MeaningEvidence(
+                    evidence_id=unresolved_id, kind="unresolved_anaphora",
+                    value=f"pronoun={pronoun};no_supported_prior_antecedent",
+                    source="WISE.DocumentComposition.v1", confidence=0.0,
+                    start=offsets[utterance.utterance_id] + mention.start,
+                    end=offsets[utterance.utterance_id] + mention.end,
+                    source_ref=f"mention:{mention.mention_id}",
+                ))
+        for mention in current_mentions:
+            if mention.mention_type != "predicate":
+                prior.append((global_index, utterance, mention))
+                global_index += 1
+
+    return DocumentMeaning(
+        document_id=document_id, text=document_text, utterances=items,
+        clauses=tuple(clauses), discourse_references=tuple(references),
+        speech_acts=tuple(acts), quote_boundaries=tuple(quotes),
+        evidence=tuple(evidence),
+    )
