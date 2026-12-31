@@ -1,0 +1,67 @@
+name: WISE semantic training curriculum v0.1
+
+on:
+  push:
+    branches:
+      - research/semantic-training-curriculum-v0.1
+    paths:
+      - ".github/workflows/wise-n-semantic-training-v01.yml"
+      - "wise_n/semantic_training/**"
+      - "tests/test_semantic_training.py"
+      - "benchmarks/semantic_training_v01.py"
+      - "docs/WISE-N-semantic-training-curriculum-v0.1.md"
+      - "README.md"
+      - "requirements.txt"
+  pull_request:
+    branches:
+      - development
+    paths:
+      - ".github/workflows/wise-n-semantic-training-v01.yml"
+      - "wise_n/semantic_training/**"
+      - "tests/test_semantic_training.py"
+      - "benchmarks/semantic_training_v01.py"
+      - "docs/WISE-N-semantic-training-curriculum-v0.1.md"
+      - "README.md"
+      - "requirements.txt"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wise-semantic-training-v01-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  semantic-training:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      PYTHONHASHSEED: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install project test dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Run the full repository regression suite
+        run: |
+          ulimit -v 2097152
+          python -m pytest -q
+      - name: Run semantic-training sample-efficiency smoke benchmark
+        run: |
+          ulimit -v 2097152
+          python -m benchmarks.semantic_training_v01 --output results/semantic_training_smoke.json
+      - name: Upload aggregate smoke metrics
+        uses: actions/upload-artifact@v4
+        with:
+          name: wise-semantic-training-v01-smoke-report
+          path: results/semantic_training_smoke.json
+          if-no-files-found: error
+          retention-days: 90
