@@ -761,6 +761,16 @@ def test_with_gerund_clause_can_be_an_adverbial_candidate():
         and item.target_event_id == "e-test"
         for item in document.clause_links
     )
+    link = next(
+        item for item in document.clause_links
+        if item.relation == "adverbial_clause_candidate" and item.marker == "with"
+    )
+    evidence_kinds = {
+        item.kind for item in document.evidence
+        if item.evidence_id in link.evidence_ids
+    }
+    assert "explicit_embedded_subject" in evidence_kinds
+    assert link.confidence >= 0.54
 
 
 def test_reduced_relative_attaches_to_later_matrix_event_when_predicate_is_gerund_taker():
