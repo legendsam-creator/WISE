@@ -10,14 +10,19 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Iterable
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from benchmarks.evaluate_grammar_chart_parser_v1 import load_archive
-from wise_n.grammar_chart_parser_v1 import GrammarChartParser
+from wise_n.grammar_chart_parser_v1 import (
+    START_SYMBOL,
+    GrammarChartParser,
+    category,
+    projected_gold_spans,
+)
 from wise_n.grammar_composition_v1 import build_grammar_attachment_forest
 from wise_n.linguistic_transfer_v17 import (
     LINGUISTIC_TRANSFER_SCHEMA,
@@ -123,12 +128,90 @@ def evaluate_validation(
     gold_by_family = {name: set() for name in FAMILY_RELATIONS}
     metadata = {}
     complete = truncated = top_k_pruned = budget_exhausted = 0
+    span_groups = {
+        name: {
+            "sentences": 0,
+            "gold": set(),
+            "best": set(),
+            "forest": set(),
+            "retained_correct_not_in_best": 0,
+            "top_root_categories": Counter(),
+            "all_root_categories": Counter(),
+            "root_score_margins": [],
+        }
+        for name in ("complete", "incomplete")
+    }
+    root_gold_sentences = root_predictions = 0
+    root_top_correct = root_candidate_correct = 0
+    root_confusion = defaultdict(Counter)
 
     for sentence in rows:
         metadata[sentence.sentence_id] = {
             "document_id": sentence.document_id,
         }
         forest = parser.parse(sentence.tokens)
+        status = "complete" if forest.complete else "incomplete"
+        span_group = span_groups[status]
+        span_group["sentences"] += 1
+
+        gold_spans = projected_gold_spans(sentence)
+        forest_spans = forest.spans()
+        best_spans = forest.best_spans() if forest.complete else frozenset()
+        span_group["gold"].update(
+            (sentence.sentence_id, start, end, label)
+            for start, end, label in gold_spans
+        )
+        span_group["forest"].update(
+            (sentence.sentence_id, start, end, label)
+            for start, end, label in forest_spans
+        )
+        span_group["best"].update(
+            (sentence.sentence_id, start, end, label)
+            for start, end, label in best_spans
+        )
+        if forest.complete:
+            span_group["retained_correct_not_in_best"] += len(
+                (gold_spans & forest_spans) - best_spans
+            )
+
+        by_id = {item.alternative_id: item for item in forest.alternatives}
+        root_items = [
+            by_id[item_id] for item_id in forest.roots if item_id in by_id
+        ]
+        root_categories = []
+        for root_item in root_items:
+            child = root_item.left or by_id.get(root_item.left_id or "")
+            if child is not None:
+                root_categories.append(child.symbol)
+        if root_categories:
+            span_group["top_root_categories"][root_categories[0]] += 1
+            span_group["all_root_categories"].update(root_categories)
+        if len(root_items) > 1:
+            span_group["root_score_margins"].append(
+                root_items[0].score - root_items[1].score
+            )
+
+        gold_root_positions = [
+            index for index, head in enumerate(sentence.heads)
+            if head < 0 or head >= len(sentence.tokens)
+        ]
+        if len(gold_root_positions) == 1:
+            root_gold_sentences += 1
+            gold_root = gold_root_positions[0]
+            gold_root_category = category(
+                sentence.pos[gold_root],
+                sentence.dependency_relations[gold_root],
+                True,
+            )
+            if forest.complete:
+                root_predictions += 1
+                predicted_root = root_categories[0] if root_categories else None
+                root_confusion[gold_root_category][predicted_root or "<missing>"] += 1
+                root_top_correct += int(predicted_root == gold_root_category)
+                root_candidate_correct += int(
+                    gold_root_category in set(root_categories)
+                )
+
         complete += int(forest.complete)
         truncated += int(forest.truncated)
         top_k_pruned += int(forest.top_k_pruned)
@@ -156,6 +239,81 @@ def evaluate_validation(
             gold_by_family[family].add((
                 sentence.sentence_id, governor, dependent, relation,
             ))
+
+    span_diagnostics = {}
+    for status, group in span_groups.items():
+        gold = group["gold"]
+        best = group["best"]
+        candidates = group["forest"]
+        labels = sorted({item[3] for item in gold | best | candidates})
+        per_label_best = {}
+        per_label_candidates = {}
+        for label in labels:
+            gold_label = {item for item in gold if item[3] == label}
+            best_label = {item for item in best if item[3] == label}
+            candidate_label = {item for item in candidates if item[3] == label}
+            per_label_best[label] = _metrics(best_label, gold_label)
+            per_label_candidates[label] = _metrics(candidate_label, gold_label)
+        margins = group["root_score_margins"]
+        span_diagnostics[status] = {
+            "sentences": group["sentences"],
+            "best_parse_span_metrics": _metrics(best, gold),
+            "packed_forest_candidate_span_metrics": _metrics(candidates, gold),
+            "per_label_best_parse_span_metrics": per_label_best,
+            "per_label_packed_forest_candidate_span_metrics": per_label_candidates,
+            "retained_correct_not_in_best_total": (
+                group["retained_correct_not_in_best"]
+            ),
+            "top_root_category_counts": dict(sorted(
+                group["top_root_categories"].items()
+            )),
+            "all_retained_root_category_counts": dict(sorted(
+                group["all_root_categories"].items()
+            )),
+            "mean_top_vs_second_root_score_margin": (
+                sum(margins) / len(margins) if margins else None
+            ),
+        }
+
+    root_model = parser.summary()
+    root_and_span_diagnostics = {
+        "annotation_boundary": (
+            "Root categories are evaluated against the unique MASC dependency root. "
+            "Phrase spans are contiguous dependency-subtree projections, not "
+            "independent constituency annotations. Packed-forest recall is "
+            "candidate coverage, not a complete-parse oracle."
+        ),
+        "training_root_model": {
+            "start_symbol": START_SYMBOL,
+            "start_category_counts": dict(sorted(parser.start_counts.items())),
+            "start_rule_probabilities": root_model["start_rule_probabilities"],
+            "single_root_training_sentences": root_model["single_root_training_sentences"],
+            "rootless_training_sentences": root_model["rootless_training_sentences"],
+            "multi_root_training_sentences": root_model["multi_root_training_sentences"],
+            "accepted_root_categories": sorted(parser.start_by_symbol),
+            "research_search_unbounded": root_model["research_search_unbounded"],
+        },
+        "validation_root_category": {
+            "gold_unique_root_sentences": root_gold_sentences,
+            "complete_root_predictions": root_predictions,
+            "top_category_correct": root_top_correct,
+            "top_category_accuracy": (
+                root_top_correct / root_predictions if root_predictions else 0.0
+            ),
+            "candidate_category_hits": root_candidate_correct,
+            "candidate_category_recall": (
+                root_candidate_correct / root_predictions if root_predictions else 0.0
+            ),
+            "complete_root_prediction_coverage": (
+                root_predictions / root_gold_sentences if root_gold_sentences else 0.0
+            ),
+            "confusion": {
+                gold: dict(sorted(predicted.items()))
+                for gold, predicted in sorted(root_confusion.items())
+            },
+        },
+        "span_ranking_by_parse_status": span_diagnostics,
+    }
 
     result = {}
     for family in FAMILY_RELATIONS:
@@ -194,6 +352,7 @@ def evaluate_validation(
         "raw_text_or_token_surfaces_in_report": False,
         "source_token_indices_are_zero_based": True,
         "parser": parser.summary(),
+        "root_and_span_diagnostics": root_and_span_diagnostics,
         "documents": {
             "training_documents": len(training_documents),
             "validation_documents": len(validation_documents),
