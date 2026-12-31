@@ -564,3 +564,18 @@ def test_generated_sentence_graph_passes_evidence_reasoner_without_promoting_rol
     assert not any(item.predicate == "semantic_role" for item in result.derived_facts)
     assert all(item.evidence_ids for item in result.derived_facts)
     assert all(item.evidence for item in result.derived_facts)
+
+
+def test_content_free_utterance_does_not_emit_orphan_model_snapshot_evidence():
+    from wise_n.utterance_rulebook_v1 import UtteranceRuleReasoner
+
+    meaning = build_utterance_meaning_v2("", _analyzer(_graph()))
+    result = UtteranceRuleReasoner().reason(meaning)
+
+    assert meaning.mentions == ()
+    assert meaning.predicates == ()
+    assert meaning.events == ()
+    assert meaning.evidence == ()
+    assert result.evidence_audit.orphan_evidence_ids == ()
+    assert result.evidence_audit.input_evidence_count == 0
+    assert result.executable is False
