@@ -205,6 +205,7 @@ class PredicateRoleCandidate:
     support_documents: int
     support_evidence_refs: tuple[str, ...] = ()
     match_level: str = "exact"
+    support_participant_pos: tuple[str, ...] = ()
 
 
 class PredicateRoleFrameLearner:
@@ -326,15 +327,27 @@ class PredicateRoleFrameLearner:
             counts = Counter()
             documents_by_label = defaultdict(set)
             references_by_label = defaultdict(set)
+            pos_by_label = defaultdict(set)
             for source_key in source_keys:
                 for label, count in self._counts.get(source_key, {}).items():
                     counts[label] += count
                     documents_by_label[label].update(self._documents[source_key][label])
                     references_by_label[label].update(self._evidence_refs[source_key][label])
+                    pos_by_label[label].add(source_key[2])
             rows = []
+            minimum_documents = (
+                self.min_support_documents
+                if match_level == "exact"
+                else max(3, self.min_support_documents)
+            )
+            minimum_pos_tags = 1 if match_level == "exact" else 2
             for (roleset, role), count in counts.items():
                 documents = len(documents_by_label[(roleset, role)])
-                if documents < self.min_support_documents:
+                participant_pos = tuple(sorted(pos_by_label[(roleset, role)]))
+                if (
+                    documents < minimum_documents
+                    or len(participant_pos) < minimum_pos_tags
+                ):
                     continue
                 rows.append(PredicateRoleCandidate(
                     lemma=key[0], roleset=roleset, role=role,
@@ -342,6 +355,7 @@ class PredicateRoleFrameLearner:
                     support_count=count, support_documents=documents,
                     support_evidence_refs=tuple(sorted(references_by_label[(roleset, role)])),
                     match_level=match_level,
+                    support_participant_pos=participant_pos,
                 ))
             rows.sort(key=lambda item: (
                 -item.support_documents, -item.support_count, item.roleset, item.role
@@ -478,6 +492,8 @@ class PredicateRoleFrameLearner:
             "training_examples": self.training_examples,
             "predicate_relation_patterns": len(self._counts),
             "minimum_support_documents": self.min_support_documents,
+            "pos_backoff_minimum_support_documents": max(3, self.min_support_documents),
+            "pos_backoff_minimum_distinct_participant_upos": 2,
             "max_candidates": self.max_candidates,
         }
 
@@ -1354,6 +1370,7 @@ def build_utterance_meaning_v2(
                         f"support_count={candidate.support_count};"
                         f"support_documents={candidate.support_documents};"
                         f"participant_pos_match={candidate.match_level};"
+                        f"participant_pos_support={','.join(candidate.support_participant_pos)};"
                         f"grammatical_relation={candidate.grammatical_relation}",
                         "MASC-CONLL/CoNLL-2008 training split",
                         token=child,

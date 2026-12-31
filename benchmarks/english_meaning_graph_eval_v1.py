@@ -14,7 +14,7 @@ import json
 import resource
 import time
 import zipfile
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path, PurePosixPath
 from typing import Iterable
 
@@ -522,6 +522,8 @@ def evaluate_masc(
     predicted_predicates: set = set()
     gold_attachments: set = set()
     predicted_attachments: set = set()
+    gold_attachments_by_relation: dict[str, set] = defaultdict(set)
+    predicted_attachments_by_relation: dict[str, set] = defaultdict(set)
     gold_roles: set = set()
     predicted_roles: set = set()
     train_lemmas = {
@@ -622,6 +624,10 @@ def evaluate_masc(
         predicted_predicates.update(pred)
         gold_attachments.update(local_gold_attachments)
         predicted_attachments.update(attach)
+        for item in local_gold_attachments:
+            gold_attachments_by_relation[item[2]].add(item)
+        for item in attach:
+            predicted_attachments_by_relation[item[2]].add(item)
         gold_roles.update(local_gold_roles)
         predicted_roles.update(roles)
         unseen_indices = {
@@ -663,6 +669,15 @@ def evaluate_masc(
         "test_sentences": per_sentence,
         "predicate_anchors": _scores(gold_predicates, predicted_predicates),
         "grammatical_argument_attachment": _scores(gold_attachments, predicted_attachments),
+        "grammatical_argument_attachment_by_relation": {
+            relation: _scores(
+                gold_attachments_by_relation.get(relation, set()),
+                predicted_attachments_by_relation.get(relation, set()),
+            )
+            for relation in sorted(
+                set(gold_attachments_by_relation) | set(predicted_attachments_by_relation)
+            )
+        },
         "predicate_specific_role_candidates": _scores(gold_roles, predicted_roles),
         "unseen_predicate_lemmas": {
             "count": len(unseen_predicate_lemmas),

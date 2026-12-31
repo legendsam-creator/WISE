@@ -298,20 +298,27 @@ def test_predicate_relation_pos_backoff_is_document_counted_and_exportable():
         lemma="repair", roleset="repair.01", role="ARG1",
         grammatical_relation="obj", participant_upos="PROPN", document_id="doc-b",
     )
+    # Two documents are insufficient for a cross-POS generalization.
+    assert learner.candidates("repair", "obj", "PRON") == ()
+    learner.observe(
+        lemma="repair", roleset="repair.01", role="ARG1",
+        grammatical_relation="obj", participant_upos="NOUN", document_id="doc-c",
+    )
     candidates = learner.candidates("repair", "obj", "PRON")
     assert len(candidates) == 1
     assert candidates[0].role == "ARG1"
     assert candidates[0].match_level == "predicate_relation_backoff"
     assert candidates[0].participant_upos == "ANY"
-    assert candidates[0].support_documents == 2
-    assert len(candidates[0].support_evidence_refs) == 2
+    assert candidates[0].support_documents == 3
+    assert candidates[0].support_participant_pos == ("NOUN", "PROPN")
+    assert len(candidates[0].support_evidence_refs) == 3
     assert learner.candidates("invent", "obj", "PRON") == ()
 
     compact = learner.to_compact_dict()
     assert "doc-a" not in repr(compact) and "doc-b" not in repr(compact)
     restored = PredicateRoleFrameLearner.from_compact_dict(compact)
     assert restored.candidates("repair", "obj", "PRON") == candidates
-    assert restored.summary()["training_documents"] == 2
+    assert restored.summary()["training_documents"] == 3
 
     corrupted = dict(compact)
     corrupted["frames"] = [dict(compact["frames"][0])]
