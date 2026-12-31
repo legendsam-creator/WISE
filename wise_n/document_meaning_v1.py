@@ -759,7 +759,8 @@ def compose_document(utterances: Sequence[UtteranceMeaning], *,
                             f"target_role={role};same_paragraph={str(same_paragraph).lower()};"
                             f"paragraph_distance={paragraph_distance};focus={focus_kind};"
                             f"rank_features={','.join(f'{name}:{features[name]:.6f}' for name in CANDIDATE_RANKER_FEATURES)};"
-                            f"priority_score={score:.6f};not_a_probability;antecedent_not_selected"
+                            f"priority_score={score:.6f};ranker={ranker_label};"
+                            f"not_a_probability;antecedent_not_selected"
                         ),
                         source="WISE.DocumentComposition.v1", confidence=score,
                         start=offsets[utterance.utterance_id] + mention.start,
