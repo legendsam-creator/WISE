@@ -862,3 +862,126 @@ def test_coordination_abstains_when_events_have_only_object_arguments():
         for candidate in candidates
         for evidence in document.evidence
     )
+
+
+
+def test_coordination_does_not_cross_into_a_when_clause_from_an_including_supplement():
+    # Contrast from GUM_academic_exposure-7: the nearest annotated events in
+    # this reduced graph are "including" and "stops", but "and" is inside the
+    # when-clause rather than coordinating those two predicates.
+    text = "The scenario includes situations, including when one studies and then stops taking classes."
+    meaning = _meaning(
+        "u-gum-including-when-coordination",
+        text,
+        unresolved_mentions=(("m-scenario-including", "scenario"), ("m-classes-stops", "classes")),
+        event_specs=(
+            ("e-including-supplement", "include", "includes", (("m-scenario-including", "nsubj"),), "asserted"),
+            ("e-stops-in-when", "stop", "stops", (("m-classes-stops", "obj"),), "asserted"),
+        ),
+    )
+    document = compose_document([meaning], token_sequences=[_tokens(text)])
+
+    assert not any(
+        item.relation == "coordinate_clause_candidate"
+        and {item.source_event_id, item.target_event_id}
+        == {"e-including-supplement", "e-stops-in-when"}
+        for item in document.clause_links
+    )
+
+
+def test_coordination_does_not_link_matrix_verb_to_participle_inside_or_noun_list():
+    # Contrast from GUM_academic_exposure-12: "or" enumerates research types;
+    # "acquired by children" modifies the final noun phrase.
+    text = "We do not consider case studies, observational data, or research on L2s acquired by children."
+    meaning = _meaning(
+        "u-gum-or-nominal-list-relative",
+        text,
+        unresolved_mentions=(("m-we-consider", "We"), ("m-case-studies", "case studies"),
+                             ("m-research", "research"), ("m-l2s", "L2s"),
+                             ("m-children", "children")),
+        event_specs=(
+            ("e-consider-list", "consider", "consider", (("m-case-studies", "obj"),), "asserted"),
+            ("e-acquired-relative", "acquire", "acquired",
+             (("m-l2s", "nsubj"), ("m-children", "obl")), "asserted"),
+        ),
+    )
+    document = compose_document([meaning], token_sequences=[_tokens(text)])
+
+    assert not any(
+        item.relation == "coordinate_clause_candidate"
+        and item.marker == "or"
+        for item in document.clause_links
+    )
+
+
+def test_reduced_relative_attaches_underlying_participle_to_its_nominal_antecedent():
+    # Contrast from GUM_academic_exposure-2: "underlying" modifies
+    # "mechanisms"; it is not an independent matrix clause.
+    text = "The study provided insight into the neurocognitive mechanisms underlying learning."
+    meaning = _meaning(
+        "u-gum-underlying-mechanisms",
+        text,
+        unresolved_mentions=(("m-study-underlying", "study"),
+                             ("m-mechanisms-underlying", "mechanisms")),
+        event_specs=(
+            ("e-provided-insight", "provide", "provided",
+             (("m-study-underlying", "nsubj"), ("m-mechanisms-underlying", "obj")), "asserted"),
+            ("e-underlying", "underlie", "underlying",
+             (("m-mechanisms-underlying", "nsubj"),), "asserted"),
+        ),
+    )
+    document = compose_document([meaning], token_sequences=[_tokens(text)])
+
+    assert any(
+        item.relation == "relative_clause_candidate"
+        and item.source_event_id == "e-provided-insight"
+        and item.target_event_id == "e-underlying"
+        and item.confidence <= 0.42
+        for item in document.clause_links
+    )
+
+
+def test_reduced_relative_following_attaches_to_full_nominal_phrase_antecedent():
+    # Contrast from GUM_academic_exposure-11: "following adult L2 training"
+    # modifies the complete nominal phrase "a period of limited exposure".
+    text = "Researchers investigated a period of limited exposure following adult training."
+    meaning = _meaning(
+        "u-gum-following-period",
+        text,
+        unresolved_mentions=(("m-researchers-following", "Researchers"),
+                             ("m-period-following", "a period of limited exposure")),
+        event_specs=(
+            ("e-investigated-period", "investigate", "investigated",
+             (("m-researchers-following", "nsubj"), ("m-period-following", "obj")), "asserted"),
+            ("e-following-period", "follow", "following",
+             (("m-period-following", "nsubj"),), "asserted"),
+        ),
+    )
+    document = compose_document([meaning], token_sequences=[_tokens(text)])
+
+    assert any(
+        item.relation == "relative_clause_candidate"
+        and item.source_event_id == "e-investigated-period"
+        and item.target_event_id == "e-following-period"
+        for item in document.clause_links
+    )
+
+
+def test_prepositional_with_nominal_phrase_is_not_an_adverbial_clause():
+    text = "The measures were compared, with one study as an example."
+    meaning = _meaning(
+        "u-with-nominal-example",
+        text,
+        unresolved_mentions=(("m-measures-with-nominal", "measures"),
+                             ("m-study-with-nominal", "one study")),
+        event_specs=(
+            ("e-compare-with-nominal", "compare", "compared",
+             (("m-measures-with-nominal", "nsubj"),), "asserted"),
+        ),
+    )
+    document = compose_document([meaning], token_sequences=[_tokens(text)])
+
+    assert not any(
+        item.relation == "adverbial_clause_candidate" and item.marker == "with"
+        for item in document.clause_links
+    )
