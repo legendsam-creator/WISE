@@ -724,6 +724,7 @@ def run(
 
     masc_archive_diagnostics: dict = {}
     sentences = _load_masc_archive(masc_archive, masc_archive_diagnostics)
+    masc_sentence_count = len(sentences)
     record_peak("after_masc_archive_load")
 
     semcor_splits, semcor_model_stats, semcor_train_lemmas = (
@@ -733,6 +734,7 @@ def run(
     ud_sentences = read_conllu(ud_train)
     if not ud_sentences:
         raise ValueError("pinned UD English Web Treebank training split is empty")
+    ud_training_sentence_count = len(ud_sentences)
     graph = WordNetLexicalGraph.from_gwn_lmf(
         wordnet_path, expected_version="2026"
     )
@@ -773,10 +775,10 @@ def run(
     return {
         "schema": SCHEMA,
         "resources": {
-            "ud_training_sentences": len(ud_sentences),
+            "ud_training_sentences": ud_training_sentence_count,
             "wordnet_release": graph.version,
             "wordnet_integrity": integrity,
-            "masc_sentences": len(sentences),
+            "masc_sentences": masc_sentence_count,
             "masc_archive_ingestion": masc_archive_diagnostics,
             "semcor_sense_annotations": semcor_model_stats["annotations"],
             "semcor_usable_examples": semcor_model_stats["usable_examples"],
