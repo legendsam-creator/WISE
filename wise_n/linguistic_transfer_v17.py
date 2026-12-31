@@ -1088,11 +1088,6 @@ class EnglishLinguisticTransfer:
                 if tokens[index].upos == "PUNCT" and tokens[index].surface in hard_punctuation:
                     sentence_start = index + 1
                     break
-            if nearest_verb(sentence_start, connector_index, reverse=True) is not None:
-                # Do not confuse coordinated participants with clauses such
-                # as "Nora repaired it and Milo tested it".
-                continue
-
             sentence_end = next(
                 (
                     index for index in range(right_nominal + 1, len(tokens))
@@ -1101,6 +1096,26 @@ class EnglishLinguisticTransfer:
                 ),
                 len(tokens),
             )
+            preceding_verb = nearest_verb(
+                sentence_start, left_nominal, reverse=True
+            )
+            if preceding_verb is not None:
+                # A postverbal nominal pair can share an object relation,
+                # provided the second conjunct is not the subject of another
+                # predicate (for example, "Nora repairs engine and machine").
+                if nearest_verb(right_nominal + 1, sentence_end) is not None:
+                    continue
+                direct = arguments.get((preceding_verb, left_nominal, "obj"))
+                if direct is not None:
+                    arguments[(preceding_verb, right_nominal, "obj")] = ArgumentHypothesis(
+                        preceding_verb,
+                        right_nominal,
+                        "obj",
+                        max(0.42, direct.confidence * 0.90),
+                        "nominal_coordination_shared_argument",
+                    )
+                continue
+
             shared_verb = nearest_verb(right_nominal + 1, sentence_end)
             if shared_verb is None:
                 continue
@@ -1112,7 +1127,7 @@ class EnglishLinguisticTransfer:
                 left_nominal,
                 "nsubj",
                 max(0.42, direct.confidence * 0.90),
-                "nominal_coordination_shared_role",
+                "nominal_coordination_shared_argument",
             )
 
         return tuple(sorted(
