@@ -121,6 +121,43 @@ def test_masc_conll_preserves_roleset_and_predicate_specific_apred_labels():
     assert any(not x.target["attached"] for x in arcs)
 
 
+def test_masc_conll_accepts_predicate_free_sentences_and_pads_omitted_apred():
+    def base(i, form, lemma, penn, head, deprel, fillpred="_", pred="_"):
+        return [
+            str(i), form, lemma, lemma, penn, penn, "_", "_",
+            str(head), str(head), deprel, deprel, fillpred, pred,
+        ]
+
+    # A sentence without semantic predicates contains only the 14 fixed fields.
+    plain = [
+        base(1, "Ruth", "Ruth", "NNP", 2, "SBJ"),
+        base(2, "arrived", "arrive", "VBD", 0, "ROOT"),
+    ]
+    # In this sentence, the last token has no trailing APRED field in the file.
+    with_predicate = [
+        base(1, "Ruth", "Ruth", "NNP", 2, "SBJ") + ["A0"],
+        base(2, "gave", "give", "VBD", 0, "ROOT", "Y", "give.01") + ["V"],
+        base(3, "books", "book", "NNS", 2, "OBJ"),
+    ]
+    text = "\n".join(
+        ["# sent_id = no-predicate"] +
+        ["\t".join(row) for row in plain] +
+        ["", "# sent_id = one-predicate"] +
+        ["\t".join(row) for row in with_predicate] +
+        [""]
+    )
+    rows = masc_conll2008_experiences(
+        text, document_id="masc-variable-width", split="train",
+    )
+    role_rows = [x for x in rows if x.objective == "masc_predicate_role"]
+    attachment_rows = [
+        x for x in rows if x.objective == "masc_dependency_attachment"
+    ]
+    assert len(role_rows) == 1
+    assert role_rows[0].target == {"roleset": "give.01", "role": "A0"}
+    assert attachment_rows
+
+
 def _write_gum_doc(root: Path, doc_id: str):
     tsv = root / "_build" / "src" / "tsv"
     xml = root / "_build" / "src" / "xml"

@@ -256,15 +256,25 @@ def masc_conll2008_experiences(
         nonlocal current
         if not current:
             return
-        width = len(current[0])
-        if width < 15 or any(len(row) != width for row in current):
-            raise ValueError("MASC CoNLL requires 14 fixed columns and aligned APRED columns")
+        # CoNLL-2008 has 14 structural columns followed by one APRED
+        # column per predicate. MASC exports may omit trailing empty APRED
+        # fields, and predicate-free sentences legitimately have 14 columns.
+        if any(len(row) < 14 for row in current):
+            raise ValueError("MASC CoNLL row is missing one of the 14 structural columns")
         predicates = [
             (i, row[13]) for i, row in enumerate(current)
             if row[12] == "Y"
         ]
         if any(not roleset or roleset == "_" for _, roleset in predicates):
             raise ValueError("MASC predicate is missing its roleset")
+        required_width = 14 + len(predicates)
+        observed_width = max(len(row) for row in current)
+        if observed_width > required_width:
+            raise ValueError("MASC row has more APRED columns than declared predicates")
+        if len(predicates) and observed_width < required_width:
+            raise ValueError("MASC predicate sentence is missing one or more APRED columns")
+        for row in current:
+            row.extend(["_"] * (required_width - len(row)))
         arc_rows = []
         for row in current:
             try:
