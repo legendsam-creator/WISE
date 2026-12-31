@@ -1,94 +1,117 @@
 # WISE grammar chart parser v1
 
-**Status:** initial PCFG chart-parser research gate; validation-only tuning until freeze. This branch is stacked on
-`research/compositional-parser-v1`; it is not merged into development.
+**Status:** grammar-chart research branch, stacked on
+`research/compositional-parser-v1`; draft and unmerged. The branch is not
+merged into `development`.
 
-## What is implemented
+## Root and constituent category model
 
-- A probabilistic context-free grammar is induced from training-only MASC-CONLL
-  dependency trees.
+The parser now distinguishes sentence roots from ordinary constituents.
+
+- Grammar induction learns sentence-level productions such as
+  `START -> S`, `START -> FRAG_NP`, and `START -> FRAG_ADJP` from
+  single-root training documents. Each start-production probability is its
+  training frequency divided by the number of eligible training sentences.
+- A full-span chart item is a complete parse only when it is licensed by one
+  of these learned start productions. A full-span NP, VP, or other phrase does
+  not become a sentence merely because it covers all tokens.
+- Verbal and auxiliary dependency roots map to clause category `S`.
+  Non-verbal sentence roots become typed fragments, for example
+  `FRAG_NP`, `FRAG_ADJP`, or `FRAG_ADVP`. This preserves legitimate
+  non-clausal utterances without treating `FRAG` as a universal fallback.
+- Constituent types are head-driven and explicit: NP, VP, ADJP, ADVP, PP, DP,
+  NUMP, CONJP, CP, PARTP, INTJP, PUNCTP, and XP. Clausal dependency relations
+  such as ccomp, xcomp, csubj, advcl, acl, and parataxis project to S.
+- Grammatical function remains represented on dependent symbols (for example
+  `NP|nsubj`, `NP|obj`, `PP|obl`, and `S|xcomp`). The base constituent
+  category and its dependency function therefore remain distinguishable.
+- Training sentences with no root or multiple dependency roots are counted
+  separately and do not contribute a fabricated single-root start rule.
+
+The start-symbol prior is added to the inside score when a full-span child is
+wrapped in `START`. Root alternatives are consequently ranked under an
+explicit sentence-level model rather than by comparing unrelated phrase
+categories with no root prior.
+
+## Grammar and chart
+
+- A probabilistic context-free grammar is induced only from training documents
+  in MASC-CONLL dependency trees.
 - Dependency subtrees are converted into contiguous phrase-span projections.
   Non-projective/discontinuous subtrees are excluded rather than coerced into
   false contiguous constituents.
-- Variable-length productions are binarized and parsed with a CKY chart.
+- Variable-length productions are binarized with lexical-head direction
+  propagated through the binary chart.
 - Lexical POS alternatives are retained; unseen forms receive bounded
-  corpus-prior POS alternatives instead of a forced single tag.
-- Each chart cell retains up to K alternatives per nonterminal, and a global
-  `max_chart_items` budget (default 250,000) caps every admitted packed node,
-  including nodes later evicted from a cell but still referenced by a parent.
-  Structural duplicate checks avoid repeated recursive-repr hashing; parse-local
-  compact IDs replace SHA-256 construction for every alternative. Direct child
-  references preserve derivations after cell pruning. Complete forests expose
-  only nodes reachable from retained roots; when no complete root exists,
-  partial chart evidence remains available for high-recall candidate generation.
-  The truncation flag reports either per-cell pruning or global-budget exhaustion.
-- Transfer-analysis POS hypotheses can be combined with grammar lexical
-  alternatives through `parse_transfer`.
-- A separate coreference candidate generator uses chart-derived NP spans and
-  quotation boundaries to produce broad antecedent lists. It does not select
-  a link; its scores are ranking heuristics, not calibrated probabilities.
+  corpus-prior POS alternatives rather than a forced single tag.
+- Structural signatures deduplicate alternatives using a per-cell set instead
+  of rescanning cell contents.
+- The research parser defaults to exhaustive chart search: no per-cell top-K
+  cap, global packed-node cap, or sentence-length cap is applied unless a
+  caller explicitly supplies one. Optional bounds remain available for later
+  deployment profiling.
+- Complete forests expose derivations reachable from learned `START` roots.
+  When no complete root exists, partial chart evidence remains available for
+  candidate generation. Partial candidate coverage is not complete-parse
+  accuracy.
+- The CI research workflow does not impose an operating-system memory limit.
+  The 2 GiB constraint is a final-product deployment requirement and will be
+  enforced only in a separate runtime profiling/release gate after model
+  quality and representation are stabilized.
 
 ## Evaluation contract
 
-`benchmarks/evaluate_grammar_chart_parser_v1.py` loads the official
-MASC-CONLL archive, induces grammar only from train documents, and evaluates
-on the held-out validation documents by default. The reserved test split is
-not parsed by the chart parser or used for tuning. It reports complete-parse
-coverage, best-derivation span precision/recall/F1, packed-forest oracle span
-recall, truncation rate, and missed/extra phrase-label categories. It rejects
-train/evaluation document overlap. Reports contain aggregate diagnostics only.
+`benchmarks/diagnose_grammar_chart_ranking_v1.py` induces the grammar only
+from training documents and diagnoses held-out validation documents. It
+separates complete-parse ranking gaps from partial-chart candidate coverage,
+reports missed/extra span labels, winning root categories, start-rule priors,
+and root score margins. The reserved test split is not parsed or scored.
 
-`benchmarks/tune_grammar_chart_parser_v1.py` compares a fixed, documented grid
-of per-sentence packed-node budgets, beam sizes, and lexical/grammar score
-weights on a deterministic sample stratified across validation documents. It
-then evaluates the selected configuration over the full validation split.
-Selection prioritizes best-parse F1, then packed-forest recall, then fewer
-truncated sentences, then the smaller budget. This is development tuning, not
-an independent final result; the test split remains reserved.
+`benchmarks/evaluate_grammar_chart_parser_v1.py` reports complete-parse
+coverage, best-derivation span precision/recall/F1, packed-forest candidate
+span recall, truncation rates, and missed/extra phrase-label categories. It
+rejects train/evaluation document overlap.
 
 **Important annotation boundary:** MASC-CONLL provides human-annotated
 dependency trees and PropBank/NomBank argument spans, not independent
-constituency trees. The phrase-span target is therefore a deterministic
-projection of held-out human dependency annotations, not a separately
-annotated constituency benchmark. It measures whether the chart grammar
-recovers dependency-supported phrase groupings; it does not prove complete
-constituency understanding.
+constituency trees. The phrase-span target is a deterministic projection of
+held-out human dependency annotations, not a separately annotated
+constituency benchmark. It measures recovery of dependency-supported phrase
+groupings; it does not prove complete constituency understanding.
 
-The MASC-CONLL source does not contain coreference chains. The initial
-coreference candidate generator is therefore unit-tested only, not
-human-validated. It cannot be tuned against MASC or presented as measured
-coreference accuracy. A document-level corpus with explicit antecedent
-annotations must be acquired, split by document, and evaluated independently.
+The MASC-CONLL source does not contain coreference chains. The coreference
+candidate generator is therefore unit-tested only, not human-validated. A
+document-level corpus with explicit antecedent annotations is required before
+claiming coreference accuracy.
 
 ## Current limitations
 
-- The grammar is an induced PCFG over coarse phrase categories, not a complete
-  hand-authored English grammar or a lexicalized CCG/HPSG grammar.
-- POS candidate priors are corpus-derived; unseen-word ambiguity remains broad.
-- Dependency-projected phrase labels are coarse and inherit dependency
-  annotation limitations.
-- The parser currently scores phrase-span recovery. Predicate/argument
-  attachment and coreference need their own metrics and source-aligned gold.
-- Per-cell top-K pruning and the global packed-node budget are explicit. Oracle
-  coverage, top-K pruning rate, and global-budget exhaustion rate are reported
-  separately alongside best-parse metrics. Expected per-cell pruning is not
-  conflated with hitting the hard global node cap. Lexical and
-  grammar log-probability contributions have separately tunable weights; these
-  weights are selected only on validation data.
-- No test-set errors may be used to update grammar rules or thresholds. Rule
-  changes must be justified using training/development documents, followed by
-  one independent test evaluation.
+- The start prior is a maximum-likelihood category distribution over the
+  training corpus's observed single-root categories. It is a principled first
+  root model, not a complete model of clause mood, coordination, discourse
+  function, or ellipsis.
+- Head-driven phrase categories and grammatical-function features are induced
+  from the coarse UPOS and dependency labels available in MASC. They inherit
+  the source annotation's limitations and do not constitute a complete
+  hand-authored English grammar.
+- POS candidate priors for unseen forms are corpus-derived.
+- Predicate/argument attachment, scope, coordination, and coreference require
+  their own source-aligned gold and metrics.
+- The deployment profile has deliberately not been optimized yet. Once the
+  representation and ranking model are stable, benchmark peak memory and
+  latency under a 2 GiB device budget, then select explicit inference bounds
+  without weakening abstention or high-recall candidate generation.
 
 ## Next gates
 
-1. Run the validation-only budget/ranking sweep and inspect missed/extra span
-   categories and truncation by configuration.
-2. Use validation-only errors to improve grammar induction and attachment
-   hypotheses; preserve high-recall alternatives and abstention.
-3. Acquire a licensed, human-annotated document-level coreference corpus
-   (for example, GUM) and add quotation/speaker-aware evaluation before
-   promoting coreference heuristics.
-4. Add predicate-specific dependency attachment evaluation against held-out
-   MASC gold separately from phrase-span evaluation.
-5. Freeze the grammar, run the independent MASC test split exactly once, and
-   profile inference memory/runtime on long paragraphs.
+1. Inspect the full-resource validation results for the learned root and typed
+   category model, including the distribution of valid and invalid roots.
+2. Use validation errors to improve root-conditioned grammar/category
+   learning and relation-sensitive ranking.
+3. Preserve an unbounded research configuration while measuring memory,
+   runtime, alternative counts, and coverage.
+4. Acquire a licensed, human-annotated document-level coreference corpus and
+   add quote/speaker-aware evaluation.
+5. Freeze grammar/model selection before running the independent test split.
+6. Only then build and measure a separate production inference profile against
+   the 2 GiB device target.
