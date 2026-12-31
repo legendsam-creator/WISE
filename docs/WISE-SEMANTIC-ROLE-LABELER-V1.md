@@ -80,7 +80,7 @@ cross-domain transfer beyond MASC.
 
 ## Predicate-sense error diagnosis
 
-Run #? added validation-only aggregate diagnostics grouped by predicate
+Workflow run 52999998974 added validation-only aggregate diagnostics grouped by predicate
 lemma/roleset and dependency path. Gold rolesets were used only to group
 errors after prediction; they were not supplied to the role classifier.
 The reserved test split remained untouched.
