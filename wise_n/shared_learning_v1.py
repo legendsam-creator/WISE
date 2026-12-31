@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Iterable, Mapping, Protocol
 
 from .contextual_grounding_v10 import ContextualLexicon, LexicalEvidence
@@ -248,12 +248,7 @@ class PredicateRoleLearningAdapter:
 
 
 class MASCPropBankRoleLearningAdapter(PredicateRoleLearningAdapter):
-    """Contextual MASC role classifier with legacy frame-ambiguity diagnostics.
-
-    The frame learner is retained as an auditable support baseline. A separate
-    categorical head can use predicate/argument context to distinguish rolesets
-    instead of abstaining whenever more than one frame candidate survives.
-    """
+    """Factorized MASC PropBank learner: roleset first, then role within frame."""
 
     name = "masc-propbank-role-frames-v1"
     objective = "masc_predicate_role"
@@ -267,36 +262,81 @@ class MASCPropBankRoleLearningAdapter(PredicateRoleLearningAdapter):
             max_candidates=max_candidates,
         )
         self.classifier = SparseCategoricalCorpusAdapter(
-            name=self.name, objective=self.objective,
+            name=self.name + "-joint-baseline", objective=self.objective,
             min_support_documents=min_support_documents,
             min_confidence=min_confidence, min_margin=min_margin,
+        )
+        self.roleset_classifier = SparseCategoricalCorpusAdapter(
+            name=self.name + "-roleset", objective=self.objective,
+            min_support_documents=min_support_documents,
+            min_confidence=min_confidence, min_margin=min_margin,
+        )
+        self.min_confidence = min_confidence
+        self.min_margin = min_margin
+
+    @staticmethod
+    def _project(examples, field: str):
+        return tuple(
+            replace(item, target={field: item.target[field]})
+            for item in examples
         )
 
     def fit(self, examples: tuple[LearningExperience, ...]) -> dict[str, Any]:
         frame_model = super().fit(examples)
-        classifier_model = self.classifier.fit(examples)
+        joint_model = self.classifier.fit(examples)
+        roleset_model = self.roleset_classifier.fit(
+            self._project(examples, "roleset")
+        )
+        by_roleset: dict[str, list[LearningExperience]] = {}
+        for item in examples:
+            by_roleset.setdefault(str(item.target["roleset"]), []).append(item)
+        role_models = {
+            roleset: SparseCategoricalCorpusAdapter(
+                name=self.name + "-role-" + roleset,
+                objective=self.objective,
+                min_support_documents=self.min_support_documents,
+                min_confidence=self.min_confidence,
+                min_margin=self.min_margin,
+            ).fit(self._project(tuple(rows), "role"))
+            for roleset, rows in sorted(by_roleset.items())
+        }
         return {
             "frame_model": frame_model,
-            "classifier_model": classifier_model,
+            "joint_model": joint_model,
+            "roleset_model": roleset_model,
+            "role_models": role_models,
             "training_examples": len(examples),
             "training_documents": len({item.document_id for item in examples}),
+            "representation": "roleset_then_role_v1",
         }
 
     def predict(self, model: Mapping[str, Any], inputs: Mapping[str, Any]) -> dict | None:
-        prediction = self.classifier.predict(model["classifier_model"], inputs)
-        if not isinstance(prediction, Mapping):
+        roleset_prediction = SparseCategoricalCorpusAdapter.predict(
+            self.roleset_classifier, model["roleset_model"], inputs,
+        )
+        if roleset_prediction is None:
             return None
-        if not {"roleset", "role"}.issubset(prediction):
+        roleset = str(roleset_prediction["roleset"])
+        role_model = model["role_models"].get(roleset)
+        if role_model is None:
             return None
-        return {"roleset": str(prediction["roleset"]), "role": str(prediction["role"])}
+        role_prediction = SparseCategoricalCorpusAdapter.predict(
+            self.roleset_classifier, role_model, inputs,
+        )
+        if role_prediction is None:
+            return None
+        return {"roleset": roleset, "role": str(role_prediction["role"])}
 
     def fingerprint(self, model: Mapping[str, Any]) -> dict[str, Any]:
         return {
-            "schema": "WISE.MASCContextualPropBankRoleModel.v1",
+            "schema": "WISE.MASCFactorizedPropBankRoleModel.v1",
+            "representation": model["representation"],
             "frame_support_model": model["frame_model"].to_compact_dict(),
-            "contextual_classifier": self.classifier.fingerprint(
-                model["classifier_model"]
-            ),
+            "joint_baseline": self.classifier.fingerprint(model["joint_model"]),
+            "roleset_model": self.roleset_classifier.fingerprint(model["roleset_model"]),
+            "role_models": {
+                key: value for key, value in sorted(model["role_models"].items())
+            },
             "training_examples": int(model["training_examples"]),
             "training_documents": int(model["training_documents"]),
         }
@@ -307,8 +347,9 @@ class MASCPropBankRoleLearningAdapter(PredicateRoleLearningAdapter):
     ) -> dict[str, Any]:
         legacy_counts = {"zero": 0, "one": 0, "multiple": 0}
         legacy_unique_answered = legacy_unique_correct = 0
-        predictions = answered = correct = 0
-        vocabulary = set(model["classifier_model"].get("vocabulary", ()))
+        hierarchical_answered = hierarchical_correct = 0
+        joint_answered = joint_correct = 0
+        vocabulary = set(model["roleset_model"].get("vocabulary", ()))
         feature_occurrences = seen_feature_occurrences = 0
         for item in examples:
             candidates = model["frame_model"].candidates(
@@ -327,65 +368,83 @@ class MASCPropBankRoleLearningAdapter(PredicateRoleLearningAdapter):
             features = {str(value) for value in item.inputs.get("features", ())}
             feature_occurrences += len(features)
             seen_feature_occurrences += len(features.intersection(vocabulary))
-            prediction = self.classifier.predict(model["classifier_model"], item.inputs)
+            prediction = self.predict(model, item.inputs)
             if prediction is not None:
-                answered += 1
-                predictions += 1
-                if canonical_json(prediction) == canonical_json(item.target):
-                    correct += 1
-        total = len(examples)
-        classifier_model = model["classifier_model"]
-        label_counts = classifier_model.get("labels", {})
-        label_documents = classifier_model.get("documents", {})
-        support_histogram = {"one_document": 0, "two_to_four_documents": 0, "five_plus_documents": 0}
-        training_rolesets: set[str] = set()
-        training_roles: set[str] = set()
-        for encoded_label in label_counts:
-            label_value = json.loads(encoded_label)
-            if isinstance(label_value, Mapping):
-                if label_value.get("roleset"):
-                    training_rolesets.add(str(label_value["roleset"]))
-                if label_value.get("role"):
-                    training_roles.add(str(label_value["role"]))
-            support = int(label_documents.get(encoded_label, 0))
+                hierarchical_answered += 1
+                hierarchical_correct += canonical_json(prediction) == canonical_json(item.target)
+            joint = SparseCategoricalCorpusAdapter.predict(
+                self.classifier, model["joint_model"], item.inputs,
+            )
+            if joint is not None:
+                joint_answered += 1
+                joint_correct += canonical_json(joint) == canonical_json(item.target)
+
+        joint_labels = model["joint_model"].get("labels", {})
+        joint_docs = model["joint_model"].get("documents", {})
+        roleset_labels = model["roleset_model"].get("labels", {})
+        roleset_docs = model["roleset_model"].get("documents", {})
+        joint_hist = {"one_document": 0, "two_to_four_documents": 0, "five_plus_documents": 0}
+        roleset_hist = {"one_document": 0, "two_to_four_documents": 0, "five_plus_documents": 0}
+        roleset_values = set()
+        role_values = set()
+        for encoded in joint_labels:
+            target = json.loads(encoded)
+            roleset_values.add(str(target.get("roleset", "")))
+            role_values.add(str(target.get("role", "")))
+            support = int(joint_docs.get(encoded, 0))
             bucket = "one_document" if support == 1 else "two_to_four_documents" if support < 5 else "five_plus_documents"
-            support_histogram[bucket] += 1
-        dev_support = {"unseen": 0, "below_minimum": 0, "meets_minimum": 0}
+            joint_hist[bucket] += 1
+        for encoded in roleset_labels:
+            support = int(roleset_docs.get(encoded, 0))
+            bucket = "one_document" if support == 1 else "two_to_four_documents" if support < 5 else "five_plus_documents"
+            roleset_hist[bucket] += 1
+
+        dev_joint_support = {"unseen": 0, "below_minimum": 0, "meets_minimum": 0}
+        dev_roleset_support = {"unseen": 0, "below_minimum": 0, "meets_minimum": 0}
         for item in examples:
-            encoded = canonical_json(item.target)
-            support = int(label_documents.get(encoded, 0))
-            if encoded not in label_counts:
-                dev_support["unseen"] += 1
-            elif support < self.classifier.min_support_documents:
-                dev_support["below_minimum"] += 1
-            else:
-                dev_support["meets_minimum"] += 1
+            joint_key = canonical_json(item.target)
+            roleset_key = canonical_json({"roleset": item.target["roleset"]})
+            for key, labels, documents, counts in (
+                (joint_key, joint_labels, joint_docs, dev_joint_support),
+                (roleset_key, roleset_labels, roleset_docs, dev_roleset_support),
+            ):
+                support = int(documents.get(key, 0))
+                if key not in labels:
+                    counts["unseen"] += 1
+                elif support < self.min_support_documents:
+                    counts["below_minimum"] += 1
+                else:
+                    counts["meets_minimum"] += 1
+        total = len(examples)
         return {
             "legacy_frame_candidate_counts": legacy_counts,
-            "legacy_frame_unique_candidate_coverage": (
-                legacy_unique_answered / total if total else 0.0
-            ),
-            "legacy_frame_unique_candidate_accuracy": (
-                legacy_unique_correct / legacy_unique_answered
-                if legacy_unique_answered else 0.0
-            ),
+            "legacy_frame_unique_candidate_coverage": legacy_unique_answered / total if total else 0.0,
+            "legacy_frame_unique_candidate_accuracy": legacy_unique_correct / legacy_unique_answered if legacy_unique_answered else 0.0,
             "contextual_classifier": {
-                "min_support_documents": self.classifier.min_support_documents,
-                "min_confidence": self.classifier.min_confidence,
-                "min_margin": self.classifier.min_margin,
-                "training_joint_roleset_role_classes": len(label_counts),
-                "training_roleset_classes": len(training_rolesets),
-                "training_role_classes": len(training_roles),
-                "training_joint_class_support_documents": support_histogram,
-                "development_examples_by_joint_class_support": dev_support,
-                "examples": total, "answered": answered, "correct": correct,
-                "accuracy": correct / total if total else 0.0,
-                "coverage": answered / total if total else 0.0,
-                "selective_accuracy": correct / answered if answered else 0.0,
-                "training_label_classes": len(model["classifier_model"].get("labels", {})),
+                "representation": model["representation"],
+                "min_support_documents": self.min_support_documents,
+                "min_confidence": self.min_confidence,
+                "min_margin": self.min_margin,
+                "training_joint_roleset_role_classes": len(joint_labels),
+                "training_roleset_classes": len(roleset_labels),
+                "training_role_classes": len(role_values),
+                "training_roleset_support_documents": roleset_hist,
+                "training_joint_class_support_documents": joint_hist,
+                "development_examples_by_joint_class_support": dev_joint_support,
+                "development_examples_by_roleset_support": dev_roleset_support,
+                "examples": total, "answered": hierarchical_answered,
+                "correct": hierarchical_correct,
+                "accuracy": hierarchical_correct / total if total else 0.0,
+                "coverage": hierarchical_answered / total if total else 0.0,
+                "selective_accuracy": hierarchical_correct / hierarchical_answered if hierarchical_answered else 0.0,
+                "joint_baseline": {
+                    "answered": joint_answered, "correct": joint_correct,
+                    "accuracy": joint_correct / total if total else 0.0,
+                    "coverage": joint_answered / total if total else 0.0,
+                    "selective_accuracy": joint_correct / joint_answered if joint_answered else 0.0,
+                },
                 "development_feature_occurrence_coverage": (
-                    seen_feature_occurrences / feature_occurrences
-                    if feature_occurrences else 0.0
+                    seen_feature_occurrences / feature_occurrences if feature_occurrences else 0.0
                 ),
             },
             "feature_values_exported": False,
