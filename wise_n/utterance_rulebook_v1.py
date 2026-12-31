@@ -108,6 +108,14 @@ class DerivedFact:
 
 
 @dataclass(frozen=True)
+class RelationConflict:
+    predicate: str
+    arguments: tuple[str, ...]
+    evidence_ids: tuple[str, ...]
+    source_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class UtteranceReasoningResult:
     schema: str
     utterance_id: str
@@ -116,8 +124,9 @@ class UtteranceReasoningResult:
     unresolved_mention_ids: tuple[str, ...]
     grammatical_roles: tuple[RoleEvidence, ...]
     semantic_roles: tuple[RoleEvidence, ...]
+    conflicts: tuple[RelationConflict, ...]
     input_fact_count: int
-    total_fact_count: int
+    total_fact_count
 
     @property
     def executable(self) -> bool:
@@ -255,9 +264,11 @@ def meaning_to_rule_facts(meaning: UtteranceMeaning) -> RuleInput:
                     participant.grammatical_role, evidence_ids,
                 )
                 grammatical_roles.append(role)
+                role_atom = _label_atom(participant.grammatical_role)
+                atom_to_node_id[role_atom] = participant.grammatical_role
                 add(
                     ("grammatical_role", atoms[event.event_id],
-                     atoms[participant.mention_id], _label_atom(participant.grammatical_role)),
+                     atoms[participant.mention_id], role_atom),
                     event.event_id, evidence_ids, "observed_syntax",
                     participant.confidence,
                 )
@@ -268,9 +279,11 @@ def meaning_to_rule_facts(meaning: UtteranceMeaning) -> RuleInput:
                         participant.semantic_role, evidence_ids,
                     )
                     semantic_roles.append(role)
+                    role_atom = _label_atom(participant.semantic_role)
+                    atom_to_node_id[role_atom] = participant.semantic_role
                     add(
                         ("semantic_role", atoms[event.event_id],
-                         atoms[participant.mention_id], _label_atom(participant.semantic_role)),
+                         atoms[participant.mention_id], role_atom),
                         event.event_id, evidence_ids, event.claim_status,
                         participant.confidence,
                     )
@@ -346,6 +359,9 @@ class UtteranceRuleReasoner:
                 if isinstance(support, tuple) and support and support[0] == "not":
                     proof_lines.append("not " + str(support[1]) + " (NAF support)")
                     continue
+                proof_lines.append(
+                    f"{support[0]}({', '.join(str(value) for value in support[1:])}) [premise]"
+                )
                 src, ev, lines = UtteranceRuleReasoner._trace(
                     support, store, provenance, active
                 )
@@ -377,6 +393,27 @@ class UtteranceRuleReasoner:
                 source_ids=tuple(sorted(source_ids)),
                 proof=tuple(proof),
             ))
+        conflicts: list[RelationConflict] = []
+        for fact in sorted(store.facts, key=lambda item: (item[0], tuple(str(v) for v in item[1:]))):
+            if fact[0].startswith("-"):
+                positive = (fact[0][1:], *fact[1:])
+                if positive in store.facts:
+                    positive_sources, positive_evidence, _ = self._trace(
+                        positive, store, projected.provenance
+                    )
+                    negative_sources, negative_evidence, _ = self._trace(
+                        fact, store, projected.provenance
+                    )
+                    conflicts.append(RelationConflict(
+                        predicate=fact[0][1:],
+                        arguments=tuple(
+                            projected.atom_to_node_id.get(value, value)
+                            for value in fact[1:]
+                        ),
+                        evidence_ids=tuple(sorted(positive_evidence | negative_evidence)),
+                        source_ids=tuple(sorted(positive_sources | negative_sources)),
+                    ))
+
         return UtteranceReasoningResult(
             schema=RELATION_SCHEMA,
             utterance_id=meaning.utterance_id,
@@ -385,6 +422,7 @@ class UtteranceRuleReasoner:
             unresolved_mention_ids=projected.unresolved_mention_ids,
             grammatical_roles=projected.grammatical_roles,
             semantic_roles=projected.semantic_roles,
+            conflicts=tuple(conflicts),
             input_fact_count=len(projected.facts),
             total_fact_count=len(store.facts),
         )
