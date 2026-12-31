@@ -74,6 +74,8 @@ class PackedForest:
     roots: tuple[str, ...]
     complete: bool
     truncated: bool
+    top_k_pruned: bool = False
+    budget_exhausted: bool = False
 
     def spans(self) -> frozenset[tuple[int, int, str]]:
         """Union of phrase spans across every retained derivation."""
@@ -114,6 +116,8 @@ class Evaluation:
     best_missed_by_label: tuple[tuple[str, int], ...] = ()
     forest_missed_by_label: tuple[tuple[str, int], ...] = ()
     best_extra_by_label: tuple[tuple[str, int], ...] = ()
+    top_k_pruned_sentences: int = 0
+    budget_exhausted_sentences: int = 0
 
 class GrammarChartParser:
     schema = "WISE.GrammarChartParser.v1"
@@ -240,7 +244,7 @@ class GrammarChartParser:
         chart = defaultdict(lambda: defaultdict(list))
         created_item_count = 0
         next_id = 0
-        truncated = False
+        top_k_pruned = False
         budget_exhausted = False
 
         def new_id(prefix):
@@ -249,7 +253,7 @@ class GrammarChartParser:
             return f"{prefix}{next_id:x}"
 
         def add(item):
-            nonlocal created_item_count, truncated, budget_exhausted
+            nonlocal created_item_count, top_k_pruned, budget_exhausted
             cell = chart[(item.start, item.end)][item.symbol]
             # Structural deduplication avoids hashing large repr tuples.
             for old in cell:
@@ -259,11 +263,10 @@ class GrammarChartParser:
                         and old.pos_tag == item.pos_tag):
                     return False
             if created_item_count >= self.max_chart_items:
-                truncated = True
                 budget_exhausted = True
                 return False
             if len(cell) >= self.top_k:
-                truncated = True
+                top_k_pruned = True
                 if item.score <= cell[-1].score:
                     return False
                 cell.pop()
@@ -391,7 +394,8 @@ class GrammarChartParser:
         return PackedForest(
             self.schema, words, tuple(retained),
             tuple(item.alternative_id for item in root_items[:self.top_k]),
-            bool(root_items), truncated or budget_exhausted,
+            bool(root_items), top_k_pruned or budget_exhausted,
+            top_k_pruned, budget_exhausted,
         )
 
     def summary(self):
@@ -427,13 +431,15 @@ def projected_gold_spans(sentence) -> frozenset[tuple[int,int,str]]:
 
 
 def evaluate_projected_spans(parser: GrammarChartParser, sentences: Iterable[object]) -> Evaluation:
-    count=complete=gold_n=pred_n=match=oracle=truncated=0
+    count=complete=gold_n=pred_n=match=oracle=truncated=topk_pruned=budget_exhausted=0
     best_missed, forest_missed, best_extra = Counter(), Counter(), Counter()
     for sentence in sentences:
         count+=1
         forest=parser.parse(sentence.tokens)
         complete+=int(forest.complete)
         truncated+=int(forest.truncated)
+        topk_pruned+=int(forest.top_k_pruned)
+        budget_exhausted+=int(forest.budget_exhausted)
         gold=projected_gold_spans(sentence)
         predicted=forest.best_spans()
         oracle_spans=forest.spans()
@@ -454,4 +460,6 @@ def evaluate_projected_spans(parser: GrammarChartParser, sentences: Iterable[obj
         tuple(sorted(best_missed.items())),
         tuple(sorted(forest_missed.items())),
         tuple(sorted(best_extra.items())),
+        topk_pruned,
+        budget_exhausted,
     )
