@@ -803,18 +803,22 @@ class EnglishLinguisticTransfer:
             add_clause_edge(head, child, relation, marker, direction)
 
         for marker_index, _right_start, kind, left_verb, right_verb in separators:
-            if left_verb is None or right_verb is None:
-                continue
             marker = tokens[marker_index].surface.casefold() if marker_index < len(tokens) else None
-            if kind == "comma_clause" and (left_verb, right_verb) in initial_pairs:
-                continue
             if kind == "relative_clause":
                 antecedent_index = marker_index - 1
-                if antecedent_index >= 0 and tokens[antecedent_index].upos in nominal:
+                if (
+                    right_verb is not None
+                    and antecedent_index >= 0
+                    and tokens[antecedent_index].upos in nominal
+                ):
                     add_clause_edge(
                         antecedent_index, right_verb, "acl:relcl",
                         marker, "right",
                     )
+                continue
+            if left_verb is None or right_verb is None:
+                continue
+            if kind == "comma_clause" and (left_verb, right_verb) in initial_pairs:
                 continue
             if kind == "coordination":
                 add_clause_edge(left_verb, right_verb, "conj", marker, "right")
