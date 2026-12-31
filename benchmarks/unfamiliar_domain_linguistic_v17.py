@@ -291,10 +291,6 @@ def _linguistic_quality_metrics(analyzer: EnglishLinguisticTransfer, sentences) 
     gold_edges_with_unknown_predicate_pos = 0
     gold_edges_with_non_nominal_participant_pos = 0
     inferred_coordination_arguments = 0
-    clause_dependency_hypotheses = 0
-    clause_dependency_counts: Counter[str] = Counter()
-    clause_dependency_sources: Counter[str] = Counter()
-    clause_relations = {"ccomp", "xcomp", "csubj", "advcl", "acl", "conj", "parataxis"}
 
     def distance_bucket(distance: int) -> str:
         if distance <= 2:
@@ -340,12 +336,6 @@ def _linguistic_quality_metrics(analyzer: EnglishLinguisticTransfer, sentences) 
         for item in analysis.arguments:
             if item.source == "clause_coordination_inheritance":
                 inferred_coordination_arguments += 1
-                continue
-            base_relation = item.relation.split(":", 1)[0]
-            if base_relation in clause_relations:
-                clause_dependency_hypotheses += 1
-                clause_dependency_counts[item.relation] += 1
-                clause_dependency_sources[item.source] += 1
                 continue
             predicted_arguments.add((
                 sentence_index, item.head_index, item.child_index,
@@ -396,13 +386,6 @@ def _linguistic_quality_metrics(analyzer: EnglishLinguisticTransfer, sentences) 
             "gold_edges_with_unrecognized_predicate_POS": gold_edges_with_unknown_predicate_pos,
             "gold_edges_with_non_nominal_participant_POS": gold_edges_with_non_nominal_participant_pos,
             "inferred_coordination_arguments_excluded_from_basic_ud_f1": inferred_coordination_arguments,
-            "clause_dependency_hypotheses_excluded_from_argument_f1": clause_dependency_hypotheses,
-        },
-        "clause_dependency_hypotheses": {
-            "count": clause_dependency_hypotheses,
-            "by_relation": dict(sorted(clause_dependency_counts.items())),
-            "by_source": dict(sorted(clause_dependency_sources.items())),
-            "note": "Clause-structure hypotheses are reported separately from nominal argument attachment F1.",
         },
     }
 

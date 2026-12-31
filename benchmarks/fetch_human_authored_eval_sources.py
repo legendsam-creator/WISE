@@ -127,17 +127,69 @@ def _probe_url(url: str) -> bool:
 
 
 def _masc_links() -> dict[str, str]:
-    """Return previously verified official MASC release asset URLs.
+    wanted = ("masc-conll.zip", "masc_wordsense.zip")
+    page_errors: list[str] = []
+    page_urls = (
+        MASC_DOWNLOAD_PAGE,
+        "http://anc.org/data/masc/downloads/data-download/",
+        "http://www.anc.org/data/masc/downloads/data-download/",
+    )
+    for page_url in page_urls:
+        try:
+            request = urllib.request.Request(
+                page_url,
+                headers={"User-Agent": "WISE-human-authored-evaluation/1.0"},
+            )
+            with urllib.request.urlopen(request, timeout=30) as response:
+                page = response.read().decode("utf-8", errors="replace")
+                final_page_url = response.geturl()
+            parser = _Anchors()
+            parser.feed(page)
+            found: dict[str, str] = {}
+            for href, _label in parser.links:
+                absolute = urllib.parse.urljoin(final_page_url, href)
+                basename = PurePosixPath(
+                    urllib.parse.urlparse(absolute).path
+                ).name.casefold()
+                for target in wanted:
+                    if basename == target.casefold():
+                        found[target] = absolute
+            if len(found) == len(wanted):
+                return found
+            page_errors.append(
+                f"{page_url}: download page parsed but missing {sorted(set(wanted)-set(found))}"
+            )
+        except Exception as exc:
+            page_errors.append(f"{page_url}: {type(exc).__name__}: {str(exc)[:180]}")
 
-    The ANC download page and legacy static release links were resolved in an
-    earlier successful CI source audit. Using these stable URLs directly
-    avoids a chain of slow page probes; urllib follows the official redirect
-    and the download manifest records the final URL, size and SHA-256.
-    """
-    return {
-        "masc-conll.zip": "http://www.anc.org/MASC/download/masc-conll.zip",
-        "masc_wordsense.zip": "http://www.anc.org/MASC/download/masc_wordsense.zip",
-    }
+    # Static-file fallbacks mirror the official page's documented filenames.
+    # Every candidate is probed before selection and the actual download is
+    # still checked by _download's byte count and SHA-256.
+    bases = (
+        "https://anc.org/data/masc/downloads/",
+        "https://www.anc.org/data/masc/downloads/",
+        "http://anc.org/data/masc/downloads/",
+        "http://www.anc.org/data/masc/downloads/",
+        "http://www.anc.org/MASC/download/",
+        "https://anc.org/data/masc/downloads/data-download/",
+    )
+    found = {}
+    probe_errors: list[str] = []
+    for target in wanted:
+        for base in bases:
+            candidate = urllib.parse.urljoin(base, target)
+            if _probe_url(candidate):
+                found[target] = candidate
+                break
+            probe_errors.append(candidate)
+    if len(found) != len(wanted):
+        missing = sorted(set(wanted) - set(found))
+        raise RuntimeError(
+            "Could not resolve official MASC archive URLs. "
+            + " | ".join(page_errors[:3])
+            + f" | missing={missing}; probed={len(probe_errors)} static URLs"
+        )
+    return found
 
 
 def _zip_inventory(path: Path) -> dict:

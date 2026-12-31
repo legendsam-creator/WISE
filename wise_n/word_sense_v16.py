@@ -6,6 +6,7 @@ separate. It never turns a sense prediction into executable TaskIR.
 from __future__ import annotations
 
 import re
+import sys
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 from hashlib import sha256
@@ -387,6 +388,11 @@ def examples_from_semcor_document(
         raise ValueError("SemCor document must be a YAML mapping")
     examples: list[WordSenseExample] = []
     stats = Counter()
+    # SemCor repeats the same lemmas/POS tags/context features in many
+    # annotations. Intern these immutable feature strings so examples and the
+    # sparse model share one copy rather than retaining duplicates.
+    document_key = sys.intern(str(document_id))
+    genre_key = sys.intern(str(genre))
     for sentence_id, sentence in document.items():
         if sentence_id == "_meta":
             continue
@@ -409,8 +415,8 @@ def examples_from_semcor_document(
         if not isinstance(annotations, list):
             stats["malformed_annotations"] += 1
             continue
-        clean_lemmas = [str(value) for value in lemmas]
-        clean_pos = [str(value) for value in pos_tags]
+        clean_lemmas = [sys.intern(str(value)) for value in lemmas]
+        clean_pos = [sys.intern(str(value)) for value in pos_tags]
         for annotation in annotations:
             stats["annotations"] += 1
             if not isinstance(annotation, (list, tuple)) or len(annotation) != 2:
@@ -425,7 +431,7 @@ def examples_from_semcor_document(
             if index < 0 or index >= len(lemmas) or not isinstance(synset_id, str) or not synset_id:
                 stats["malformed_annotations"] += 1
                 continue
-            lemma = normalize_lemma(clean_lemmas[index])
+            lemma = sys.intern(normalize_lemma(clean_lemmas[index]))
             part_of_speech = penn_to_wordnet_pos(clean_pos[index])
             if not lemma or part_of_speech is None:
                 stats["unsupported_pos_or_lemma"] += 1
@@ -434,15 +440,15 @@ def examples_from_semcor_document(
                 clean_lemmas, clean_pos, index, window
             )
             examples.append(WordSenseExample(
-                document_id=document_id,
-                genre=genre,
-                sentence_id=str(sentence_id),
+                document_id=document_key,
+                genre=genre_key,
+                sentence_id=sys.intern(str(sentence_id)),
                 token_index=index,
                 lemma=lemma,
-                part_of_speech=part_of_speech,
-                gold_synset_id=synset_id,
-                context_terms=context_terms,
-                context_features=context_features,
+                part_of_speech=sys.intern(part_of_speech),
+                gold_synset_id=sys.intern(synset_id),
+                context_terms=tuple(sys.intern(item) for item in context_terms),
+                context_features=tuple(sys.intern(item) for item in context_features),
             ))
     return examples, dict(stats)
 
@@ -1114,6 +1120,10 @@ class SparseSenseDisambiguator:
         examples: Iterable[WordSenseExample],
         graph: WordNetLexicalGraph,
     ) -> dict[str, int]:
+        # A model may be refitted with additional training evidence. Drop the
+        # graph-builder snapshot so the next utterance records the new state.
+        if hasattr(self, "_wise_sense_model_snapshot_v1"):
+            delattr(self, "_wise_sense_model_snapshot_v1")
         stats = Counter()
         for example in examples:
             stats["training_annotations_seen"] += 1

@@ -266,18 +266,11 @@ def adapt_prepared_sentence(
     head_by_raw_id: dict[str, int] = {}
     base_events: dict[int, EventFrame] = {}
 
-    # Include lexical VERB tokens even when no argument edge was recovered.
-    # Otherwise intransitives and argumentless clauses disappear from the
-    # meaning graph. AUX-only tokens remain excluded until their lexical/
-    # auxiliary distinction is supported by stronger evidence.
-    predicate_head_indices = set(head_arguments) | {
-        index for index, token in tokens.items() if token.upos == "VERB"
-    }
-    for head_index in sorted(predicate_head_indices):
+    for head_index in sorted(head_arguments):
         head_token = tokens.get(head_index)
         if head_token is None:
             continue
-        rows = head_arguments.get(head_index, [])
+        rows = head_arguments[head_index]
         complement = next((
             tokens[item.child_index]
             for item, _mention_id, _evidence_id in rows

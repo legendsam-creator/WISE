@@ -60,7 +60,7 @@ def _example():
         sense_candidates=(
             MeaningCandidate(
                 "give-01", "transfer possession", "wordnet_sense", "oewn",
-                0.91,
+                0.91, ("ev-sense-give",),
             ),
         ),
         selected_sense_id="give-01",
@@ -103,6 +103,7 @@ def _example():
         for key, value, start, end in (
             ("ev-ruth", "Ruth", 0, 4),
             ("ev-predicate", "gave", 5, 9),
+            ("ev-sense-give", "give.01 lexical sense", 5, 9),
             ("ev-ben", "Ben", 10, 13),
             ("ev-book", "book", 18, 22),
             ("ev-role-ruth", "giver", 0, 4),
@@ -350,3 +351,24 @@ def test_meaning_graph_rejects_missing_evidence_references():
     broken = replace(base.events[0], evidence_ids=("missing-evidence",))
     with pytest.raises(ValueError, match="missing evidence"):
         replace(base, events=(broken,))
+
+
+def test_meaning_graph_rejects_dangling_candidate_evidence_references():
+    base = _example()
+    candidate = base.predicates[0].sense_candidates[0]
+    broken_candidate = replace(candidate, evidence_ids=("missing-sense-evidence",))
+    broken_predicate = replace(
+        base.predicates[0], sense_candidates=(broken_candidate,)
+    )
+    with pytest.raises(ValueError, match="missing evidence"):
+        replace(base, predicates=(broken_predicate,))
+
+
+def test_candidate_specific_evidence_survives_json_round_trip():
+    meaning = _example()
+    candidate = meaning.predicates[0].sense_candidates[0]
+    assert candidate.evidence_ids == ("ev-sense-give",)
+    restored = UtteranceMeaning.from_dict(meaning.to_dict())
+    assert restored.predicates[0].sense_candidates[0].evidence_ids == (
+        "ev-sense-give",
+    )

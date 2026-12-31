@@ -1,6 +1,12 @@
 import json
 import pytest
 
+from wise_n.utterance_rulebook_v1 import (
+    UtteranceRuleReasoner,
+    meaning_to_rule_facts,
+)
+from benchmarks.english_meaning_graph_eval_v1 import _load_masc_archive
+
 from benchmarks.human_authored_meaning_eval_v1 import (
     build_split_summary,
     load_semcor_document,
@@ -303,3 +309,116 @@ def test_masc_archive_records_undecodable_files_without_aborting_inventory(tmp_p
     assert "reason" in failure
     assert summary
 
+
+
+def test_gold_masc_role_evidence_enters_shared_reasoning_projection():
+    rows = [
+        _conll_row(1, "Ruth", "Ruth", "NNP", 2, "SBJ", args=["(ARG0*)"]),
+        _conll_row(2, "gave", "give", "VBD", 0, "ROOT", "Y", "give.01", ["*"]),
+        _conll_row(3, "Ben", "Ben", "NNP", 2, "OBJ", args=["(ARG1*)"]),
+    ]
+    sentence = parse_masc_conll08(
+        chr(10).join(chr(9).join(row) for row in rows),
+        source_path="written/give-evidence.conll",
+    )[0]
+    meaning = meaning_from_gold(sentence)
+    projected = meaning_to_rule_facts(meaning)
+
+    assert len(projected.semantic_roles) == 2
+    assert all(item.evidence_ids for item in projected.semantic_roles)
+    assert all(
+        evidence.source == "MASC-CONLL/CoNLL-2008"
+        for role in projected.semantic_roles
+        for evidence in role.evidence
+    )
+    gold_evidence = [
+        item for item in meaning.evidence
+        if item.source == "MASC-CONLL/CoNLL-2008"
+    ]
+    assert gold_evidence
+    assert all(
+        "give-evidence.conll" not in (item.source_ref or "")
+        for item in gold_evidence
+    )
+    assert all(
+        (item.source_ref or "").startswith("masc_gold:")
+        for item in gold_evidence
+    )
+    assert sum(1 for fact in projected.facts if fact[0] == "semantic_role") == 2
+
+    reasoned = UtteranceRuleReasoner().reason(meaning)
+    assert reasoned.executable is False
+    assert len(reasoned.semantic_roles) == 2
+    assert sum(
+        item.predicate == "recorded_semantic_role" for item in reasoned.derived_facts
+    ) == 2
+    assert reasoned.evidence_audit.orphan_evidence_ids == ()
+    assert all(item.source_relations == () for item in reasoned.derived_facts
+               if item.predicate == "semantic_role")
+
+
+def test_masc_archive_loader_skips_format_guide_and_parses_annotation_file(tmp_path):
+    import zipfile
+
+    format_guide = chr(9).join([
+        "1", "ID", "FORM", "LEMMA", "GPOS", "PPOS",
+        "SPLIT_FORM", "SPLIT_LEMMA", "PPOSS", "HEAD", "DEPREL",
+    ])
+    rows = [
+        _conll_row(1, "Ruth", "Ruth", "NNP", 2, "SBJ", args=["(ARG0*)"]),
+        _conll_row(2, "gave", "give", "VBD", 0, "ROOT", "Y", "give.01", ["*"]),
+    ]
+    conll = chr(10).join(chr(9).join(row) for row in rows)
+    archive_path = tmp_path / "masc-conll.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr("masc-conll/masc-connl-format.txt", format_guide)
+        archive.writestr("masc-conll/doc-001.conll", conll)
+
+    diagnostics = {}
+    sentences = _load_masc_archive(archive_path, diagnostics)
+    assert len(sentences) == 1
+    assert sentences[0].predicates[0].lemma == "give"
+    assert diagnostics["candidate_files"] == 2
+    assert diagnostics["parsed_sentences"] == 1
+    assert diagnostics["skipped_documentation_or_non_annotation"] == 1
+    assert diagnostics["failed_annotation_files"] == 0
+
+
+def test_semcor_training_split_is_streamed_and_only_dev_test_are_retained(tmp_path):
+    import zipfile
+
+    yaml = pytest.importorskip("yaml")
+
+    from benchmarks.english_meaning_graph_eval_v1 import _load_semcor_model_splits
+    from wise_n.word_sense_v16 import document_split
+
+    selected = {}
+    index = 0
+    while len(selected) < 3:
+        document_id = f"synthetic-document-{index:03d}"
+        split = document_split(document_id, "news")
+        selected.setdefault(split, document_id)
+        index += 1
+    archive_path = tmp_path / "semcor.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        for split, document_id in selected.items():
+            document = {
+                "sentence-1": {
+                    "lemmas": ["bank", "near", "river"],
+                    "pos": ["NN", "IN", "NN"],
+                    "oewn_key": [[0, "bank.n.01"]],
+                }
+            }
+            archive.writestr(
+                f"semcor/data/news/{document_id}.yaml",
+                yaml.safe_dump(document),
+            )
+
+    splits, report, train_lemmas = _load_semcor_model_splits(archive_path)
+    assert not isinstance(splits["train"], list)
+    assert report["train_examples_streamed"] is True
+    assert report["train_examples_retained_in_memory"] == 0
+    assert train_lemmas == frozenset({"bank"})
+    streamed = list(splits["train"])
+    assert len(streamed) == report["split"]["train"]["examples"] == 1
+    assert splits["dev"] and splits["test"]
