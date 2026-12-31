@@ -31,6 +31,7 @@
   "training_revision": "83135f26025cdd705c04f77e940d0c9201116b80",
   "training_examples": 1288,
   "blend": 0.2,
+  "scope": "same_paragraph_only",
   "inference_policy": {
     "candidate_budget": 7,
     "candidate_only": true,
