@@ -172,7 +172,210 @@ class EnglishLinguisticTransfer:
         self.verb_oblique_marker_counts: Counter[tuple[str, str]] = Counter()
         self.verb_oblique_marker_totals: Counter[str] = Counter()
 
+    def to_compact_dict(self) -> dict:
+        """Export the fitted, graph-free transfer model without corpus sentences."""
+        if self.graph is not None:
+            raise ValueError("compact device export excludes an attached WordNet graph")
+
+        morphology = self.morphology
+
+        def counter_rows(counter):
+            return [
+                [*key, count] if isinstance(key, tuple) else [key, count]
+                for key, count in sorted(counter.items(), key=lambda item: repr(item[0]))
+            ]
+
+        return {
+            "schema": "WISE.EnglishLinguisticTransferModel.v1",
+            "training_sentences": self.training_sentences,
+            "training_tokens": self.training_tokens,
+            "morphology": {
+                "min_support": morphology.min_support,
+                "min_confidence": morphology.min_confidence,
+                "min_margin": morphology.min_margin,
+                "training_forms": sorted(morphology._training_forms),
+                "training_lemmas": sorted(morphology._training_lemmas),
+                "exact_lemmas": [
+                    [form, lemma, family, count]
+                    for form in sorted(morphology._exact_lemmas)
+                    for (lemma, family), count in sorted(
+                        morphology._exact_lemmas[form].items()
+                    )
+                ],
+            },
+            "form_pos": [
+                [form, [[pos, count] for pos, count in sorted(counter.items())]]
+                for form, counter in sorted(self.form_pos.items())
+            ],
+            "lemma_pos": [
+                [lemma, [[pos, count] for pos, count in sorted(counter.items())]]
+                for lemma, counter in sorted(self.lemma_pos.items())
+            ],
+            "edge_counts": counter_rows(self.edge_counts),
+            "edge_totals": counter_rows(self.edge_totals),
+            "root_pos": counter_rows(self.root_pos),
+            "verb_occurrences": counter_rows(self.verb_occurrences),
+            "verb_relation_counts": counter_rows(self.verb_relation_counts),
+            "verb_relation_child_pos_counts": counter_rows(
+                self.verb_relation_child_pos_counts
+            ),
+            "verb_oblique_marker_counts": counter_rows(
+                self.verb_oblique_marker_counts
+            ),
+            "verb_oblique_marker_totals": counter_rows(
+                self.verb_oblique_marker_totals
+            ),
+        }
+
+    @classmethod
+    def from_compact_dict(cls, payload: dict) -> "EnglishLinguisticTransfer":
+        """Load a bounded graph-free analyzer model, rejecting malformed tables."""
+        if (
+            not isinstance(payload, dict)
+            or payload.get("schema") != "WISE.EnglishLinguisticTransferModel.v1"
+        ):
+            raise ValueError("unsupported English linguistic transfer model schema")
+
+        morphology_payload = payload.get("morphology")
+        if not isinstance(morphology_payload, dict):
+            raise ValueError("missing morphology model")
+        min_support = morphology_payload.get("min_support")
+        min_confidence = morphology_payload.get("min_confidence")
+        min_margin = morphology_payload.get("min_margin")
+        if isinstance(min_support, bool) or not isinstance(min_support, int):
+            raise ValueError("invalid morphology support threshold")
+        if not isinstance(min_confidence, (int, float)) or isinstance(min_confidence, bool):
+            raise ValueError("invalid morphology confidence threshold")
+        if not isinstance(min_margin, (int, float)) or isinstance(min_margin, bool):
+            raise ValueError("invalid morphology margin threshold")
+
+        analyzer = cls(
+            min_morphology_support=min_support,
+            graph=None,
+        )
+        analyzer.morphology = MorphemeRuleLearner(
+            min_support=min_support,
+            min_confidence=float(min_confidence),
+            min_margin=float(min_margin),
+        )
+
+        max_rows = 500_000
+        max_count = 1_000_000_000
+
+        def read_counter_rows(name: str, width: int) -> Counter:
+            rows = payload.get(name)
+            if not isinstance(rows, list) or len(rows) > max_rows:
+                raise ValueError(f"invalid or oversized {name} table")
+            counter = Counter()
+            for row in rows:
+                if not isinstance(row, list) or len(row) != width + 1:
+                    raise ValueError(f"malformed {name} row")
+                keys, count = row[:width], row[width]
+                if (
+                    any(not isinstance(value, str) or not value for value in keys)
+                    or isinstance(count, bool) or not isinstance(count, int)
+                    or not 1 <= count <= max_count
+                ):
+                    raise ValueError(f"invalid {name} row values")
+                key = keys[0] if width == 1 else tuple(keys)
+                if key in counter:
+                    raise ValueError(f"duplicate key in {name}")
+                counter[key] = count
+            return counter
+
+        def read_nested_pos(name: str) -> dict:
+            rows = payload.get(name)
+            if not isinstance(rows, list) or len(rows) > max_rows:
+                raise ValueError(f"invalid or oversized {name} table")
+            values = defaultdict(Counter)
+            for row in rows:
+                if not isinstance(row, list) or len(row) != 2:
+                    raise ValueError(f"malformed {name} row")
+                key, entries = row
+                if not isinstance(key, str) or not key or not isinstance(entries, list):
+                    raise ValueError(f"invalid {name} key or values")
+                if key in values:
+                    raise ValueError(f"duplicate key in {name}")
+                for entry in entries:
+                    if (
+                        not isinstance(entry, list) or len(entry) != 2
+                        or not isinstance(entry[0], str) or not entry[0]
+                        or isinstance(entry[1], bool) or not isinstance(entry[1], int)
+                        or not 1 <= entry[1] <= max_count
+                        or entry[0] in values[key]
+                    ):
+                        raise ValueError(f"invalid {name} POS count")
+                    values[key][entry[0]] = entry[1]
+            return values
+
+        morph = analyzer.morphology
+        forms = morphology_payload.get("training_forms")
+        lemmas = morphology_payload.get("training_lemmas")
+        exact_rows = morphology_payload.get("exact_lemmas")
+        if (
+            not isinstance(forms, list) or len(forms) > max_rows
+            or not isinstance(lemmas, list) or len(lemmas) > max_rows
+            or not isinstance(exact_rows, list) or len(exact_rows) > max_rows
+        ):
+            raise ValueError("invalid or oversized morphology vocabulary")
+        morph._training_forms = {
+            MorphemeRuleLearner._word(value, "training form") for value in forms
+        }
+        morph._training_lemmas = {
+            MorphemeRuleLearner._word(value, "training lemma") for value in lemmas
+        }
+        if len(morph._training_forms) != len(forms) or len(morph._training_lemmas) != len(lemmas):
+            raise ValueError("duplicate morphology vocabulary item")
+
+        for row in exact_rows:
+            if (
+                not isinstance(row, list) or len(row) != 4
+                or not isinstance(row[2], str) or not row[2]
+                or isinstance(row[3], bool) or not isinstance(row[3], int)
+                or not 1 <= row[3] <= max_count
+            ):
+                raise ValueError("invalid exact morphology entry")
+            form = MorphemeRuleLearner._word(row[0], "surface form")
+            lemma = MorphemeRuleLearner._word(row[1], "lemma")
+            family, count = row[2], row[3]
+            if form not in morph._training_forms or lemma not in morph._training_lemmas:
+                raise ValueError("exact morphology entry is absent from vocabulary")
+            if (lemma, family) in morph._exact_lemmas[form]:
+                raise ValueError("duplicate exact morphology entry")
+            morph._exact_lemmas[form][(lemma, family)] = count
+            if form != lemma:
+                edit = MorphemeRuleLearner._suffix_edit(form, lemma)
+                if edit is not None:
+                    morph._pairs[(*edit, family)].add((form, lemma))
+
+        analyzer.form_pos = read_nested_pos("form_pos")
+        analyzer.lemma_pos = read_nested_pos("lemma_pos")
+        analyzer.edge_counts = read_counter_rows("edge_counts", 4)
+        analyzer.edge_totals = read_counter_rows("edge_totals", 3)
+        analyzer.root_pos = read_counter_rows("root_pos", 1)
+        analyzer.verb_occurrences = read_counter_rows("verb_occurrences", 1)
+        analyzer.verb_relation_counts = read_counter_rows("verb_relation_counts", 2)
+        analyzer.verb_relation_child_pos_counts = read_counter_rows(
+            "verb_relation_child_pos_counts", 3
+        )
+        analyzer.verb_oblique_marker_counts = read_counter_rows(
+            "verb_oblique_marker_counts", 2
+        )
+        analyzer.verb_oblique_marker_totals = read_counter_rows(
+            "verb_oblique_marker_totals", 1
+        )
+        for name in ("training_sentences", "training_tokens"):
+            value = payload.get(name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError(f"invalid {name}")
+            setattr(analyzer, name, value)
+        return analyzer
+
     def fit(self, sentences: Sequence[ConlluSentence]) -> "EnglishLinguisticTransfer":
+        # The meaning-graph layer fingerprints the fitted model lazily. A new
+        # fit invalidates that evidence snapshot before learned counts change.
+        if hasattr(self, "_wise_english_meaning_snapshot_v1"):
+            delattr(self, "_wise_english_meaning_snapshot_v1")
         if not sentences:
             raise ValueError("at least one training sentence is required")
         self.morphology.fit_sentences(sentences)
@@ -208,7 +411,11 @@ class EnglishLinguisticTransfer:
                 lemma = normalize_lemma(token.lemma)
                 if _WORD_RE.fullmatch(form):
                     self.form_pos[form][token.upos] += 1
-                    self.lemma_pos[lemma][token.upos] += 1
+                    # Some UD rows carry placeholder/non-lexical lemmas. Keep
+                    # their usable surface-form POS count, but never serialize
+                    # an empty or non-word lemma key into the portable model.
+                    if _WORD_RE.fullmatch(lemma):
+                        self.lemma_pos[lemma][token.upos] += 1
                     self.training_tokens += 1
                 if token.head == 0:
                     self.root_pos[token.upos] += 1
@@ -344,6 +551,16 @@ class EnglishLinguisticTransfer:
                     return index
             return None
 
+        def nearest_nominal(start: int, end: int, reverse: bool = False) -> int | None:
+            indices = range(end - 1, start - 1, -1) if reverse else range(start, end)
+            for index in indices:
+                upos = tokens[index].upos
+                if upos in nominal:
+                    return index
+                if upos in {"PUNCT", "CCONJ", "SCONJ", "ADP", "AUX", "VERB"}:
+                    return None
+            return None
+
         # Each separator stores the last token in the left clause and the first
         # token in the right clause. Connector tokens themselves are not candidates.
         separators: list[tuple[int, int, str, int | None, int | None]] = []
@@ -418,6 +635,7 @@ class EnglishLinguisticTransfer:
         separators.sort(key=lambda item: (item[0], item[1]))
         spans: list[tuple[int, int]] = []
         coordination_pairs: list[tuple[int, int]] = []
+        nominal_coordination_pairs: list[tuple[int, int, tuple[int, ...]]] = []
         cursor = 0
         for left_end, right_start, kind, left_verb, right_verb in separators:
             left_end = max(cursor, left_end)
@@ -438,6 +656,18 @@ class EnglishLinguisticTransfer:
                 index for index in range(span_start, span_end)
                 if tokens[index].upos == "VERB"
             ]
+
+            # Keep both members of a coordinated nominal phrase as separate
+            # attachment candidates. Predicate coordination remains separate.
+            for connector_index in range(span_start, span_end):
+                if tokens[connector_index].upos != "CCONJ":
+                    continue
+                left_nominal = nearest_nominal(span_start, connector_index, reverse=True)
+                right_nominal = nearest_nominal(connector_index + 1, span_end)
+                if left_nominal is not None and right_nominal is not None:
+                    nominal_coordination_pairs.append((
+                        left_nominal, right_nominal, tuple(predicates)
+                    ))
 
             # Mark every nominal inside a PP, not just its head. Otherwise
             # "for image classification" can incorrectly yield "image" as a
@@ -659,6 +889,40 @@ class EnglishLinguisticTransfer:
                         arguments[(verb_index, target.index, "obl")] = ArgumentHypothesis(
                             verb_index, target.index, "obl", confidence, source, prep.lemma
                         )
+
+        # A coordinated nominal phrase can share one syntactic role while
+        # retaining both participants as distinct, evidence-backed hypotheses.
+        for left_nominal, right_nominal, clause_predicates in nominal_coordination_pairs:
+            left_predicates = [value for value in clause_predicates if value < left_nominal]
+            right_predicates = [value for value in clause_predicates if value > right_nominal]
+            if not left_predicates and right_predicates:
+                # In coordinated subjects ("Nora and Milo repair...") the
+                # ordinary scan stops at CCONJ, leaving no direct seed arc.
+                # Retain both conjuncts as conservative attachment hypotheses.
+                predicate_index, relation = right_predicates[0], "nsubj"
+                seed_index, inherited_index = right_nominal, left_nominal
+                seed = arguments.get((predicate_index, seed_index, relation))
+                if seed is None:
+                    seed = ArgumentHypothesis(
+                        predicate_index, seed_index, relation, 0.52,
+                        "nominal_coordination_shared_argument",
+                    )
+                    arguments[(predicate_index, seed_index, relation)] = seed
+            elif left_predicates and not right_predicates:
+                predicate_index, relation = left_predicates[-1], "obj"
+                seed_index, inherited_index = left_nominal, right_nominal
+                seed = arguments.get((predicate_index, seed_index, relation))
+                if seed is None:
+                    continue
+            else:
+                continue
+            confidence = min(0.90, seed.confidence * 0.95)
+            if confidence < 0.42:
+                continue
+            arguments[(predicate_index, inherited_index, relation)] = ArgumentHypothesis(
+                predicate_index, inherited_index, relation, confidence,
+                "nominal_coordination_shared_argument", seed.marker,
+            )
 
         # Coordinated predicates can share an unexpressed subject or object.
         # Inferred arcs remain available as semantic evidence and are tagged so

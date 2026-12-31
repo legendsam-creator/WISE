@@ -1,0 +1,147 @@
+name: WISE GUM document evaluation
+
+on:
+  push:
+    branches:
+      - research/rulebook-meaning-integration-v1
+    paths:
+      - "wise_n/document_meaning_v1.py"
+      - "wise_n/english_meaning_graph_v2.py"
+      - "wise_n/linguistic_transfer_v17.py"
+      - "wise_n/linguistic_analysis_v15.py"
+      - "benchmarks/document_meaning_eval_v1.py"
+      - "benchmarks/gum_document_eval_v1.py"
+      - "tests/test_gum_document_eval_v1.py"
+      - ".github/workflows/wise-n-gum-document-eval-v1.yml"
+  pull_request:
+    paths:
+      - "wise_n/document_meaning_v1.py"
+      - "wise_n/english_meaning_graph_v2.py"
+      - "wise_n/linguistic_transfer_v17.py"
+      - "wise_n/linguistic_analysis_v15.py"
+      - "benchmarks/document_meaning_eval_v1.py"
+      - "benchmarks/gum_document_eval_v1.py"
+      - "tests/test_gum_document_eval_v1.py"
+      - ".github/workflows/wise-n-gum-document-eval-v1.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wise-gum-document-evaluation
+  cancel-in-progress: false
+
+jobs:
+  gum-document-evaluation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install project dependencies
+        run: |
+          python -m pip install -r requirements.txt
+
+      - name: Run GUM importer and document evaluator tests
+        run: |
+          python -m pytest -q \
+            tests/test_document_meaning_v1.py \
+            tests/test_document_meaning_eval_v1.py \
+            tests/test_gum_document_eval_v1.py
+
+      - name: Fetch pinned UD English Web Treebank training split
+        run: |
+          python - <<'PY'
+          import hashlib
+          import os
+          import urllib.request
+          from pathlib import Path
+
+          url = (
+              "https://raw.githubusercontent.com/UniversalDependencies/"
+              "UD_English-EWT/491be069d36e378f67c29f183699eea88308ea42/"
+              "en_ewt-ud-train.conllu"
+          )
+          destination = Path(os.environ["RUNNER_TEMP"]) / "en_ewt-ud-train.conllu"
+          request = urllib.request.Request(
+              url, headers={"User-Agent": "WISE-GUM-document-eval/1.0"}
+          )
+          with urllib.request.urlopen(request, timeout=60) as response:
+              content = response.read()
+          if len(content) < 100_000:
+              raise RuntimeError("pinned UD EWT training file is unexpectedly small")
+          destination.write_bytes(content)
+          print({"bytes": len(content), "sha256": hashlib.sha256(content).hexdigest()})
+          PY
+
+      - name: Train compact linguistic transfer asset on UD train only
+        run: |
+          mkdir -p results
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          from wise_n.linguistic_analysis_v15 import read_conllu
+          from wise_n.linguistic_transfer_v17 import EnglishLinguisticTransfer
+
+          source = Path(os.environ["RUNNER_TEMP"]) / "en_ewt-ud-train.conllu"
+          sentences = read_conllu(source)
+          if not sentences:
+              raise RuntimeError("UD EWT training partition is empty")
+          analyzer = EnglishLinguisticTransfer(graph=None).fit(sentences)
+          output = Path("results/wise_linguistic_transfer_gum_eval.json")
+          output.write_text(
+              json.dumps(analyzer.to_compact_dict(), ensure_ascii=False, sort_keys=True)
+              + "\n",
+              encoding="utf-8",
+          )
+          print({
+              "training_sentences": analyzer.training_sentences,
+              "training_tokens": analyzer.training_tokens,
+              "gum_documents_used_for_training": 0,
+              "compact_model_bytes": output.stat().st_size,
+          })
+          PY
+
+      - name: Fetch pinned GUM V12.2.0 annotation layers
+        run: |
+          git clone --filter=blob:none --no-checkout --depth 1 --branch V12.2.0 \
+            https://github.com/amir-zeldes/gum.git "$RUNNER_TEMP/gum"
+          cd "$RUNNER_TEMP/gum"
+          git sparse-checkout init --cone
+          git sparse-checkout set _build/src/tsv _build/src/xml
+          git checkout --detach 1d999e5a0327ecb83015007774f6a9be23ecbc41
+          test "$(git rev-parse HEAD)" = "1d999e5a0327ecb83015007774f6a9be23ecbc41"
+          test -f splits.md
+
+      - name: Evaluate GUM development split for rule refinement
+        run: |
+          python -m benchmarks.gum_document_eval_v1 \
+            --gum-root "$RUNNER_TEMP/gum" \
+            --compact-model results/wise_linguistic_transfer_gum_eval.json \
+            --split dev \
+            --output results/wise_gum_document_eval_dev_v1.json \
+            --temporary-jsonl "$RUNNER_TEMP/gum-document-dev-only.jsonl"
+
+      - name: Evaluate GUM held-out test split
+        run: |
+          python -m benchmarks.gum_document_eval_v1 \
+            --gum-root "$RUNNER_TEMP/gum" \
+            --compact-model results/wise_linguistic_transfer_gum_eval.json \
+            --split test \
+            --output results/wise_gum_document_eval_test_v1.json \
+            --temporary-jsonl "$RUNNER_TEMP/gum-document-test-only.jsonl"
+
+      - name: Upload aggregate GUM metrics only
+        uses: actions/upload-artifact@v4
+        with:
+          name: wise-gum-document-evaluation
+          path: |
+            results/wise_gum_document_eval_dev_v1.json
+            results/wise_gum_document_eval_test_v1.json
+          if-no-files-found: error
