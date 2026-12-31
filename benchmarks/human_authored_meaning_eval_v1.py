@@ -192,17 +192,25 @@ def _parse_conll08_sentence(
     sentence_id: str,
     source: str,
 ) -> GoldSentence:
+    """Parse the actual CoNLL-2008 columns used by MASC-CONLL.
+
+    Columns: ID, FORM, LEMMA, GPOS, PPOS, SPLIT_FORM, SPLIT_LEMMA,
+    PPOSS, HEAD, DEPREL, PRED, then one ARG IOB column per predicate.
+    """
     if not rows:
         raise ValueError("cannot parse an empty CoNLL sentence")
-    if any(len(row) < 15 for row in rows):
-        bad = next(i for i, row in enumerate(rows) if len(row) < 15)
+    if any(len(row) < 11 for row in rows):
+        bad = next(i for i, row in enumerate(rows) if len(row) < 11)
         raise ValueError(
-            f"{source}:{sentence_id}: expected CoNLL-2008 rows with >=15 columns; "
+            f"{source}:{sentence_id}: expected >=11 CoNLL-2008 columns; "
             f"row {bad} has {len(rows[bad])}"
         )
 
     tokens = tuple(row[1] for row in rows)
-    pos = tuple(row[4] for row in rows)
+    pos = tuple(
+        row[3] if not _is_missing(row[3]) else row[4]
+        for row in rows
+    )
     heads: list[int] = []
     relations: list[str] = []
     for row in rows:
@@ -210,32 +218,39 @@ def _parse_conll08_sentence(
             raw_head = int(row[8])
         except (TypeError, ValueError):
             raw_head = 0
-        # CoNLL token IDs are one-based, with zero reserved for ROOT.
         heads.append(raw_head - 1 if raw_head > 0 else -1)
-        relations.append(row[10] if not _is_missing(row[10]) else "")
+        relations.append(row[9] if not _is_missing(row[9]) else "")
 
+    # In CoNLL-2008 the predicate's roleset is in column 11. There is one
+    # following argument column for each predicate in textual order.
     predicate_rows = [
         index for index, row in enumerate(rows)
-        if row[12].upper() in {"Y", "YES", "1"}
-        and not _is_missing(row[13])
+        if not _is_missing(row[10])
     ]
+    required_columns = 11 + len(predicate_rows)
+    if any(len(row) < required_columns for row in rows):
+        bad = next(i for i, row in enumerate(rows) if len(row) < required_columns)
+        raise ValueError(
+            f"{source}:{sentence_id}: {len(predicate_rows)} predicates require "
+            f"{required_columns} columns; row {bad} has {len(rows[bad])}"
+        )
+
     predicates: list[GoldPredicate] = []
     for ordinal, token_index in enumerate(predicate_rows):
         row = rows[token_index]
-        pred_value = row[13]
+        pred_value = row[10]
         if "." in pred_value:
             lemma, roleset = pred_value.rsplit(".", 1)
         else:
             lemma, roleset = row[2], pred_value
-        column_index = 14 + ordinal
-        tags = [
-            current[column_index] if column_index < len(current) else "*"
-            for current in rows
-        ]
+        column_index = 11 + ordinal
+        tags = [current[column_index] for current in rows]
         argument_spans = parse_argument_column(tags)
         arguments = []
         for role, start, end, segment_index in argument_spans:
-            dep_head, dep_relation = _dependency_root(start, end, heads, relations)
+            _dep_head, dep_relation = _dependency_root(
+                start, end, heads, relations
+            )
             arguments.append(GoldArgument(
                 role=role,
                 start_token=start,
