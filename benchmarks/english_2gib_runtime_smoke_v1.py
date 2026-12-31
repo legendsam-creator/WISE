@@ -63,7 +63,11 @@ def _peak_rss_mib() -> float:
     return value / (1024 * 1024) if sys.platform == "darwin" else value / 1024
 
 
-def run(iterations: int = 250, max_rss_mib: float = 512.0) -> dict:
+def run(
+    iterations: int = 250,
+    max_rss_mib: float = 512.0,
+    role_frame_model: str | None = None,
+) -> dict:
     if isinstance(iterations, bool) or not isinstance(iterations, int) or iterations < 1:
         raise ValueError("iterations must be a positive integer")
     if max_rss_mib <= 0:
@@ -71,17 +75,22 @@ def run(iterations: int = 250, max_rss_mib: float = 512.0) -> dict:
 
     started = time.perf_counter()
     analyzer = EnglishLinguisticTransfer(graph=None).fit(_training_sentences())
-    frames = PredicateRoleFrameLearner(min_support_documents=2, max_candidates=8)
-    for document in ("device-a", "device-b"):
-        frames.observe(
-            lemma="repair", roleset="repair.01", role="ARG0",
-            grammatical_relation="nsubj", participant_upos="PROPN", document_id=document,
-        )
-        frames.observe(
-            lemma="repair", roleset="repair.01", role="ARG1",
-            grammatical_relation="obj", participant_upos="NOUN", document_id=document,
-        )
-    frames = PredicateRoleFrameLearner.from_compact_dict(frames.to_compact_dict())
+    if role_frame_model is not None:
+        from pathlib import Path
+        payload = json.loads(Path(role_frame_model).read_text(encoding="utf-8"))
+        frames = PredicateRoleFrameLearner.from_compact_dict(payload)
+    else:
+        frames = PredicateRoleFrameLearner(min_support_documents=2, max_candidates=8)
+        for document in ("device-a", "device-b"):
+            frames.observe(
+                lemma="repair", roleset="repair.01", role="ARG0",
+                grammatical_relation="nsubj", participant_upos="PROPN", document_id=document,
+            )
+            frames.observe(
+                lemma="repair", roleset="repair.01", role="ARG1",
+                grammatical_relation="obj", participant_upos="NOUN", document_id=document,
+            )
+        frames = PredicateRoleFrameLearner.from_compact_dict(frames.to_compact_dict())
     reasoner = UtteranceRuleReasoner()
     examples = (
         "Nora and Milo repair engine",
@@ -129,6 +138,7 @@ def run(iterations: int = 250, max_rss_mib: float = 512.0) -> dict:
         "semcor_loaded": False,
         "raw_corpora_loaded": False,
         "compact_role_model_roundtrip": True,
+        "trained_role_frame_model_loaded": role_frame_model is not None,
         "candidate_attachments": attachment_count,
         "predicate_role_candidates": role_candidate_count,
         "evidence_records": evidence_count,
@@ -144,8 +154,12 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--iterations", type=int, default=250)
     parser.add_argument("--max-rss-mib", type=float, default=512.0)
+    parser.add_argument("--role-frame-model", default=None)
     args = parser.parse_args()
-    print(json.dumps(run(args.iterations, args.max_rss_mib), indent=2, sort_keys=True))
+    print(json.dumps(
+        run(args.iterations, args.max_rss_mib, args.role_frame_model),
+        indent=2, sort_keys=True,
+    ))
 
 
 if __name__ == "__main__":
