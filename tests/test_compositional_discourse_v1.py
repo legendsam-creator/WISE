@@ -753,3 +753,48 @@ def test_with_gerund_clause_can_be_an_adverbial_candidate():
         and item.target_event_id == "e-test"
         for item in document.clause_links
     )
+
+
+def test_reduced_relative_attaches_to_later_matrix_event_when_predicate_is_gerund_taker():
+    text = "The students arriving early were admitted."
+    meaning = _meaning(
+        "u-reduced-relative-later-matrix",
+        text,
+        unresolved_mentions=(("m-students-arriving", "students"),),
+        event_specs=(
+            ("e-arrive-reduced", "arrive", "arriving", (("m-students-arriving", "nsubj"),), "asserted"),
+            ("e-admit-reduced", "admit", "admitted", (("m-students-arriving", "nsubj"),), "asserted"),
+        ),
+    )
+
+    document = compose_document([meaning], token_sequences=[_tokens(text)])
+
+    assert any(
+        item.relation == "relative_clause_candidate"
+        and item.source_event_id == "e-admit-reduced"
+        and item.target_event_id == "e-arrive-reduced"
+        and item.confidence <= 0.42
+        for item in document.clause_links
+    )
+
+
+def test_reduced_relative_passive_participle_attaches_to_antecedent_event():
+    text = "The reports reviewed yesterday were published."
+    meaning = _meaning(
+        "u-reduced-relative-passive",
+        text,
+        unresolved_mentions=(("m-reports-reviewed", "reports"),),
+        event_specs=(
+            ("e-review-reduced", "review", "reviewed", (("m-reports-reviewed", "nsubj"),), "asserted"),
+            ("e-publish-reduced", "publish", "published", (("m-reports-reviewed", "nsubj"),), "asserted"),
+        ),
+    )
+
+    document = compose_document([meaning], token_sequences=[_tokens(text)])
+
+    assert any(
+        item.relation == "relative_clause_candidate"
+        and item.source_event_id == "e-publish-reduced"
+        and item.target_event_id == "e-review-reduced"
+        for item in document.clause_links
+    )
