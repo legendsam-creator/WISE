@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Iterable
@@ -115,6 +116,7 @@ def evaluate_validation(
     *,
     training_documents: set[str],
     max_errors_per_family: int = 25,
+    progress: bool = False,
 ) -> dict:
     rows = tuple(rows)
     if any(getattr(row, "split", None) != "validation" for row in rows):
@@ -144,12 +146,34 @@ def evaluate_validation(
     root_gold_sentences = root_predictions = 0
     root_top_correct = root_candidate_correct = 0
     root_confusion = defaultdict(Counter)
+    root_false_positives_by_predicted_category = Counter()
+    root_error_examples = []
+    evaluation_started = time.perf_counter()
 
-    for sentence in rows:
+    for row_index, sentence in enumerate(rows, start=1):
         metadata[sentence.sentence_id] = {
             "document_id": sentence.document_id,
         }
+        sentence_started = time.perf_counter()
+        if progress:
+            print(json.dumps({
+                "event": "masc_validation_sentence_start",
+                "row": row_index,
+                "total": len(rows),
+                "token_count": len(sentence.tokens),
+            }), file=sys.stderr, flush=True)
         forest = parser.parse(sentence.tokens)
+        if progress:
+            print(json.dumps({
+                "event": "masc_validation_parse_complete",
+                "row": row_index,
+                "total": len(rows),
+                "elapsed_seconds": round(time.perf_counter() - sentence_started, 3),
+                "elapsed_total_seconds": round(time.perf_counter() - evaluation_started, 3),
+                "token_count": len(sentence.tokens),
+                "packed_alternatives": len(forest.alternatives),
+                "complete": forest.complete,
+            }), file=sys.stderr, flush=True)
         status = "complete" if forest.complete else "incomplete"
         span_group = span_groups[status]
         span_group["sentences"] += 1
@@ -203,14 +227,28 @@ def evaluate_validation(
                 sentence.dependency_relations[gold_root],
                 True,
             )
-            if forest.complete:
-                root_predictions += 1
-                predicted_root = root_categories[0] if root_categories else None
-                root_confusion[gold_root_category][predicted_root or "<missing>"] += 1
-                root_top_correct += int(predicted_root == gold_root_category)
-                root_candidate_correct += int(
-                    gold_root_category in set(root_categories)
-                )
+            predicted_root = (
+                root_categories[0]
+                if forest.complete and root_categories else "<no_complete_root>"
+            )
+            # Include every unique gold root in the confusion matrix. Incomplete
+            # parses are explicit misses, not silently removed from accuracy.
+            root_confusion[gold_root_category][predicted_root] += 1
+            root_predictions += int(forest.complete)
+            root_top_correct += int(predicted_root == gold_root_category)
+            root_candidate_correct += int(
+                gold_root_category in set(root_categories)
+            )
+            if predicted_root != gold_root_category:
+                root_false_positives_by_predicted_category[predicted_root] += 1
+                if len(root_error_examples) < max_errors_per_family:
+                    root_error_examples.append({
+                        "document_id": sentence.document_id,
+                        "sentence_id": sentence.sentence_id,
+                        "gold_root_token_index": gold_root,
+                        "gold_root_category": gold_root_category,
+                        "predicted_root_category": predicted_root,
+                    })
 
         complete += int(forest.complete)
         truncated += int(forest.truncated)
@@ -248,12 +286,30 @@ def evaluate_validation(
         labels = sorted({item[3] for item in gold | best | candidates})
         per_label_best = {}
         per_label_candidates = {}
+        per_label_best_false_positives = {}
+        per_label_candidate_false_positives = {}
         for label in labels:
             gold_label = {item for item in gold if item[3] == label}
             best_label = {item for item in best if item[3] == label}
             candidate_label = {item for item in candidates if item[3] == label}
             per_label_best[label] = _metrics(best_label, gold_label)
             per_label_candidates[label] = _metrics(candidate_label, gold_label)
+            best_false_positives = sorted(best_label - gold_label)
+            candidate_false_positives = sorted(candidate_label - gold_label)
+            def span_error(item):
+                return {
+                    "document_id": metadata[item[0]]["document_id"],
+                    "sentence_id": item[0],
+                    "start_token_index": item[1],
+                    "end_token_index_exclusive": item[2],
+                    "predicted_category": item[3],
+                }
+            per_label_best_false_positives[label] = [
+                span_error(item) for item in best_false_positives[:max_errors_per_family]
+            ]
+            per_label_candidate_false_positives[label] = [
+                span_error(item) for item in candidate_false_positives[:max_errors_per_family]
+            ]
         margins = group["root_score_margins"]
         span_diagnostics[status] = {
             "sentences": group["sentences"],
@@ -261,6 +317,8 @@ def evaluate_validation(
             "packed_forest_candidate_span_metrics": _metrics(candidates, gold),
             "per_label_best_parse_span_metrics": per_label_best,
             "per_label_packed_forest_candidate_span_metrics": per_label_candidates,
+            "per_label_best_parse_false_positive_examples": per_label_best_false_positives,
+            "per_label_packed_forest_false_positive_examples": per_label_candidate_false_positives,
             "retained_correct_not_in_best_total": (
                 group["retained_correct_not_in_best"]
             ),
@@ -312,12 +370,16 @@ def evaluate_validation(
             "complete_root_predictions": root_predictions,
             "top_category_correct": root_top_correct,
             "top_category_accuracy": (
-                root_top_correct / root_predictions if root_predictions else 0.0
+                root_top_correct / root_gold_sentences if root_gold_sentences else 0.0
             ),
             "candidate_category_hits": root_candidate_correct,
             "candidate_category_recall": (
-                root_candidate_correct / root_predictions if root_predictions else 0.0
+                root_candidate_correct / root_gold_sentences if root_gold_sentences else 0.0
             ),
+            "false_positives_by_predicted_category": dict(sorted(
+                root_false_positives_by_predicted_category.items()
+            )),
+            "misclassified_examples": root_error_examples,
             "complete_root_prediction_coverage": (
                 root_predictions / root_gold_sentences if root_gold_sentences else 0.0
             ),
@@ -422,6 +484,7 @@ def main() -> int:
         validation,
         training_documents=training_documents,
         max_errors_per_family=args.max_errors_per_family,
+        progress=True,
     )
     report["source_parse_failures"] = parse_failures
     Path(args.report).write_text(
