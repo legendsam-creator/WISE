@@ -552,7 +552,7 @@ def test_generated_sentence_graph_passes_evidence_reasoner_without_promoting_rol
     assert result.executable is False
     assert audit.input_evidence_count == len(meaning.evidence)
     assert audit.orphan_evidence_ids == ()
-    assert audit.graphs_audited if hasattr(audit, "graphs_audited") else True
+    assert audit.truth_bearing_fact_count > 0
     assert not any(item.predicate == "semantic_role" for item in result.derived_facts)
     assert all(item.evidence_ids for item in result.derived_facts)
     assert all(item.evidence for item in result.derived_facts)
