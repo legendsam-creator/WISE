@@ -12,6 +12,116 @@ from wise_n.semantic_role_labeler_v1 import (
     NO_ROLE, RoleCandidate, SemanticRoleLabeler, _argument_head, _dependency_path,
 )
 
+
+
+def _sense_features(row, predicate):
+    index = predicate.token_index
+    features = {
+        f"lemma={predicate.lemma.casefold()}",
+        f"pos={row.pos[index].upper()}",
+    }
+    for offset in (-2, -1, 1, 2):
+        j = index + offset
+        if 0 <= j < len(row.tokens):
+            features.add(f"ctx{offset}:word={row.tokens[j].casefold()}")
+            features.add(f"ctx{offset}:pos={row.pos[j].upper()}")
+            features.add(
+                f"ctx{offset}:rel={row.dependency_relations[j].casefold()}"
+            )
+    for child, head in enumerate(row.heads):
+        if head == index:
+            features.add(
+                f"child={row.dependency_relations[child].casefold()}|"
+                f"{row.pos[child].upper()}|{row.tokens[child].casefold()}"
+            )
+    head = row.heads[index]
+    if 0 <= head < len(row.tokens):
+        features.add(f"parent={row.dependency_relations[index].casefold()}|"
+                     f"{row.pos[head].upper()}|{row.tokens[head].casefold()}")
+    return features
+
+
+class _PredicateSenseNB:
+    def __init__(self, smoothing=0.5):
+        self.smoothing = smoothing
+        self.classes = Counter()
+        self.features = defaultdict(Counter)
+        self.totals = Counter()
+        self.vocab = set()
+
+    def fit(self, rows):
+        for row in rows:
+            for predicate in row.predicates:
+                label = f"{predicate.lemma.casefold()}.{predicate.roleset}"
+                values = _sense_features(row, predicate)
+                self.classes[label] += 1
+                for value in values:
+                    self.features[label][value] += 1
+                    self.totals[label] += 1
+                    self.vocab.add(value)
+        return self
+
+    def predict(self, row, predicate):
+        values = _sense_features(row, predicate)
+        size = max(1, len(self.vocab))
+        total = sum(self.classes.values())
+        scores = {}
+        for label, count in self.classes.items():
+            score = __import__("math").log(count / total)
+            denominator = self.totals[label] + self.smoothing * size
+            for value in values:
+                score += __import__("math").log(
+                    (self.features[label][value] + self.smoothing) /
+                    denominator
+                )
+            scores[label] = score
+        return max(scores, key=scores.get)
+
+def _sense_metrics(train, validation):
+    model = _PredicateSenseNB().fit(train)
+    gold_counts = Counter()
+    predicted_counts = Counter()
+    correct_counts = Counter()
+    total = correct = 0
+    seen_total = seen_correct = 0
+    unseen_total = unseen_correct = 0
+    for row in validation:
+        for predicate in row.predicates:
+            gold = f"{predicate.lemma.casefold()}.{predicate.roleset}"
+            predicted = model.predict(row, predicate)
+            gold_counts[gold] += 1
+            predicted_counts[predicted] += 1
+            total += 1
+            matched = gold == predicted
+            correct += int(matched)
+            if matched:
+                correct_counts[gold] += 1
+            if model.classes[gold]:
+                seen_total += 1
+                seen_correct += int(matched)
+            else:
+                unseen_total += 1
+                unseen_correct += int(matched)
+    labels = set(gold_counts) | set(predicted_counts)
+    f1s = []
+    for label in labels:
+        tp = correct_counts[label]
+        precision = tp / predicted_counts[label] if predicted_counts[label] else 0
+        recall = tp / gold_counts[label] if gold_counts[label] else 0
+        f1s.append(2 * precision * recall / (precision + recall)
+                   if precision + recall else 0)
+    return {
+        "accuracy": correct / max(1, total),
+        "macro_f1": sum(f1s) / max(1, len(f1s)),
+        "predicate_instances": total,
+        "seen_sense_accuracy": seen_correct / max(1, seen_total),
+        "seen_sense_instances": seen_total,
+        "unseen_sense_accuracy": unseen_correct / max(1, unseen_total),
+        "unseen_sense_instances": unseen_total,
+        "classes": len(model.classes),
+        "model": "multinomial_naive_bayes_lemma_context",
+    }
+
 def diagnose(train, validation):
     model = SemanticRoleLabeler().fit(train)
     train_senses = Counter(
@@ -106,6 +216,7 @@ def diagnose(train, validation):
             "documents": len({r.document_id for r in train}),
             "predicate_sense_pairs": len(train_senses),
         },
+        "predicate_sense_prediction": _sense_metrics(train, validation),
         "validation": {
             "sentences": len(validation),
             "documents": len({r.document_id for r in validation}),
