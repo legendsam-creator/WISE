@@ -1254,8 +1254,9 @@ def parse_archive(path: str) -> dict:
             "Missing votes are not converted to unresolved labels. Round- and lemma-specific "
             "sense inventories are applied to both XML and IAA votes when available; labels "
             "without a confirmed inventory mapping remain explicitly unmapped. Sentence-index "
-            "rows are joined to agreement items only when the per-lemma row counts match, and "
-            "their text is retained only in the in-process loader, never in the report."
+            "rows are joined only when row counts match and the IAA table contains explicit "
+            "sequential item IDs proving row identity; shape-compatible ordinal-only joins are "
+            "rejected. Joined text is retained only in the in-process loader, never in the report."
         ),
     }
 
