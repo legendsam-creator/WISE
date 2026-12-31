@@ -516,16 +516,10 @@ def compose_document(utterances: Sequence[UtteranceMeaning], *,
                     else:
                         background_candidates.append(row)
 
-                # Conservative cataphora hypotheses: both the pronoun source
-                # and later target need subject-level grammatical evidence.
-                # They must be in the same sentence across an overt clause
-                # boundary and remain candidates rather than resolved links.
-                source_role, source_role_score = _mention_role_prominence(
-                    utterance, mention.mention_id
-                )
+                # Conservative cataphora hypotheses: only later non-pronominal
+                # mentions in the same sentence, across an overt clause boundary,
+                # with subject-level grammatical evidence. They remain candidates.
                 for future_mention in current_mentions:
-                    if source_role_score < 0.14:
-                        break
                     if (
                         future_mention.start <= mention.end
                         or future_mention.mention_type == "predicate"
@@ -602,8 +596,8 @@ def compose_document(utterances: Sequence[UtteranceMeaning], *,
                     evidence.append(MeaningEvidence(
                         evidence_id=source_ev, kind=relation,
                         value=(
-                            f"pronoun={pronoun};direction={direction};source_role={source_role};"
-                            f"rank={rank};mention_distance={distance};"
+                            f"pronoun={pronoun};direction={direction};rank={rank};"
+                            f"mention_distance={distance};"
                             f"target_role={role};same_paragraph={str(same_paragraph).lower()};"
                             f"paragraph_distance={paragraph_distance};focus={focus_kind};"
                             f"priority_score={score:.6f};not_a_probability;antecedent_not_selected"
