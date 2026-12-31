@@ -108,9 +108,18 @@ def test_wordnet_senses_and_relations_remain_candidates_not_assertions():
     assert engine.candidates
     assert all(item.evidence_ids for item in engine.candidates)
     assert all(
-        evidence[evidence_id].kind == "wordnet_sense_candidate"
+        evidence_id in evidence
         for candidate in engine.candidates
         for evidence_id in candidate.evidence_ids
+    )
+    assert all(
+        any(evidence[evidence_id].kind == "wordnet_sense_candidate"
+            for evidence_id in candidate.evidence_ids)
+        for candidate in engine.candidates
+    )
+    assert any(
+        item.kind == "linguistic_analyzer_model_snapshot"
+        for item in meaning.evidence
     )
     assert all(item.claim_status == "hypothesized" for item in meaning.relations)
     assert any(item.label == "hypernym" for item in meaning.relations)
