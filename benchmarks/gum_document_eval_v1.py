@@ -16,7 +16,15 @@ from benchmarks.document_meaning_eval_v1 import _read_test_jsonl, evaluate
 from wise_n.linguistic_transfer_v17 import EnglishLinguisticTransfer
 
 SCHEMA = "WISE.GUMDocumentEval.v1"
-ALLOWED_GENRES = {"academic", "bio", "court", "interview", "news", "voyage"}
+LICENSES_BY_GENRE = {
+    "academic": "CC-BY-4.0",
+    "bio": "CC-BY-SA-3.0",
+    "court": "CC-BY-4.0",
+    "interview": "CC-BY-2.5",
+    "news": "CC-BY-2.5",
+    "voyage": "CC-BY-SA-3.0",
+}
+ALLOWED_GENRES = set(LICENSES_BY_GENRE)
 PRONOUNS = {
     "he", "him", "his", "she", "her", "hers", "it", "its",
     "they", "them", "their", "theirs", "this", "that", "these", "those",
@@ -269,6 +277,7 @@ def main() -> None:
         "documents": len(records),
         "license_compatible_genres_only": True,
         "genres": sorted({item["document_id"].split("_", 2)[1] for item in records}),
+        "source_licenses": LICENSES_BY_GENRE,
         "training_overlap": False,
         "raw_text_exported": False,
     }
