@@ -511,7 +511,8 @@ def compose_document(utterances: Sequence[UtteranceMeaning], *,
                      document_id: str = "document",
                      paragraph_breaks: Sequence[int] = (),
                      candidate_budget: int = 7,
-                     candidate_ranker: dict | None = None) -> DocumentMeaning:
+                     candidate_ranker: dict | None = None,
+                     offline_diagnostics: bool = False) -> DocumentMeaning:
     """Compose utterance graphs into a document graph with candidate-only links.
 
     The default device path is capped at seven candidates. Larger budgets are
@@ -519,6 +520,10 @@ def compose_document(utterances: Sequence[UtteranceMeaning], *,
     """
     if isinstance(candidate_budget, bool) or not isinstance(candidate_budget, int) or not 1 <= candidate_budget <= 512:
         raise ValueError("candidate_budget must be between 1 and 512")
+    if candidate_budget > 7 and offline_diagnostics is not True:
+        raise ValueError("candidate budgets above seven require offline_diagnostics=True")
+    if offline_diagnostics is not True and candidate_budget != 7:
+        raise ValueError("device inference uses the fixed seven-candidate budget")
     ranker_weights = _candidate_ranker_weights(candidate_ranker)
     items = tuple(utterances)
     if not items:
