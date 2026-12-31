@@ -687,8 +687,8 @@ def build_utterance_meaning_v2(
                     candidate_synset_seen.add(synset_id)
                     sense_candidates.append(MeaningCandidate(
                         candidate_id=model_candidate_id,
-                    label=f"{synset_id}: " + " ".join(synset.definitions)[:160],
-                    kind="semcor_contextual_sense_candidate",
+                        label=f"{synset_id}: " + " ".join(synset.definitions)[:160],
+                        kind="semcor_contextual_sense_candidate",
                         source="WISE.WordSensePrediction.v1",
                         confidence=None,
                     ))
