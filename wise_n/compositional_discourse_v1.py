@@ -1795,6 +1795,38 @@ def _clause_links(
                 evidence_ids=(evidence,),
             ))
 
+    def event_has_finite_support(event_token: object) -> bool:
+        morphology = str(
+            getattr(event_token, "morphology", "")
+        ).casefold()
+        if (
+            "verbform=fin" in morphology
+            or morphology in {"finite", "present", "past", "third_person_singular"}
+        ):
+            return True
+        # A nonfinite lexical verb can still head a finite predicate phrase
+        # when it is governed by a nearby auxiliary/modal ("could spend").
+        # Do not cross another lexical verb, a clause marker, or punctuation.
+        preceding = [
+            item for item in rows
+            if 0 < int(event_token.index) - int(item.index) <= 3
+        ]
+        for auxiliary in reversed(preceding):
+            if str(getattr(auxiliary, "upos", "")).upper() == "VERB":
+                break
+            if str(getattr(auxiliary, "upos", "")).upper() == "AUX":
+                return str(getattr(auxiliary, "lemma", "")).casefold() in {
+                    "be", "am", "is", "are", "was", "were", "been", "being",
+                    "have", "has", "had", "do", "does", "did",
+                    "can", "could", "may", "might", "must", "shall", "should",
+                    "will", "would",
+                }
+            if str(getattr(auxiliary, "upos", "")).upper() in {
+                "PUNCT", "CCONJ", "SCONJ",
+            }:
+                break
+        return False
+
     # Parataxis requires two distinct overt clause subjects and a punctuation
     # boundary without a coordinator or subordinator between the predicates.
     for (left_id, left_token), (right_id, right_token) in zip(
@@ -1873,38 +1905,6 @@ def _clause_links(
             confidence=0.64,
             evidence_ids=(evidence,),
         ))
-
-    def event_has_finite_support(event_token: object) -> bool:
-        morphology = str(
-            getattr(event_token, "morphology", "")
-        ).casefold()
-        if (
-            "verbform=fin" in morphology
-            or morphology in {"finite", "present", "past", "third_person_singular"}
-        ):
-            return True
-        # A nonfinite lexical verb can still head a finite predicate phrase
-        # when it is governed by a nearby auxiliary/modal ("could spend").
-        # Do not cross another lexical verb, a clause marker, or punctuation.
-        preceding = [
-            item for item in rows
-            if 0 < int(event_token.index) - int(item.index) <= 3
-        ]
-        for auxiliary in reversed(preceding):
-            if str(getattr(auxiliary, "upos", "")).upper() == "VERB":
-                break
-            if str(getattr(auxiliary, "upos", "")).upper() == "AUX":
-                return str(getattr(auxiliary, "lemma", "")).casefold() in {
-                    "be", "am", "is", "are", "was", "were", "been", "being",
-                    "have", "has", "had", "do", "does", "did",
-                    "can", "could", "may", "might", "must", "shall", "should",
-                    "will", "would",
-                }
-            if str(getattr(auxiliary, "upos", "")).upper() in {
-                "PUNCT", "CCONJ", "SCONJ",
-            }:
-                break
-        return False
 
     # Explicit "that is," reformulations: the discourse marker follows a
     # colon, is followed by a comma, and introduces a clause with its own
