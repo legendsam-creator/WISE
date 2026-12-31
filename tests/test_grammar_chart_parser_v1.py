@@ -113,7 +113,11 @@ def test_global_packed_node_budget_stops_chart_expansion():
 
     assert forest.truncated
     assert len(forest.alternatives) <= 5
-    assert len({item.alternative_id for item in forest.alternatives}) == len(forest.alternatives)
+    identifiers = {item.alternative_id for item in forest.alternatives}
+    assert len(identifiers) == len(forest.alternatives)
+    for item in forest.alternatives:
+        assert item.left_id is None or item.left_id in identifiers
+        assert item.right_id is None or item.right_id in identifiers
 
 
 def test_invalid_global_chart_budget_is_rejected():
