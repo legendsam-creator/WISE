@@ -70,8 +70,8 @@ def evaluate(records: Iterable[dict], analyzer: EnglishLinguisticTransfer) -> di
     ambiguous_sources: set[tuple] = set()
     gold_sources: set[tuple] = set()
     pronominal_sources: set[tuple] = set()
-    covered_sources: set[tuple] = set()
-    bridge_edge_count = 0
+    bridge_edge_count = split_edge_count = 0
+    cataphoric_pronoun_count = unresolved_pronoun_count = 0
     utterance_index_by_id: dict[str, int] = {}
     paragraph_index_by_id: dict[str, int] = {}
     document_count = utterance_count = paragraph_count = 0
@@ -185,10 +185,13 @@ def evaluate(records: Iterable[dict], analyzer: EnglishLinguisticTransfer) -> di
                 (unseen_clause_gold if is_unseen else seen_clause_gold).add(key)
 
         bridge_edge_count += int(record.get("gold_bridging_edges", 0))
+        split_edge_count += int(record.get("gold_split_edges", 0))
+        cataphoric_pronoun_count += int(record.get("gold_cataphoric_pronouns", 0))
+        unresolved_pronoun_count += int(record.get("gold_unresolved_pronouns", 0))
 
     predicted_sources = {(edge[0], edge[1], edge[2]) for edge in coref_pred}
-    covered_sources = predicted_sources & gold_sources
     pronominal_covered = predicted_sources & pronominal_sources
+    gold_antecedent_covered = {(edge[0], edge[1], edge[2]) for edge in (coref_pred & coref_gold)} & pronominal_sources
 
     ambiguous_pred = {
         edge for edge in coref_pred
@@ -282,14 +285,25 @@ def evaluate(records: Iterable[dict], analyzer: EnglishLinguisticTransfer) -> di
             "false_positive_edges": len(coref_pred - coref_gold),
             "false_negative_edges": len(coref_gold - coref_pred),
             "bridge_edges_excluded_from_coreference": bridge_edge_count,
+            "split_edges_excluded_from_coreference": split_edge_count,
+            "cataphoric_pronouns_outside_prior_antecedent_scope": cataphoric_pronoun_count,
+            "pronouns_without_same_entity_mentions": unresolved_pronoun_count,
         },
         "abstention": {
-            "gold_pronominal_sources": len(pronominal_sources),
+            "gold_anaphoric_pronominal_sources": len(pronominal_sources),
             "pronominal_sources_with_any_candidate": len(pronominal_covered),
+            "pronominal_sources_with_a_gold_antecedent_candidate": len(gold_antecedent_covered),
             "abstained_pronominal_sources": len(pronominal_sources - pronominal_covered),
-            "pronominal_candidate_coverage": (
+            "candidate_generation_coverage": (
                 len(pronominal_covered) / len(pronominal_sources)
                 if pronominal_sources else 0.0
+            ),
+            "gold_antecedent_candidate_coverage": (
+                len(gold_antecedent_covered) / len(pronominal_sources)
+                if pronominal_sources else 0.0
+            ),
+            "candidates_only_wrong_for_source_count": len(
+                pronominal_covered - gold_antecedent_covered
             ),
             "automatic_selections": 0,
         },
