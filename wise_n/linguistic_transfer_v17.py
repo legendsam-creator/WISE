@@ -987,9 +987,12 @@ class EnglishLinguisticTransfer:
         # Finite and non-finite adverbial clauses with overt subordinators.
         # Ignore a nearby participial modifier as the matrix predicate. The
         # matrix endpoint must be finite and carry its own subject evidence.
+        subordinator_surfaces = subordinators | {
+            "though", "even", "whether", "where", "wherever", "whenever",
+        }
         for marker_index, item in enumerate(rows):
             marker = item.surface.casefold()
-            if marker not in subordinators:
+            if marker not in subordinator_surfaces:
                 continue
             previous_token_index = marker_index - 1
             if (
@@ -1122,17 +1125,12 @@ class EnglishLinguisticTransfer:
                 or "participle" in parent_morphology
                 or parent_morphology in {"participle", "past_participle"}
             )
-            parent_is_nominal_acl_predicate = any(
-                relation.relation == "acl"
-                and relation.child_index == parent_index
-                for relation in candidates.values()
-            )
+            # Without predicate-specific UD support, "to"-infinitives
+            # remain xcomp by default. A nominal ACL parent plus an object
+            # does not distinguish an argument infinitive ("taken to suggest")
+            # from a purpose adjunct.
             selected_advcl = (
                 advcl_support >= 2 and advcl_support > xcomp_support
-            ) or (
-                participial_parent
-                and parent_is_nominal_acl_predicate
-                and child_has_object
             )
             if selected_advcl:
                 add(parent_index, child_index, "advcl", "to",
@@ -1172,12 +1170,19 @@ class EnglishLinguisticTransfer:
             # subordinate clause ("including when ...") or an NP. They are
             # not controlled adverbial clauses merely because a later verb
             # was projected as an object/oblique.
+            following_surface = (
+                following_content.surface.casefold()
+                if following_content is not None else ""
+            )
             if (
                 target_has_subject
                 or not target_has_object_or_oblique
                 or (
                     following_content is not None
-                    and following_content.upos in {"CCONJ", "SCONJ"}
+                    and (
+                        following_content.upos in {"CCONJ", "SCONJ"}
+                        or following_surface in subordinator_surfaces
+                    )
                 )
             ):
                 continue
