@@ -1779,6 +1779,280 @@ def _clause_links(
                 ))
                 break
 
+    def add_clausal_subject_candidate(
+        matrix_id: str,
+        target_id: str,
+        marker: str,
+        confidence: float,
+        evidence_kind: str,
+        start: int,
+        end: int,
+    ) -> None:
+        if matrix_id == target_id or any(
+            item.source_event_id == matrix_id
+            and item.target_event_id == target_id
+            and item.relation == "clausal_subject_candidate"
+            for item in links
+        ):
+            return
+        evidence_id = add_evidence(MeaningEvidence(
+            evidence_id=_stable_id(
+                "evidence-clausal-subject-pattern",
+                meaning.utterance_id, matrix_id, target_id,
+                marker, evidence_kind, start, end,
+            ),
+            kind=evidence_kind,
+            value=marker or "implicit_clausal_subject",
+            source="wise_document_clause_composer",
+            confidence=confidence,
+            start=max(0, start),
+            end=max(max(0, start), end),
+            source_ref=f"utterance:{meaning.utterance_id}",
+        ))
+        links.append(ClauseLink(
+            link_id=_stable_id(
+                "clause-link-clausal-subject-pattern",
+                meaning.utterance_id, matrix_id, target_id,
+                marker, evidence_kind,
+            ),
+            source_event_id=matrix_id,
+            target_event_id=target_id,
+            relation="clausal_subject_candidate",
+            marker=marker,
+            confidence=confidence,
+            evidence_ids=(evidence_id,),
+        ))
+
+    # Fronted infinitival subjects: "To apply ... would deny ...".
+    # Require a sentence-initial infinitive, a finite matrix predicate governed
+    # by a nearby auxiliary/modal, and an argument that is object-like in an
+    # intervening infinitive but projected as the matrix subject. This avoids
+    # converting ordinary purpose adjuncts ("To save money, they ...") into
+    # subjects.
+    if ordered_event_tokens:
+        first_id, first_token = ordered_event_tokens[0]
+        first_morphology = str(
+            getattr(first_token, "morphology", "")
+        ).casefold()
+        leading_to = next((
+            item for item in rows
+            if _surface(item, meaning.text).casefold() == "to"
+            and 0 <= int(item.start) <= 4
+            and int(item.end) <= int(first_token.start)
+        ), None)
+        if leading_to is not None and "verbform=inf" in first_morphology:
+            first_event = event_by_id.get(first_id)
+            first_arguments = {
+                item.mention_id: (item.grammatical_role or "").split(":", 1)[0]
+                for item in (first_event.participants if first_event else ())
+            }
+            for matrix_id, matrix_token in ordered_event_tokens[1:]:
+                if not event_has_finite_support(matrix_token):
+                    continue
+                between = [
+                    item for item in rows
+                    if int(first_token.end) <= int(item.start)
+                    and int(item.end) <= int(matrix_token.start)
+                ]
+                if any(
+                    _surface(item, meaning.text) in _HARD_BOUNDARIES
+                    or str(getattr(item, "upos", "")).upper() in {"CCONJ", "SCONJ"}
+                    for item in between
+                ):
+                    continue
+                auxiliary_before_matrix = any(
+                    str(getattr(item, "upos", "")).upper() == "AUX"
+                    and 0 < int(matrix_token.index) - int(item.index) <= 3
+                    for item in rows
+                )
+                if not auxiliary_before_matrix:
+                    continue
+                matrix_event = event_by_id.get(matrix_id)
+                matrix_subjects = {
+                    item.mention_id
+                    for item in (matrix_event.participants if matrix_event else ())
+                    if (item.grammatical_role or "").split(":", 1)[0] == "nsubj"
+                }
+                embedded_object_ids = {
+                    item.mention_id
+                    for other_id, _other_token in ordered_event_tokens
+                    if other_id != matrix_id and int(other_id != first_id)
+                    and int(first_token.index) < int(_other_token.index) < int(matrix_token.index)
+                    for item in (
+                        event_by_id[other_id].participants
+                        if other_id in event_by_id else ()
+                    )
+                    if (item.grammatical_role or "").split(":", 1)[0]
+                    in {"obj", "iobj", "obl"}
+                }
+                if not (first_arguments or matrix_subjects):
+                    continue
+                if not matrix_subjects.intersection(embedded_object_ids):
+                    continue
+                add_clausal_subject_candidate(
+                    matrix_id, first_id, "to", 0.58,
+                    "fronted_infinitival_subject_with_argument_reuse",
+                    int(leading_to.start), int(matrix_token.end),
+                )
+                break
+
+    # Postposed "for NP to VP" subjects, especially with impersonal
+    # predicates ("It takes ... for evolutionary change to happen").
+    for position, token in enumerate(rows):
+        if _surface(token, meaning.text).casefold() != "for":
+            continue
+        following_to = next((
+            item for item in rows[position + 1:]
+            if _surface(item, meaning.text).casefold() == "to"
+            and int(item.start) - int(token.end) <= 45
+        ), None)
+        if following_to is None:
+            continue
+        target = _nearest_event(following_to, event_tokens, left=False)
+        matrix = _nearest_event(token, event_tokens, left=True)
+        if target is None or matrix is None or target[0] == matrix[0]:
+            continue
+        target_event = event_by_id.get(target[0])
+        matrix_event = event_by_id.get(matrix[0])
+        target_subjects = [
+            mention_by_id.get(item.mention_id)
+            for item in (target_event.participants if target_event else ())
+            if (item.grammatical_role or "").split(":", 1)[0] in {"nsubj", "csubj"}
+        ]
+        target_subjects = [
+            item for item in target_subjects
+            if item is not None and int(token.end) <= item.start < int(following_to.start)
+        ]
+        matrix_subjects = [
+            mention_by_id.get(item.mention_id)
+            for item in (matrix_event.participants if matrix_event else ())
+            if (item.grammatical_role or "").split(":", 1)[0] == "nsubj"
+        ]
+        matrix_subjects = [item for item in matrix_subjects if item is not None]
+        matrix_lemma = next(
+            (item.lemma.casefold() for item in meaning.predicates
+             if matrix_event is not None and item.predicate_id == matrix_event.predicate_id),
+            "",
+        )
+        if (
+            not target_subjects
+            or matrix_lemma not in {"take", "require", "cost", "remain", "seem"}
+            or not matrix_subjects
+            or not any(item.surface.casefold() == "it" for item in matrix_subjects)
+        ):
+            continue
+        add_clausal_subject_candidate(
+            matrix[0], target[0], "for", 0.60,
+            "for_np_to_infinitive_subject",
+            int(token.start), int(target[1].end),
+        )
+
+    # A whether-clause can be the subject complement of an impersonal
+    # "remain/be an open question" construction rather than a ccomp.
+    for position, token in enumerate(rows):
+        if _surface(token, meaning.text).casefold() != "whether":
+            continue
+        matrix = _nearest_event(token, event_tokens, left=True)
+        target = _nearest_event(token, event_tokens, left=False)
+        if matrix is None or target is None or matrix[0] == target[0]:
+            continue
+        matrix_event = event_by_id.get(matrix[0])
+        matrix_lemma = next(
+            (item.lemma.casefold() for item in meaning.predicates
+             if matrix_event is not None and item.predicate_id == matrix_event.predicate_id),
+            "",
+        )
+        question_mentions = [
+            item for item in meaning.mentions
+            if item.mention_type != "predicate"
+            and item.end <= int(token.start)
+            and "question" in item.surface.casefold()
+            and int(token.start) - item.end <= 28
+        ]
+        if matrix_lemma not in {"remain", "be", "seem"} or not question_mentions:
+            continue
+        if event_has_subject_after(target[0], token) is False:
+            continue
+        add_clausal_subject_candidate(
+            matrix[0], target[0], "whether", 0.60,
+            "whether_clause_after_open_question",
+            int(token.start), int(target[1].end),
+        )
+
+    # Passive assertion/reporting predicates can take a that-clause subject:
+    # "it is asserted by X that ...". Require passive morphology and an
+    # overt subject in the following clause.
+    for position, token in enumerate(rows):
+        if _surface(token, meaning.text).casefold() != "that":
+            continue
+        if str(getattr(token, "upos", "")).upper() != "SCONJ":
+            continue
+        matrix = _nearest_event(token, event_tokens, left=True)
+        target = _nearest_event(token, event_tokens, left=False)
+        if matrix is None or target is None or matrix[0] == target[0]:
+            continue
+        matrix_event = event_by_id.get(matrix[0])
+        matrix_predicate = next(
+            (item for item in meaning.predicates
+             if matrix_event is not None and item.predicate_id == matrix_event.predicate_id),
+            None,
+        )
+        morphology = str(getattr(matrix[1], "morphology", "")).casefold()
+        if (
+            matrix_predicate is None
+            or matrix_predicate.lemma.casefold() not in {"assert", "claim", "report", "say"}
+            or "voice=pass" not in morphology
+            or event_has_subject_after(target[0], token) is not True
+        ):
+            continue
+        add_clausal_subject_candidate(
+            matrix[0], target[0], "that", 0.60,
+            "that_clause_subject_of_passive_reporting_predicate",
+            int(token.start), int(target[1].end),
+        )
+
+    # Adjectival-complement infinitives can be clausal subjects of an
+    # impersonal "seem/appear" predicate ("it would seem possible to design").
+    for position, token in enumerate(rows):
+        if (
+            _surface(token, meaning.text).casefold() != "to"
+            or str(getattr(token, "upos", "")).upper() not in {"ADP", "PART"}
+        ):
+            continue
+        matrix = _nearest_event(token, event_tokens, left=True)
+        target = _nearest_event(token, event_tokens, left=False)
+        if matrix is None or target is None or matrix[0] == target[0]:
+            continue
+        matrix_event = event_by_id.get(matrix[0])
+        matrix_lemma = next(
+            (item.lemma.casefold() for item in meaning.predicates
+             if matrix_event is not None and item.predicate_id == matrix_event.predicate_id),
+            "",
+        )
+        preceding_adjective = next(
+            (
+                _surface(item, meaning.text).casefold()
+                for item in reversed(rows[:position])
+                if str(getattr(item, "upos", "")).upper() not in {"AUX", "PART", "ADV"}
+            ),
+            "",
+        )
+        matrix_subjects = event_subject_mentions(matrix[0])
+        if (
+            matrix_lemma not in {"seem", "appear"}
+            or preceding_adjective not in {"possible", "easy", "hard", "difficult"}
+            or not matrix_subjects
+            or not any(mention.surface.casefold() == "it"
+                       for mention in matrix_subjects.values())
+            or "verbform=inf" not in str(getattr(target[1], "morphology", "")).casefold()
+        ):
+            continue
+        add_clausal_subject_candidate(
+            matrix[0], target[0], "to", 0.58,
+            "adjective_complement_infinitival_subject",
+            int(token.start), int(target[1].end),
+        )
+
     # Clausal subjects are linked only when the matrix event explicitly
     # assigns csubj to a mention span containing a separately aligned event.
     for matrix_id, matrix_token in ordered_event_tokens:
