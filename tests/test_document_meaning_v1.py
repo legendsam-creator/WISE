@@ -1,0 +1,102 @@
+from wise_n.document_meaning_v1 import compose_document
+from wise_n.utterance_meaning_v1 import (
+    EventFrame, MeaningMention, PredicateNode, UtteranceMeaning,
+)
+
+
+def _mention(identifier, surface, start, end, kind="entity"):
+    return MeaningMention(
+        mention_id=identifier, surface=surface, start=start, end=end,
+        mention_type=kind,
+    )
+
+
+def _utterance(identifier, text, mentions=(), predicates=(), events=()):
+    return UtteranceMeaning(
+        utterance_id=identifier, text=text, mentions=tuple(mentions),
+        predicates=tuple(predicates), events=tuple(events),
+    )
+
+
+def test_document_coreference_is_candidate_only_and_cross_utterance():
+    first = _utterance("u1", "Ruth arrived.", (_mention("m-ruth", "Ruth", 0, 4),))
+    second = _utterance("u2", "She waited.", (_mention("m-she", "She", 0, 3),))
+    document = compose_document((first, second), document_id="doc-1")
+
+    assert len(document.discourse_references) == 1
+    link = document.discourse_references[0]
+    assert (link.source_utterance_id, link.source_mention_id) == ("u2", "m-she")
+    assert (link.target_utterance_id, link.target_mention_id) == ("u1", "m-ruth")
+    assert link.status == "candidate"
+    assert not document.executable
+    assert document.discourse_references[0].evidence_ids
+
+
+def test_document_coreference_preserves_multiple_antecedent_candidates():
+    first = _utterance("u1", "Ruth called Ben.", (
+        _mention("m-ruth", "Ruth", 0, 4),
+        _mention("m-ben", "Ben", 12, 15),
+    ))
+    second = _utterance("u2", "She answered.", (_mention("m-she", "She", 0, 3),))
+    document = compose_document((first, second))
+
+    assert len(document.discourse_references) == 2
+    assert {item.target_mention_id for item in document.discourse_references} == {
+        "m-ruth", "m-ben"
+    }
+    assert {item.rank for item in document.discourse_references} == {1, 2}
+    assert all(item.status == "candidate" for item in document.discourse_references)
+
+
+def test_document_clause_composition_retains_event_links_and_connective():
+    text = "Ruth left because Ben called."
+    mentions = (
+        _mention("m-left", "left", 5, 9, "predicate"),
+        _mention("m-called", "called", 23, 29, "predicate"),
+    )
+    predicates = (
+        PredicateNode("p-left", "leave", mention_id="m-left"),
+        PredicateNode("p-call", "call", mention_id="m-called"),
+    )
+    events = (
+        EventFrame("e-left", "p-left", ()),
+        EventFrame("e-call", "p-call", ()),
+    )
+    meaning = _utterance("u1", text, mentions, predicates, events)
+    document = compose_document((meaning,))
+
+    assert len(document.clauses) == 2
+    assert document.clauses[0].parent_clause_id is None
+    assert document.clauses[1].parent_clause_id == document.clauses[0].clause_id
+    assert document.clauses[1].relation == "cause"
+    assert document.clauses[1].connective == "because"
+    assert document.clauses[1].evidence_ids
+
+
+def test_speech_act_and_quote_boundaries_are_evidence_backed_candidates():
+    meaning = _utterance("u1", 'Ruth said, "Wait!"')
+    document = compose_document((meaning,))
+
+    assert document.speech_acts[0].act == "exclamation"
+    assert document.speech_acts[0].status == "candidate"
+    assert len(document.quote_boundaries) == 1
+    quote = document.quote_boundaries[0]
+    assert meaning.text[quote.start:quote.end] == '"Wait!"'
+    assert quote.evidence_ids
+
+
+def test_unresolved_pronoun_and_plural_agreement_do_not_force_a_link():
+    singular = _utterance("u1", "Ruth arrived.", (_mention("m-ruth", "Ruth", 0, 4),))
+    plural_pronoun = _utterance("u2", "They waited.", (_mention("m-they", "They", 0, 4),))
+    document = compose_document((singular, plural_pronoun))
+
+    assert document.discourse_references == ()
+    assert any(item.kind == "unresolved_anaphora" for item in document.evidence)
+
+
+def test_document_meaning_roundtrip_is_json_ready():
+    meaning = _utterance("u1", "Ruth arrived.", (_mention("m-ruth", "Ruth", 0, 4),))
+    document = compose_document((meaning,))
+    payload = document.to_dict()
+    assert payload["schema"] == "WISE.DocumentMeaning.v1"
+    assert payload["utterances"][0]["utterance_id"] == "u1"
