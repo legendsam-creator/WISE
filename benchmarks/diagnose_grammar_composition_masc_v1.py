@@ -168,7 +168,7 @@ def _error_profile(edges: set, metadata: dict) -> dict:
             else "complete"
         ] += 1
         head_matches = gold_head == governor
-        relation_matches = gold_relation == relation
+        relation_matches = _canonical_masc_relation(gold_relation) == relation
         if head_matches and not relation_matches:
             same_head_wrong_relation += 1
         elif relation_matches and not head_matches:
