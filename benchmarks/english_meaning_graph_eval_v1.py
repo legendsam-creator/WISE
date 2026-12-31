@@ -909,15 +909,6 @@ def main() -> None:
         json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
     )
-    if args.role_frame_model_output is not None:
-        args.role_frame_model_output.parent.mkdir(parents=True, exist_ok=True)
-        args.role_frame_model_output.write_text(
-            json.dumps(
-                report["deployment_assets"]["predicate_role_frame_model"],
-                ensure_ascii=False, indent=2, sort_keys=True,
-            ) + "\n",
-            encoding="utf-8",
-        )
     print(json.dumps({
         "schema": report["schema"],
         "resources": report["resources"],
