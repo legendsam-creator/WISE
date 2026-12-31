@@ -4,6 +4,7 @@ import pytest
 
 from wise_n.grammar_chart_parser_v1 import (
     GrammarChartParser,
+    POS,
     evaluate_projected_spans,
     category,
     phrase_category,
@@ -298,6 +299,36 @@ def test_phrase_categories_are_typed_instead_of_collapsed_to_frag():
     assert category("NOUN", "root", True) == "FRAG_NP"
     assert category("VERB", "root", True) == "S"
 
+
+
+def test_research_pos_ambiguity_is_not_truncated_before_chart_search():
+    rows = [
+        _sentence(
+            f"train-pos-{tag.lower()}",
+            ["blend"],
+            [tag],
+            [-1],
+            ["root"],
+        )
+        for tag in sorted(POS)
+    ]
+    parser = GrammarChartParser().fit(rows)
+    token = SimpleNamespace(
+        index=0,
+        surface="blend",
+        upos="X",
+        pos_confidence=0.0,
+    )
+    forest = parser.parse_transfer(SimpleNamespace(tokens=(token,)))
+    lexical_tags = {
+        item.symbol for item in forest.alternatives
+        if item.start == 0 and item.end == 1 and item.symbol in POS
+    }
+
+    assert lexical_tags == set(POS)
+    assert {tag for tag, _score in parser.pos_candidates("blend")} == set(POS)
+    assert {tag for tag, _score in parser.pos_candidates("blend", limit=4)}.__len__() == 4
+    assert parser.summary()["lexical_pos_candidates_unpruned_by_default"] is True
 
 def test_research_defaults_do_not_apply_deployment_search_caps():
     parser = GrammarChartParser()
