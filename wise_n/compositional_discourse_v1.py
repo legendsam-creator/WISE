@@ -1288,6 +1288,11 @@ def _clause_links(
             marker=marker,
             confidence=confidence,
             evidence_ids=tuple(link_evidence_ids),
+            source_mention_id=(
+                relative_antecedent_id
+                if relation == "relative_clause_candidate"
+                else None
+            ),
         ))
 
     # Reduced relative clauses have no overt relative marker ("students
@@ -1495,7 +1500,187 @@ def _clause_links(
             marker="",
             confidence=0.42,
             evidence_ids=(evidence,),
+            source_mention_id=antecedent_id,
         ))
+
+    # Nominal-headed ACLs attach an embedded predicate to a noun phrase,
+    # not necessarily to another event. Preserve the nominal head mention
+    # explicitly so evaluation and downstream reasoning do not substitute a
+    # nearby but unrelated matrix predicate.
+    existing_nominal_targets = {
+        (item.source_mention_id, item.target_event_id)
+        for item in links
+        if item.source_mention_id is not None
+    }
+    ordered_event_tokens = sorted(
+        event_tokens.items(), key=lambda item: int(item[1].index)
+    )
+    for target_id, target_token in ordered_event_tokens:
+        target_event = event_by_id.get(target_id)
+        target_morphology = str(
+            getattr(target_token, "morphology", "")
+        ).casefold()
+        target_surface = _surface(target_token, meaning.text).casefold()
+        explicitly_finite = (
+            "verbform=fin" in target_morphology
+            or target_morphology in {
+                "finite", "present", "past", "third_person_singular",
+            }
+        )
+        acl_form = (
+            not explicitly_finite
+            and (
+                "verbform=part" in target_morphology
+                or "verbform=ger" in target_morphology
+                or "verbform=inf" in target_morphology
+                or "part" in target_morphology
+                or "gerund" in target_morphology
+                or (
+                    target_morphology in {"", "unspecified"}
+                    and target_surface.endswith(("ing", "ed", "en"))
+                )
+            )
+        )
+        if target_event is None or not acl_form:
+            continue
+        target_subjects = event_subject_ids(target_id)
+        options = []
+        for mention in meaning.mentions:
+            if (
+                mention.mention_type == "predicate"
+                or mention.mention_id in target_subjects
+                and mention.mention_id not in {
+                    participant.mention_id
+                    for participant in target_event.participants
+                }
+            ):
+                continue
+            normalized = mention.surface.casefold().strip(
+                ".,!?;:()[]{}\\\"'“”‘’"
+            )
+            if normalized in _PRONOUNS:
+                continue
+            if mention.end > int(target_token.start):
+                continue
+            gap = int(target_token.start) - int(mention.end)
+            if gap < 0 or gap > 48:
+                continue
+            if (mention.mention_id, target_id) in existing_nominal_targets:
+                continue
+            intervening = [
+                item for item in rows
+                if int(item.start) >= int(mention.end)
+                and int(item.end) <= int(target_token.start)
+            ]
+            if any(
+                _surface(item, meaning.text) in _HARD_BOUNDARIES
+                or str(getattr(item, "upos", "")).upper() in {"CCONJ", "SCONJ"}
+                for item in intervening
+            ):
+                continue
+            markers = [
+                _surface(item, meaning.text).casefold()
+                for item in intervening
+                if str(getattr(item, "upos", "")).upper() in {"ADP", "PART"}
+            ]
+            if any(marker not in {
+                "in", "of", "by", "to", "with", "for", "from", "without",
+            } for marker in markers):
+                continue
+            if len(markers) > 1:
+                continue
+            # A noun phrase must be syntactically anchored somewhere in the
+            # local meaning graph, or be an argument of the target itself.
+            # This rejects mere proximity between an unrelated noun and verb.
+            target_uses_mention = any(
+                participant.mention_id == mention.mention_id
+                for participant in target_event.participants
+            )
+            context_events = [
+                (event_id, event_token, event)
+                for event_id, event_token in ordered_event_tokens
+                if event_id != target_id
+                for event in [event_by_id.get(event_id)]
+                if event is not None and any(
+                    participant.mention_id == mention.mention_id
+                    for participant in event.participants
+                )
+            ]
+            if not target_uses_mention and not context_events:
+                continue
+            # The "to" of a verbal complement belongs to the verb on its left,
+            # not to the nominal head, so abstain when a separate predicate
+            # intervenes between the mention and this infinitive.
+            if "to" in markers and any(
+                int(mention.end) <= int(event_token.start)
+                < int(target_token.start)
+                for event_id, event_token in event_tokens.items()
+                if event_id != target_id
+            ):
+                continue
+            context_event_id = (
+                min(
+                    context_events,
+                    key=lambda item: abs(
+                        int(target_token.index) - int(item[1].index)
+                    ),
+                )[0]
+                if context_events else
+                next(
+                    (
+                        event_id for event_id, _event_token in ordered_event_tokens
+                        if event_id != target_id
+                    ),
+                    None,
+                )
+            )
+            if context_event_id is None:
+                continue
+            role_support = any(
+                participant.mention_id == mention.mention_id
+                and (participant.grammatical_role or "").split(":", 1)[0]
+                in {"nsubj", "obj", "iobj", "obl", "nmod"}
+                for event_id, _event_token, event in context_events
+                for participant in event.participants
+            )
+            confidence = 0.54 if target_uses_mention else (
+                0.52 if role_support and markers else 0.48
+            )
+            evidence_id = add_evidence(MeaningEvidence(
+                evidence_id=_stable_id(
+                    "evidence-nominal-acl",
+                    meaning.utterance_id, mention.mention_id,
+                    target_id, markers,
+                ),
+                kind="nominal_head_acl_attachment",
+                value=mention.surface,
+                source="wise_document_clause_composer",
+                confidence=confidence,
+                start=(
+                    mention.head_start
+                    if mention.head_start is not None else mention.start
+                ),
+                end=(
+                    mention.head_end
+                    if mention.head_end is not None else mention.end
+                ),
+                source_ref=f"utterance:{meaning.utterance_id}",
+            ))
+            links.append(ClauseLink(
+                link_id=_stable_id(
+                    "clause-link-nominal-acl",
+                    meaning.utterance_id, mention.mention_id,
+                    target_id, markers,
+                ),
+                source_event_id=context_event_id,
+                target_event_id=target_id,
+                relation="nominal_acl_candidate",
+                marker=markers[-1] if markers else "",
+                confidence=confidence,
+                evidence_ids=(evidence_id,),
+                source_mention_id=mention.mention_id,
+            ))
+            existing_nominal_targets.add((mention.mention_id, target_id))
 
     # Complement-taking predicates can embed a clause without an overt
     # complementizer ("She said he left"). Keep this as a weaker hypothesis.
