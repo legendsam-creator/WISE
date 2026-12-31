@@ -12,6 +12,7 @@ up as lexical units before any word-by-word composition is attempted.
 from __future__ import annotations
 
 import re
+from math import log
 from collections import defaultdict
 from dataclasses import dataclass
 from typing import Iterable, Sequence
@@ -91,6 +92,7 @@ _SUFFIX_RULES = (
     ("ee", "undergoer", "person affected by the action", ("v",), ("n",)),
     ("ment", "event_or_result", "action, process or result of", ("v",), ("n",)),
     ("ation", "event_or_result", "action, process or result of", ("v",), ("n",)),
+    ("ion", "event_or_result", "action, process or result of", ("v",), ("n",)),
     ("tion", "event_or_result", "action, process or result of", ("v",), ("n",)),
     ("sion", "event_or_result", "action, process or result of", ("v",), ("n",)),
     ("ly", "manner", "in a manner that is", ("a",), ("r",)),
@@ -153,19 +155,30 @@ class DerivationalRule:
     support: int
     confidence: float
     source: str = "oewn_morphosemantic_relation"
+    spelling_change: str = "direct"
 
 
 class DerivationalAffixLearner:
-    """Learn suffix-to-semantic-role patterns from OEWN sense relations."""
+    """Learn typed suffix relations from attested, whitelist-bounded boundaries."""
 
-    def __init__(self, *, min_support: int = 2) -> None:
+    _SUFFIXES = tuple(sorted({item[0] for item in _SUFFIX_RULES}, key=lambda value: (-len(value), value)))
+
+    def __init__(
+        self, *, min_support: int = 2, minimum_relation_frequency: float = 0.60
+    ) -> None:
         if min_support < 1:
             raise ValueError("min_support must be positive")
+        if not 0.0 < minimum_relation_frequency <= 1.0:
+            raise ValueError("minimum_relation_frequency must be in (0, 1]")
         self.min_support = int(min_support)
-        self._pairs: dict[tuple[str, str, str, str], set[tuple[str, str]]] = defaultdict(set)
+        self.minimum_relation_frequency = float(minimum_relation_frequency)
+        self._pairs: dict[tuple[str, str, str, str, str], set[tuple[str, str]]] = defaultdict(set)
+        self._pair_totals: dict[tuple[str, str, str, str], set[tuple[str, str]]] = defaultdict(set)
 
-    @staticmethod
-    def _suffix_pair(left: str, right: str) -> tuple[str, str, str] | None:
+    @classmethod
+    def _suffix_pair_details(
+        cls, left: str, right: str
+    ) -> tuple[str, str, str, str] | None:
         a, b = normalize_lemma(left), normalize_lemma(right)
         if " " in a or " " in b or a == b:
             return None
@@ -173,12 +186,30 @@ class DerivationalAffixLearner:
             base, derived = a, b
         else:
             base, derived = b, a
-        if len(base) < 3 or not derived.startswith(base):
+        if len(base) < 3 or len(derived) <= len(base):
             return None
-        affix = derived[len(base):]
-        if not 1 <= len(affix) <= 6 or not affix.isalpha():
-            return None
-        return base, derived, affix
+        for affix in cls._SUFFIXES:
+            if not derived.endswith(affix):
+                continue
+            stem = derived[:-len(affix)]
+            if stem == base:
+                return base, derived, affix, "direct"
+            if stem + "e" == base:
+                return base, derived, affix, "silent_e_drop"
+            if base.endswith("y") and stem == base[:-1] + "i":
+                return base, derived, affix, "y_to_i"
+            if (
+                len(stem) >= 4 and stem[-1] == stem[-2]
+                and stem[-1].isalpha() and stem[-1] not in "aeiou"
+                and stem[:-1] == base
+            ):
+                return base, derived, affix, "consonant_doubling"
+        return None
+
+    @classmethod
+    def _suffix_pair(cls, left: str, right: str) -> tuple[str, str, str] | None:
+        details = cls._suffix_pair_details(left, right)
+        return details[:3] if details is not None else None
 
     def fit(self, graph: WordNetLexicalGraph) -> "DerivationalAffixLearner":
         for source in graph.senses.values():
@@ -187,39 +218,44 @@ class DerivationalAffixLearner:
                 relation = edge.relation.casefold().replace("-", "_")
                 if target is None or relation not in _RELATION_OPERATORS:
                     continue
-                pair = self._suffix_pair(source.lemma, target.lemma)
-                if pair is None:
+                details = self._suffix_pair_details(source.lemma, target.lemma)
+                if details is None:
                     continue
-                base, derived, affix = pair
+                base, derived, affix, spelling_change = details
                 base_senses = graph.senses_for(base)
                 derived_senses = graph.senses_for(derived)
                 base_pos = next((item.part_of_speech for item in base_senses if item.lemma == base), None)
                 derived_pos = next((item.part_of_speech for item in derived_senses if item.lemma == derived), None)
                 if base_pos is None or derived_pos is None:
-                    # Use the source/target POS when the lexical index has a form variant.
                     base_pos = source.part_of_speech if source.lemma == base else target.part_of_speech
                     derived_pos = target.part_of_speech if target.lemma == derived else source.part_of_speech
-                self._pairs[(affix, relation, base_pos, derived_pos)].add((base, derived))
+                pair = (base, derived)
+                self._pairs[(affix, relation, base_pos, derived_pos, spelling_change)].add(pair)
+                self._pair_totals[(affix, base_pos, derived_pos, spelling_change)].add(pair)
         return self
 
     @property
     def rules(self) -> tuple[DerivationalRule, ...]:
         output = []
-        for (affix, relation, base_pos, derived_pos), pairs in self._pairs.items():
+        for (affix, relation, base_pos, derived_pos, spelling_change), pairs in self._pairs.items():
             support = len(pairs)
-            if support < self.min_support:
+            total = len(self._pair_totals[(affix, base_pos, derived_pos, spelling_change)])
+            if support < self.min_support or total < support:
+                continue
+            relation_frequency = (support + 1.0) / (total + 2.0)
+            if relation_frequency < self.minimum_relation_frequency:
                 continue
             output.append(DerivationalRule(
-                affix=affix,
-                relation=relation,
-                base_pos=base_pos,
-                derived_pos=derived_pos,
-                support=support,
-                confidence=min(0.97, 0.60 + 0.04 * support),
+                affix=affix, relation=relation, base_pos=base_pos,
+                derived_pos=derived_pos, support=support,
+                confidence=relation_frequency, spelling_change=spelling_change,
             ))
         return tuple(sorted(
             output,
-            key=lambda item: (-item.support, item.affix, item.relation, item.base_pos),
+            key=lambda item: (
+                -item.support, item.affix, item.relation,
+                item.base_pos, item.derived_pos, item.spelling_change,
+            ),
         ))
 
     def summary(self) -> dict:
@@ -227,14 +263,16 @@ class DerivationalAffixLearner:
             "observed_affix_relation_pairs": sum(len(value) for value in self._pairs.values()),
             "promoted_rules": len(self.rules),
             "minimum_distinct_lexical_pairs": self.min_support,
+            "minimum_relation_frequency": self.minimum_relation_frequency,
+            "confidence_semantics": "Beta(1,1)-smoothed relation frequency among attested lexical pairs; not a calibrated probability",
             "rules": [
                 {
-                    "affix": item.affix,
-                    "relation": item.relation,
-                    "base_pos": item.base_pos,
-                    "derived_pos": item.derived_pos,
+                    "affix": item.affix, "relation": item.relation,
+                    "base_pos": item.base_pos, "derived_pos": item.derived_pos,
+                    "spelling_change": item.spelling_change,
                     "support": item.support,
                     "confidence": round(item.confidence, 4),
+                    "empirical_relation_frequency": round(item.confidence, 4),
                 }
                 for item in self.rules
             ],
@@ -253,6 +291,7 @@ class MeaningCandidate:
     morphology_confidence: float = 0.0
     morphemes: tuple[str, ...] = ()
     operation: str | None = None
+    spelling_change: str = "direct"
     matched_context_terms: tuple[str, ...] = ()
 
 
@@ -307,6 +346,7 @@ class MeaningAnalysis:
                     "morphology_confidence": item.morphology_confidence,
                     "morphemes": list(item.morphemes),
                     "operation": item.operation,
+                    "spelling_change": item.spelling_change,
                     "matched_context_terms": list(item.matched_context_terms),
                 }
                 for item in self.candidates
@@ -353,6 +393,52 @@ def _candidate_terms(graph: WordNetLexicalGraph, synset_id: str, gloss: str, sen
     return result
 
 
+def transferable_gloss_scores(
+    graph: WordNetLexicalGraph,
+    candidates: Sequence[MeaningCandidate],
+    context_terms: frozenset[str],
+) -> dict[str, float]:
+    """Compute cross-lemma IDF-weighted gloss/context F1 scores, not probabilities."""
+    if not candidates or not context_terms:
+        return {item.view_id: 0.0 for item in candidates}
+    target_terms = set().union(*(
+        _tokens(item.lemma.replace("_", " ")) for item in candidates
+    ))
+    terms_by_view = {
+        item.view_id: (
+            _candidate_terms(graph, item.synset_id or "", item.gloss, item.sense_id)
+            - target_terms
+        )
+        for item in candidates
+    }
+    document_frequency: dict[str, int] = defaultdict(int)
+    for terms in terms_by_view.values():
+        for term in terms:
+            document_frequency[term] += 1
+    candidate_count = max(1, len(terms_by_view))
+
+    def weight(term: str) -> float:
+        return 1.0 + log(
+            (candidate_count + 1.0) / (document_frequency.get(term, 0) + 1.0)
+        )
+
+    context_mass = sum(weight(term) for term in context_terms)
+    scores: dict[str, float] = {}
+    for view_id, candidate_terms in terms_by_view.items():
+        candidate_mass = sum(weight(term) for term in candidate_terms)
+        overlap_mass = sum(weight(term) for term in candidate_terms & context_terms)
+        if overlap_mass <= 0.0 or context_mass <= 0.0 or candidate_mass <= 0.0:
+            scores[view_id] = 0.0
+            continue
+        precision = overlap_mass / candidate_mass
+        recall = overlap_mass / context_mass
+        scores[view_id] = (
+            2.0 * precision * recall / (precision + recall)
+            if precision + recall > 0.0 else 0.0
+        )
+    return scores
+
+
 def _wordnet_candidates(
     graph: WordNetLexicalGraph,
     expression: str,
@@ -388,6 +474,31 @@ def _wordnet_candidates(
             matched_context_terms=overlap,
         ))
     return candidates
+
+
+def _suffix_base_candidates(
+    expression: str, affix: str
+) -> tuple[tuple[str, str], ...]:
+    """Generate possible bases for one known suffix, preserving spelling changes."""
+    if not affix or not expression.endswith(affix):
+        return ()
+    stem = expression[:-len(affix)]
+    proposals = [
+        (stem, "direct"),
+        (stem + "e", "silent_e_drop"),
+    ]
+    if stem.endswith("i") and len(stem) > 1:
+        proposals.append((stem[:-1] + "y", "y_to_i"))
+    if (
+        len(stem) >= 4 and stem[-1] == stem[-2]
+        and stem[-1] not in "aeiou"
+    ):
+        proposals.append((stem[:-1], "consonant_doubling"))
+    unique: dict[tuple[str, str], None] = {}
+    for base, change in proposals:
+        if len(base) >= 3:
+            unique[(base, change)] = None
+    return tuple(unique)
 
 
 class CompositionalMeaningEngine:
@@ -447,7 +558,9 @@ class CompositionalMeaningEngine:
         ):
             # A lexicalized known form wins over speculative re-segmentation.
             return []
-        proposals: list[tuple[str, str, str, tuple[str, ...], tuple[str, ...], float, int, str]] = []
+        proposals: list[
+            tuple[str, str, str, tuple[str, ...], tuple[str, ...], float, int, str, str]
+        ] = []
 
         for affix, operation, _description, base_pos, derived_pos in _PREFIX_RULES:
             if not expression.startswith(affix):
@@ -461,50 +574,50 @@ class CompositionalMeaningEngine:
                 if part_of_speech and part_of_speech not in derived_pos:
                     continue
                 if self.graph.senses_for(stem, pos):
-                    proposals.append((stem, affix, operation, (pos,), (pos,), 0.62, 0, "prefix_prior"))
-
-        # Data-backed suffix rules take precedence over broad suffix priors.
-        learned_by_key: dict[tuple[str, str, str], list[DerivationalRule]] = defaultdict(list)
-        for rule in self.derivational_morphology.rules:
-            learned_by_key[(rule.affix, rule.base_pos, rule.derived_pos)].append(rule)
-
-        for affix, operation, _description, base_pos, derived_pos in _SUFFIX_RULES:
-            if not expression.endswith(affix):
-                continue
-            stem = expression[:-len(affix)]
-            if len(stem) < 3:
-                continue
-            for pos in base_pos:
-                if part_of_speech and part_of_speech not in derived_pos and not (
-                    part_of_speech == "a" and "s" in derived_pos
-                ):
-                    continue
-                if not self.graph.senses_for(stem, pos):
-                    continue
-                learned = tuple(
-                    rule for rule in self.derivational_morphology.rules
-                    if rule.affix == affix and rule.base_pos == pos
-                    and (
-                        not part_of_speech or rule.derived_pos == part_of_speech
-                        or (part_of_speech == "a" and rule.derived_pos == "s")
-                    )
-                )
-                if learned:
-                    for rule in learned:
-                        learned_operation = _RELATION_OPERATORS[rule.relation][0]
-                        output_pos = "a" if rule.derived_pos == "s" else rule.derived_pos
-                        proposals.append((
-                            stem, affix, learned_operation, (pos,), (output_pos,),
-                            rule.confidence, rule.support, "oewn_morphosemantic_relation",
-                        ))
-                else:
                     proposals.append((
-                        stem, affix, operation, base_pos, derived_pos,
-                        0.60, 0, "productive_suffix_prior",
+                        stem, affix, operation, (pos,), (pos,), 0.62, 0,
+                        "prefix_prior", "direct",
                     ))
 
+        # Data-backed suffix rules take precedence over broad suffix priors.
+        for affix, operation, _description, base_pos, derived_pos in _SUFFIX_RULES:
+            for stem, spelling_change in _suffix_base_candidates(expression, affix):
+                for pos in base_pos:
+                    if part_of_speech and part_of_speech not in derived_pos and not (
+                        part_of_speech == "a" and "s" in derived_pos
+                    ):
+                        continue
+                    if not self.graph.senses_for(stem, pos):
+                        continue
+                    learned = tuple(
+                        rule for rule in self.derivational_morphology.rules
+                        if rule.affix == affix and rule.base_pos == pos
+                        and rule.spelling_change == spelling_change
+                        and (
+                            not part_of_speech or rule.derived_pos == part_of_speech
+                            or (part_of_speech == "a" and rule.derived_pos == "s")
+                        )
+                    )
+                    if learned:
+                        for rule in learned:
+                            learned_operation = _RELATION_OPERATORS[rule.relation][0]
+                            output_pos = "a" if rule.derived_pos == "s" else rule.derived_pos
+                            proposals.append((
+                                stem, affix, learned_operation, (pos,), (output_pos,),
+                                rule.confidence, rule.support,
+                                "oewn_morphosemantic_relation", spelling_change,
+                            ))
+                    else:
+                        proposals.append((
+                            stem, affix, operation, base_pos, derived_pos,
+                            0.60, 0, "productive_suffix_prior", spelling_change,
+                        ))
+
         results: dict[str, MeaningCandidate] = {}
-        for stem, affix, operation, _base_pos, derived_pos, confidence, support, source in proposals:
+        for (
+            stem, affix, operation, _base_pos, derived_pos,
+            confidence, support, source, spelling_change,
+        ) in proposals:
             for base_pos in _base_pos:
                 if part_of_speech and part_of_speech not in derived_pos:
                     continue
@@ -515,7 +628,11 @@ class CompositionalMeaningEngine:
                     base_gloss = " ".join(synset.definitions + synset.examples)
                     paraphrase = _OPERATION_TEXT.get(operation, "derived meaning of: ")
                     gloss = paraphrase + base_gloss
-                    candidate_id = f"morph:{affix}:{operation}:{sense.synset_id}"
+                    candidate_id = (
+                        f"morph:{affix}:{operation}:{sense.synset_id}"
+                        if spelling_change == "direct"
+                        else f"morph:{affix}:{spelling_change}:{operation}:{sense.synset_id}"
+                    )
                     terms = _candidate_terms(self.graph, sense.synset_id, gloss, sense.sense_id)
                     overlap = tuple(sorted(terms & context_terms))
                     results.setdefault(candidate_id, MeaningCandidate(
@@ -530,6 +647,7 @@ class CompositionalMeaningEngine:
                         morphemes=(expression[:len(expression)-len(stem)], stem)
                         if expression.startswith(affix) else (stem, affix),
                         operation=operation,
+                        spelling_change=spelling_change,
                         matched_context_terms=overlap,
                     ))
         return list(results.values())
@@ -553,6 +671,13 @@ class CompositionalMeaningEngine:
             ParticipantAnchor(right_id, "context", frozenset({"context_evidence"})),
         )
         views = []
+        transfer_scores = transferable_gloss_scores(
+            self.graph, candidates, context_terms
+        )
+        ordered_transfer = sorted(
+            transfer_scores.items(), key=lambda item: (-item[1], item[0])
+        )
+        distinct_transfer_scores = sorted(set(transfer_scores.values()), reverse=True)
         for candidate in candidates:
             evidence = []
             def add(kind: str, value: str, source: str, confidence: float = 1.0) -> None:
@@ -571,6 +696,36 @@ class CompositionalMeaningEngine:
                 add("context_term", term, "observed_context", 0.35)
             for feature in sorted(set(context_features))[:48]:
                 add("context_structure", feature, "ud_or_local_context", 0.5)
+            transfer_score = transfer_scores.get(candidate.view_id, 0.0)
+            if transfer_score <= 0.0:
+                transfer_band, transfer_rank, transfer_gap = "none", "no_match", "no_evidence"
+            else:
+                transfer_band = (
+                    "weak" if transfer_score < 0.05 else
+                    "moderate" if transfer_score < 0.15 else "strong"
+                )
+                transfer_rank = (
+                    "top" if abs(transfer_score - distinct_transfer_scores[0]) <= 1e-12
+                    else "second" if len(distinct_transfer_scores) > 1
+                    and abs(transfer_score - distinct_transfer_scores[1]) <= 1e-12
+                    else "lower"
+                )
+                gap = transfer_score - max(
+                    (score for view_id, score in transfer_scores.items()
+                     if view_id != candidate.view_id),
+                    default=0.0,
+                )
+                transfer_gap = (
+                    "clear_leader" if gap >= 0.05 else
+                    "narrow_leader" if gap > 1e-12 else
+                    "tied" if abs(gap) <= 1e-12 else "not_leader"
+                )
+            add("transfer_gloss_strength", transfer_band, "cross_lemma_gloss_context", 0.75)
+            add("transfer_gloss_rank", transfer_rank, "cross_lemma_gloss_context", 0.75)
+            add("transfer_gloss_margin", transfer_gap, "cross_lemma_gloss_context", 0.75)
+            if candidate.spelling_change != "direct":
+                add("morph_spelling_change", candidate.spelling_change,
+                    "whitelisted_derivational_boundary", 0.75)
             if candidate.operation:
                 candidate_confidence = max(0.10, min(0.80, candidate.morphology_confidence))
                 add("morph_operation", candidate.operation, "morphological_composition", candidate_confidence)
@@ -788,6 +943,8 @@ def evaluate_meaning_examples(
     considered = candidate_covered = ambiguous = top1_correct = 0
     unseen_considered = unseen_candidate_covered = unseen_ambiguous = unseen_top1_correct = 0
     rows: list[tuple[float, float, float, bool, bool]] = []
+    transfer_considered = transfer_correct = 0
+    unseen_transfer_considered = unseen_transfer_correct = 0
     for example in examples:
         considered += 1
         is_unseen = example.lemma_key not in training_lemma_pos
@@ -804,6 +961,22 @@ def evaluate_meaning_examples(
             continue
         ambiguous += 1
         unseen_ambiguous += int(is_unseen)
+        context_terms = frozenset(example.context_terms) - _tokens(example.lemma)
+        transfer_candidates = _wordnet_candidates(
+            graph, example.lemma, example.part_of_speech, context_terms
+        )
+        transfer_scores = transferable_gloss_scores(
+            graph, transfer_candidates, context_terms
+        )
+        if transfer_scores:
+            transfer_best = max(
+                transfer_scores.items(), key=lambda item: (item[1], item[0])
+            )[0]
+            transfer_considered += 1
+            unseen_transfer_considered += int(is_unseen)
+            transfer_is_correct = transfer_best == f"sense:{example.gold_synset_id}"
+            transfer_correct += int(transfer_is_correct)
+            unseen_transfer_correct += int(transfer_is_correct and is_unseen)
         ranked = ranking_engine.evaluate(case)
         if not ranked.ranked_views:
             continue
@@ -860,6 +1033,20 @@ def evaluate_meaning_examples(
         "ranked_top1_accuracy": top1_correct / ambiguous if ambiguous else None,
         **primary,
         "threshold_sweep": sweep,
+        "transferable_gloss_ranker": {
+            "ranked_examples": transfer_considered,
+            "ranked_top1_accuracy": (
+                transfer_correct / transfer_considered if transfer_considered else None
+            ),
+            "unseen_lemma": {
+                "ranked_examples": unseen_transfer_considered,
+                "ranked_top1_accuracy": (
+                    unseen_transfer_correct / unseen_transfer_considered
+                    if unseen_transfer_considered else None
+                ),
+            },
+            "score_semantics": "IDF-weighted gloss/context F1 similarity; ranking score, not a probability",
+        },
         "unseen_lemma": {
             "annotated_examples": unseen_considered,
             "gold_candidate_coverage": unseen_candidate_covered / unseen_considered if unseen_considered else 0.0,

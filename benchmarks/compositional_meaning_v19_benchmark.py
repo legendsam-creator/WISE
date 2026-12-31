@@ -264,6 +264,9 @@ def evaluate(semcor_root: Path, wordnet_path: Path, ud_train_path: Path) -> dict
         "peak_rss_mib": round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 2),
         "interpretation": {
             "non_neural": True,
+            "cross_lemma_transfer_features": True,
+            "transferable_gloss_scores_are_probabilities": False,
+            "selection_thresholds_unchanged": True,
             "external_pretrained_models": False,
             "morphology_generates_candidates_not_truth": True,
             "wordnet_phrase_inventory_is_not_phrase_accuracy": True,

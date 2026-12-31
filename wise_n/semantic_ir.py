@@ -277,6 +277,11 @@ def validate_task(task: dict[str, Any]) -> None:
                 _nonempty(candidate.get("synset_id"), "candidate.synset_id")
             if candidate.get("operation") is not None:
                 _nonempty(candidate.get("operation"), "candidate.operation")
+            spelling_change = candidate.get("spelling_change", "direct")
+            if spelling_change not in {
+                "direct", "silent_e_drop", "y_to_i", "consonant_doubling"
+            }:
+                raise ValueError("meaning candidate has an unsupported spelling change")
             morphemes = candidate.get("morphemes", [])
             if not isinstance(morphemes, list) or any(not isinstance(item, str) or not item for item in morphemes):
                 raise ValueError("candidate.morphemes must be a list of non-empty strings")
@@ -645,6 +650,7 @@ class SemanticFrame:
                 "synset_id": candidate.synset_id,
                 "operation": candidate.operation,
                 "morphemes": list(candidate.morphemes),
+                "spelling_change": candidate.spelling_change,
                 "morphology_confidence": float(candidate.morphology_confidence),
                 "support_probability": float(item.support_probability),
                 "posterior_probability": float(item.posterior_probability),

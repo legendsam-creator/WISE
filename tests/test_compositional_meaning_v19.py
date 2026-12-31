@@ -7,6 +7,7 @@ from wise_n.compositional_meaning_v19 import (
     DerivationalAffixLearner,
     build_meaning_training_examples,
     fit_meaning_evidence_model,
+    transferable_gloss_scores,
 )
 from wise_n.linguistic_analysis_v15 import MorphemeRuleLearner
 from wise_n.word_sense_v16 import WordSenseExample
@@ -347,3 +348,60 @@ def test_semantic_frame_round_trip_preserves_abstention_and_candidate_alternativ
     assert len(restored.task["ranked_candidates"]) == 2
     assert restored.unresolved == frame.unresolved
     assert restored.executable is False
+
+
+
+def test_derivational_boundary_induction_handles_whitelisted_spelling_changes():
+    cases = (
+        ("bake", "baker", "er", "silent_e_drop"),
+        ("teach", "teacher", "er", "direct"),
+        ("happy", "happiness", "ness", "y_to_i"),
+        ("create", "creation", "ion", "silent_e_drop"),
+        ("run", "runner", "er", "consonant_doubling"),
+    )
+    for base, derived, suffix, spelling_change in cases:
+        assert DerivationalAffixLearner._suffix_pair_details(base, derived) == (
+            base, derived, suffix, spelling_change
+        )
+        assert DerivationalAffixLearner._suffix_pair(base, derived) == (
+            base, derived, suffix
+        )
+        assert suffix not in {"r", "per"}
+
+    assert DerivationalAffixLearner._suffix_pair_details("bake", "bakery") is None
+
+
+def test_spelling_aware_inverse_boundaries_recover_lexical_bases():
+    from wise_n.compositional_meaning_v19 import _suffix_base_candidates
+
+    assert ("bake", "silent_e_drop") in _suffix_base_candidates("baker", "er")
+    assert ("happy", "y_to_i") in _suffix_base_candidates("happiness", "ness")
+    assert ("create", "silent_e_drop") in _suffix_base_candidates("creation", "ion")
+    assert ("run", "consonant_doubling") in _suffix_base_candidates("runner", "er")
+
+
+def test_transferable_gloss_ranker_distinguishes_unseen_derived_word_senses():
+    graph = _graph()
+    engine = CompositionalMeaningEngine(graph)
+    candidates = engine._derivational_candidates(
+        "replay", "v", frozenset({"theatrical", "performance", "stage", "actors"})
+    )
+    scores = transferable_gloss_scores(
+        graph, candidates, frozenset({"theatrical", "performance", "stage", "actors"})
+    )
+    assert scores["morph:re:repetition:play-performance"] > scores[
+        "morph:re:repetition:play-activity"
+    ]
+
+
+def test_transfer_features_are_trained_and_no_context_still_abstains():
+    graph = _graph()
+    model, _ = fit_meaning_evidence_model(_bank_training(graph), graph)
+    assert "transfer_gloss_rank=top" in model._feature_log_likelihood
+    assert any(key.startswith("transfer_gloss_strength=") for key in model._feature_log_likelihood)
+
+    result = CompositionalMeaningEngine(graph, evidence_model=model).analyse(
+        "bank", "", "n", document_id="unseen-no-context"
+    )
+    assert result.decision.selected_view_id is None
+    assert result.status in {"ambiguous", "abstained"}
