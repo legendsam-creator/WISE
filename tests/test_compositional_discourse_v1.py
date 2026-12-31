@@ -2143,3 +2143,42 @@ def test_nominal_acl_requires_explicit_acl_dependency_evidence():
         item.relation == "nominal_acl_candidate"
         for item in document.clause_links
     )
+
+
+
+def test_composer_consumes_separate_grammatical_clause_evidence():
+    text = "Researchers examined the effects while students arrived."
+    meaning = _meaning(
+        "u-clause-evidence-channel",
+        text,
+        unresolved_mentions=(("m-effects-clause-evidence", "effects"),
+                             ("m-students-clause-evidence", "students")),
+        event_specs=(
+            ("e-examine-clause-evidence", "examine", "examined",
+             (("m-effects-clause-evidence", "obj"),), "asserted"),
+            ("e-arrive-clause-evidence", "arrive", "arrived",
+             (("m-students-clause-evidence", "nsubj"),), "asserted"),
+        ),
+    )
+    tokens = tuple(
+        replace(token, upos="VERB", morphology="VerbForm=Fin")
+        if token.surface in {"examined", "arrived"} else token
+        for token in _tokens(text)
+    )
+    clause_evidence = replace(
+        _dependency_evidence(
+            text, "arrived", "examined", "advcl",
+            "ev-arrived-grammatical-clause",
+        ),
+        kind="grammatical_clause",
+    )
+    meaning = replace(meaning, evidence=(clause_evidence,))
+
+    document = compose_document([meaning], token_sequences=[tokens])
+
+    assert any(
+        item.relation == "adverbial_dependency_candidate"
+        and item.source_event_id == "e-examine-clause-evidence"
+        and item.target_event_id == "e-arrive-clause-evidence"
+        for item in document.clause_links
+    )
