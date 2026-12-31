@@ -78,6 +78,13 @@ def test_unfamiliar_concept_inherits_only_supported_category_relations():
     }
     assert result.evidence_audit.referenced_evidence_count == len(meaning.evidence)
     assert result.evidence_audit.orphan_evidence_ids == ()
+    assert result.evidence_audit.derived_fact_count == len(result.derived_facts)
+    assert result.evidence_audit.derived_facts_without_evidence_count == 0
+    assert set(result.evidence_audit.derived_evidence_ids) == {
+        evidence_id
+        for fact in result.derived_facts
+        for evidence_id in fact.evidence_ids
+    }
     assert "ev-zx" in result.evidence_audit.candidate_evidence_ids
     hypothesis = next(
         item for item in result.candidate_claims
