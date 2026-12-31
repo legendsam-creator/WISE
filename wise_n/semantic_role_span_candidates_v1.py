@@ -267,9 +267,19 @@ class GrammarSpanRoleLabeler(DiscoveredSpanRoleLabeler):
         self.training_conflicting_spans = 0
         self.training_parse_failures = 0
         self.training_complete_parses = 0
+        self.training_token_limit_skips = 0
 
         for sentence in sentences:
-            forest = parser.parse(sentence.tokens)
+            try:
+                forest = parser.parse(sentence.tokens)
+            except ValueError as exc:
+                if "sentence exceeds chart token limit" not in str(exc):
+                    raise
+                self.training_parse_failures += 1
+                self.training_token_limit_skips += 1
+                gold_by_index = {pred.token_index: pred for pred in sentence.predicates}
+                self.training_gold_predicates_missed += len(gold_by_index)
+                continue
             self.training_complete_parses += int(forest.complete)
             self.training_parse_failures += int(not forest.complete)
             detected = _forest_predicate_candidates(forest, len(sentence.tokens))
@@ -318,6 +328,7 @@ class GrammarSpanRoleLabeler(DiscoveredSpanRoleLabeler):
             "class_prior": "uniform_balanced",
             "training_class_counts": dict(sorted(self.class_counts.items())),
             "training_parse_failures": self.training_parse_failures,
+            "training_token_limit_skips": self.training_token_limit_skips,
             "training_complete_parses": self.training_complete_parses,
             "grammar_parser": self.parser_summary,
         })
