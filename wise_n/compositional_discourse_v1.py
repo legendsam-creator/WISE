@@ -763,16 +763,25 @@ def _clause_links(
         ]
         if not subordinate_subjects:
             continue
-        for matrix_id, matrix_token in event_order:
-            if matrix_id == subordinate_id:
-                continue
-            matrix = event_by_id.get(matrix_id)
-            if matrix is None:
-                continue
-            lo = min(int(subordinate_token.index), int(matrix_token.index))
-            hi = max(int(subordinate_token.index), int(matrix_token.index))
-            if hi - lo > 35:
-                continue
+        # A postposed matrix predicate should immediately follow the
+        # subordinate predicate in a zero-relative object-gap pattern. Pair
+        # only with the nearest following event: trying every event in a broad
+        # window generated many unrelated ACL false positives on GUM.
+        following_events = [
+            (matrix_id, matrix_token)
+            for matrix_id, matrix_token in event_order
+            if int(matrix_token.index) > int(subordinate_token.index)
+        ]
+        if not following_events:
+            continue
+        matrix_id, matrix_token = following_events[0]
+        matrix = event_by_id.get(matrix_id)
+        if matrix is None:
+            continue
+        lo = int(subordinate_token.index)
+        hi = int(matrix_token.index)
+        if hi - lo > 12:
+            continue
             between_events = [
                 item for item in rows if lo < int(item.index) < hi
             ]
