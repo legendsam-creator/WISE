@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Iterable
 
 from .linguistic_transfer_v17 import LinguisticTransferAnalysis
@@ -16,6 +16,7 @@ from .utterance_meaning_v1 import (
     MeaningEvidence,
     ScopeOperator,
     SemanticRelation,
+    UnresolvedSpan,
     UtteranceMeaning,
 )
 
@@ -43,6 +44,35 @@ _MODAL_CLASS = {
 }
 _NEGATORS = {"not", "n't", "never"}
 _MODALS = set(_MODAL_CLASS) | {"shall", "should", "will", "would"}
+_CLAUSE_BASE_RELATIONS = {
+    "ccomp", "xcomp", "csubj", "advcl", "acl", "conj", "parataxis"
+}
+
+
+@dataclass(frozen=True)
+class ClauseAttachmentAlternative:
+    candidate_id: str
+    head_index: int
+    child_index: int
+    relation: str
+    marker: str | None
+    confidence: float
+    source: str
+
+
+@dataclass(frozen=True)
+class ClauseAttachmentGroup:
+    group_id: str
+    child_index: int
+    alternatives: tuple[ClauseAttachmentAlternative, ...]
+    status: str
+
+
+@dataclass(frozen=True)
+class ClauseDependencyForest:
+    schema: str
+    text: str
+    groups: tuple[ClauseAttachmentGroup, ...]
 
 
 def _stable_id(kind: str, *parts: object) -> str:
@@ -87,6 +117,67 @@ def _token_predicate_index(meaning: UtteranceMeaning) -> dict[tuple[int, int], s
             continue
         result[key] = predicate.predicate_id
     return result
+
+
+def build_clause_dependency_forest(
+    analysis: LinguisticTransferAnalysis,
+) -> ClauseDependencyForest:
+    """Pack competing incoming clause attachments without selecting a winner."""
+    grouped: dict[int, dict[tuple[int, str, str | None], ClauseAttachmentAlternative]] = {}
+    for item in analysis.arguments:
+        relation = item.relation.casefold()
+        base_relation = relation.split(":", 1)[0]
+        if base_relation not in _CLAUSE_BASE_RELATIONS:
+            continue
+        key = (item.head_index, relation, item.marker)
+        alternatives = grouped.setdefault(item.child_index, {})
+        existing = alternatives.get(key)
+        if existing is not None and existing.confidence >= float(item.confidence):
+            continue
+        candidate_id = _stable_id(
+            "clause-candidate", item.head_index, item.child_index,
+            relation, item.marker, item.source,
+        )
+        alternatives[key] = ClauseAttachmentAlternative(
+            candidate_id=candidate_id,
+            head_index=item.head_index,
+            child_index=item.child_index,
+            relation=relation,
+            marker=item.marker,
+            confidence=float(item.confidence),
+            source=item.source,
+        )
+
+    groups = []
+    for child_index, by_key in sorted(grouped.items()):
+        alternatives = tuple(sorted(
+            by_key.values(),
+            key=lambda item: (-item.confidence, item.head_index, item.relation, item.marker or ""),
+        ))
+        group_id = _stable_id(
+            "clause-attachment-group", child_index,
+            tuple(item.candidate_id for item in alternatives),
+        )
+        groups.append(ClauseAttachmentGroup(
+            group_id=group_id,
+            child_index=child_index,
+            alternatives=alternatives,
+            status="single" if len(alternatives) == 1 else "ambiguous",
+        ))
+    return ClauseDependencyForest(
+        schema="WISE.ClauseDependencyForest.v1",
+        text=analysis.text,
+        groups=tuple(groups),
+    )
+
+
+def compose_clause_graph_with_forest(
+    meaning: UtteranceMeaning,
+    analysis: LinguisticTransferAnalysis,
+) -> tuple[UtteranceMeaning, ClauseDependencyForest]:
+    """Return both the composed graph and the packed attachment alternatives."""
+    forest = build_clause_dependency_forest(analysis)
+    return compose_clause_graph(meaning, analysis), forest
 
 
 def compose_clause_graph(
@@ -139,6 +230,27 @@ def compose_clause_graph(
     evidence = {item.evidence_id: item for item in meaning.evidence}
     relations = {item.relation_id: item for item in meaning.relations}
     operators = {item.operator_id: item for item in meaning.scope_operators}
+    unresolved = {item.unresolved_id: item for item in meaning.unresolved}
+    attachment_forest = build_clause_dependency_forest(analysis)
+    ambiguous_children = {
+        group.child_index for group in attachment_forest.groups
+        if group.status == "ambiguous"
+    }
+    for child_index in sorted(ambiguous_children):
+        child = tokens.get(child_index)
+        if child is None:
+            continue
+        unresolved_id = _stable_id(
+            "unresolved-clause-attachment", meaning.utterance_id, child_index
+        )
+        unresolved.setdefault(unresolved_id, UnresolvedSpan(
+            unresolved_id=unresolved_id,
+            surface=child.surface,
+            start=int(child.start),
+            end=int(child.end),
+            reason="ambiguous_clause_attachment",
+            source=_SCHEMA,
+        ))
     relation_count = 0
     scope_count = 0
 
@@ -152,6 +264,8 @@ def compose_clause_graph(
         parent_predicate = attached_predicate(argument.head_index)
 
         child_predicate = predicate_by_token.get(argument.child_index)
+        if base_relation in _CLAUSE_BASE_RELATIONS and argument.child_index in ambiguous_children:
+            continue
         relative_antecedent = (
             mention_by_token.get(argument.head_index)
             if base_relation == "acl" and relation.endswith("relcl")
@@ -278,6 +392,7 @@ def compose_clause_graph(
         relations=tuple(sorted(relations.values(), key=lambda item: item.relation_id)),
         scope_operators=tuple(sorted(operators.values(), key=lambda item: item.operator_id)),
         evidence=tuple(sorted(evidence.values(), key=lambda item: item.evidence_id)),
+        unresolved=tuple(sorted(unresolved.values(), key=lambda item: item.unresolved_id)),
     )
 
 
