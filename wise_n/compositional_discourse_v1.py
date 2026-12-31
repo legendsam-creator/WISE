@@ -118,7 +118,13 @@ def _event_token_map(meaning: UtteranceMeaning, tokens: Sequence[object]) -> dic
         ]
         if verbal_matches:
             matches = verbal_matches
-        elif not matches:
+        else:
+            # Clause attachments are event-to-event links. A nominal or
+            # adjectival predicate span may still represent a copular meaning,
+            # but it must not be used as a clause endpoint in the UD event-edge
+            # benchmark.
+            matches = []
+        if not matches:
             # A predicate mention can occasionally be shifted by upstream
             # mention alignment or tokenization. Recover only from an exact
             # lemma match on a verbal token, and abstain when two occurrences
