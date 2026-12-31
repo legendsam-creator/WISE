@@ -86,3 +86,8 @@ def test_compact_reasoner_rejects_invalid_resource_limits():
 def test_compact_reasoner_rejects_non_meaning_inputs():
     with pytest.raises(TypeError, match="validated UtteranceMeaning"):
         CompactSymbolicReasoner().reason_meaning("not a meaning graph")
+
+
+def test_compact_reasoner_rejects_boolean_confidence_as_invalid_numeric_input():
+    with pytest.raises(ValueError, match="finite number"):
+        CompactSymbolicReasoner(minimum_argument_confidence=True)
