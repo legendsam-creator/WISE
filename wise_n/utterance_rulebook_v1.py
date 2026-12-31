@@ -472,7 +472,9 @@ class UtteranceRuleReasoner:
     def reason(self, meaning: UtteranceMeaning) -> UtteranceReasoningResult:
         projected = meaning_to_rule_facts(meaning)
         store = self.rulebook.infer(projected.facts)
+        relation_by_id = {item.relation_id: item for item in meaning.relations}
         derived: list[DerivedFact] = []
+
         for fact, _proof in sorted(
             store.proofs.items(),
             key=lambda item: (item[0][0], tuple(str(v) for v in item[0][1:])),
@@ -484,15 +486,35 @@ class UtteranceRuleReasoner:
                 projected.atom_to_node_id.get(value, value)
                 for value in fact[1:]
             )
+            provenance = projected.provenance.get(fact)
+            derived_evidence_ids = tuple(sorted(evidence_ids))
             derived.append(DerivedFact(
                 predicate=fact[0],
                 arguments=arguments,
-                evidence_ids=tuple(sorted(evidence_ids)),
+                evidence_ids=derived_evidence_ids,
                 source_ids=tuple(sorted(source_ids)),
                 proof=tuple(proof),
+                claim_status=(
+                    provenance.claim_status if provenance is not None else "inferred"
+                ),
+                evidence=tuple(
+                    projected.evidence_by_id[key]
+                    for key in derived_evidence_ids
+                    if key in projected.evidence_by_id
+                ),
+                source_relations=tuple(
+                    relation_by_id[key]
+                    for key in sorted(source_ids)
+                    if key in relation_by_id
+                ),
+                confidence=provenance.confidence if provenance is not None else None,
             ))
+
         conflicts: list[RelationConflict] = []
-        for fact in sorted(store.facts, key=lambda item: (item[0], tuple(str(v) for v in item[1:]))):
+        for fact in sorted(
+            store.facts,
+            key=lambda item: (item[0], tuple(str(v) for v in item[1:])),
+        ):
             if fact[0].startswith("-"):
                 positive = (fact[0][1:], *fact[1:])
                 if positive in store.facts:
@@ -502,15 +524,78 @@ class UtteranceRuleReasoner:
                     negative_sources, negative_evidence, _ = self._trace(
                         fact, store, projected.provenance
                     )
+                    conflict_sources = positive_sources | negative_sources
+                    conflict_evidence = positive_evidence | negative_evidence
                     conflicts.append(RelationConflict(
                         predicate=fact[0][1:],
                         arguments=tuple(
                             projected.atom_to_node_id.get(value, value)
                             for value in fact[1:]
                         ),
-                        evidence_ids=tuple(sorted(positive_evidence | negative_evidence)),
-                        source_ids=tuple(sorted(positive_sources | negative_sources)),
+                        evidence_ids=tuple(sorted(conflict_evidence)),
+                        source_ids=tuple(sorted(conflict_sources)),
+                        evidence=tuple(
+                            projected.evidence_by_id[key]
+                            for key in sorted(conflict_evidence)
+                            if key in projected.evidence_by_id
+                        ),
+                        source_relations=tuple(
+                            relation_by_id[key]
+                            for key in sorted(conflict_sources)
+                            if key in relation_by_id
+                        ),
                     ))
+
+        # Build a complete evidence-reference audit over the original graph.
+        referenced_ids: set[str] = set()
+        for item in meaning.mentions:
+            referenced_ids.update(item.evidence_ids)
+        for item in meaning.entities:
+            referenced_ids.update(item.evidence_ids)
+        for item in meaning.predicates:
+            referenced_ids.update(item.evidence_ids)
+        for item in meaning.events:
+            referenced_ids.update(item.evidence_ids)
+            for participant in item.participants:
+                referenced_ids.update(participant.evidence_ids)
+        for item in meaning.relations:
+            referenced_ids.update(item.evidence_ids)
+        for item in meaning.discourse_links:
+            referenced_ids.update(item.evidence_ids)
+        for item in meaning.scope_operators:
+            referenced_ids.update(item.evidence_ids)
+        for item in meaning.interpretation_groups:
+            referenced_ids.update(item.evidence_ids)
+
+        truth_evidence_ids = {
+            evidence_id
+            for fact_provenance in projected.provenance.values()
+            for evidence_id in fact_provenance.evidence_ids
+        }
+        candidate_evidence_ids = {
+            evidence_id
+            for candidate in projected.candidate_claims
+            for evidence_id in candidate.evidence_ids
+        }
+        evidence_kind_counts: dict[str, int] = {}
+        evidence_source_counts: dict[str, int] = {}
+        for item in meaning.evidence:
+            evidence_kind_counts[item.kind] = evidence_kind_counts.get(item.kind, 0) + 1
+            evidence_source_counts[item.source] = evidence_source_counts.get(item.source, 0) + 1
+
+        evidence_audit = EvidenceAudit(
+            input_evidence_count=len(meaning.evidence),
+            referenced_evidence_count=len(referenced_ids & set(projected.evidence_by_id)),
+            truth_bearing_fact_count=len(projected.provenance),
+            truth_bearing_evidence_ids=tuple(sorted(truth_evidence_ids)),
+            candidate_claim_count=len(projected.candidate_claims),
+            candidate_evidence_ids=tuple(sorted(candidate_evidence_ids)),
+            orphan_evidence_ids=tuple(sorted(
+                set(projected.evidence_by_id) - referenced_ids
+            )),
+            evidence_kind_counts=tuple(sorted(evidence_kind_counts.items())),
+            evidence_source_counts=tuple(sorted(evidence_source_counts.items())),
+        )
 
         return UtteranceReasoningResult(
             schema=RELATION_SCHEMA,
@@ -523,6 +608,10 @@ class UtteranceRuleReasoner:
             conflicts=tuple(conflicts),
             input_fact_count=len(projected.facts),
             total_fact_count=len(store.facts),
+            evidence=tuple(sorted(
+                meaning.evidence, key=lambda item: item.evidence_id
+            )),
+            evidence_audit=evidence_audit,
         )
 
 
