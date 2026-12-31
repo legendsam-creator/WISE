@@ -1100,7 +1100,13 @@ def _clause_links(
             if item is not None
             and int(left_token.end) <= item.start < int(right_token.start)
         ]
-        if not target_subjects:
+        # Some adapters preserve the nsubj role but fail to align its mention
+        # span. In that case require a nominal/pronominal token in the
+        # selector-to-predicate interval as independent surface evidence.
+        if not target_subjects and not any(
+            str(getattr(item, "upos", "")).upper() in {"PRON", "PROPN", "NOUN"}
+            for item in between
+        ):
             continue
         evidence = add_evidence(MeaningEvidence(
             evidence_id=_stable_id("evidence-bare-complement", meaning.utterance_id, left_id, right_id),
