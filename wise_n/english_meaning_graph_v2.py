@@ -679,6 +679,12 @@ def build_utterance_meaning_v2(
             evidence_ids=evidence_ids,
         )
 
+    has_evidence_tokens = any(
+        item.upos != "PUNCT"
+        and bool(item.surface.strip())
+        and (item.upos in _CONTENT_POS or item.upos == "X")
+        for item in tokens
+    )
     analyzer_snapshot = getattr(
         analyzer, "_wise_english_meaning_snapshot_v1", None
     )
@@ -849,6 +855,15 @@ def build_utterance_meaning_v2(
             source_ref=f"semcor_model_snapshot:{semcor_model_fingerprint}",
             confidence=None,
         )
+
+    # Empty or function-word-only utterances have no token node to cite
+    # model snapshots. Do not emit orphaned model evidence in those graphs.
+    if not has_evidence_tokens:
+        evidence.pop(analyzer_model_evidence_id, None)
+        analyzer_model_evidence_id = None
+        if semcor_model_evidence_id is not None:
+            evidence.pop(semcor_model_evidence_id, None)
+            semcor_model_evidence_id = None
 
     # First construct source-grounded token mentions and ranked lexical senses.
     ranked_senses_by_token: dict[int, tuple[object, ...]] = {}
