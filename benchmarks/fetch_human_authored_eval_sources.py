@@ -18,6 +18,12 @@ from collections import Counter
 from html.parser import HTMLParser
 from pathlib import Path, PurePosixPath
 
+# Running this file directly sets sys.path[0] to benchmarks/, not the repo root.
+# Add the checkout root so the benchmark module can import wise_n consistently.
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
 from human_authored_meaning_eval_v1 import (
     build_semcor_split_summary,
     build_split_summary,
