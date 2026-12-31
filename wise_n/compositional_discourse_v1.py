@@ -1806,10 +1806,22 @@ def _clause_links(
                 # itself act as the matrix governor ("mixed classroom training").
                 # A copular auxiliary alone is also too weak to anchor an ACL
                 # event-to-event link.
+                matrix_morphology = str(
+                    getattr(matrix_token, "morphology", "")
+                ).casefold()
+                matrix_explicitly_nonfinite = (
+                    "verbform=part" in matrix_morphology
+                    or "verbform=ger" in matrix_morphology
+                    or "verbform=inf" in matrix_morphology
+                    or matrix_morphology in {
+                        "gerund", "participle", "past_participle",
+                        "present_participle", "infinitive",
+                    }
+                )
                 if (
                     int(antecedent.start) <= int(matrix_token.start) < int(antecedent.end)
                     or str(getattr(matrix_token, "upos", "")).upper() == "AUX"
-                    or not event_has_finite_support(matrix_token)
+                    or matrix_explicitly_nonfinite
                 ):
                     continue
                 target_event_for_relative = event_by_id.get(target_id)
