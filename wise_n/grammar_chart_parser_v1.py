@@ -110,6 +110,7 @@ class Evaluation:
     f1: float
     oracle_span_recall: float
     document_overlap: tuple[str, ...]
+    truncated_sentences: int = 0
 
 class GrammarChartParser:
     schema = "WISE.GrammarChartParser.v1"
@@ -408,11 +409,12 @@ def projected_gold_spans(sentence) -> frozenset[tuple[int,int,str]]:
 
 
 def evaluate_projected_spans(parser: GrammarChartParser, sentences: Iterable[object]) -> Evaluation:
-    count=complete=gold_n=pred_n=match=oracle=0
+    count=complete=gold_n=pred_n=match=oracle=truncated=0
     for sentence in sentences:
         count+=1
         forest=parser.parse(sentence.tokens)
         complete+=int(forest.complete)
+        truncated+=int(forest.truncated)
         gold=projected_gold_spans(sentence)
         predicted=forest.best_spans()
         oracle_spans=forest.spans()
@@ -422,4 +424,4 @@ def evaluate_projected_spans(parser: GrammarChartParser, sentences: Iterable[obj
     recall=match/gold_n if gold_n else 0.0
     f1=2*precision*recall/(precision+recall) if precision+recall else 0.0
     return Evaluation(count,complete,gold_n,pred_n,match,precision,recall,f1,
-                      oracle/gold_n if gold_n else 0.0,())
+                      oracle/gold_n if gold_n else 0.0,(),truncated)
