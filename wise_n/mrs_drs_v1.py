@@ -178,26 +178,37 @@ class MRSRepresentation:
     def __post_init__(self) -> None:
         if self.schema != MRS_SCHEMA or self.completeness != "partial":
             raise ValueError("unsupported MRS projection schema or completeness")
-        variable_ids = {item.variable_id for item in self.variables}
+        variable_map = {item.variable_id: item for item in self.variables}
+        variable_ids = set(variable_map)
         if len(variable_ids) != len(self.variables):
             raise ValueError("MRS variable IDs must be unique")
         evidence_ids = {item.evidence_id for item in self.evidence}
         if len(evidence_ids) != len(self.evidence):
             raise ValueError("MRS evidence IDs must be unique")
-        if self.top_handle_id not in variable_ids:
-            raise ValueError("MRS top handle must reference a variable")
+        if self.top_handle_id not in variable_ids or variable_map[self.top_handle_id].sort != "h":
+            raise ValueError("MRS top handle must reference an h variable")
         if self.index_variable_id is not None and self.index_variable_id not in variable_ids:
             raise ValueError("MRS index must reference a variable")
         handles = {item.label for item in self.predications}
         for item in self.predications:
-            if item.label not in variable_ids:
-                raise ValueError("predication label must reference a handle variable")
+            if item.label not in variable_ids or variable_map[item.label].sort != "h":
+                raise ValueError("predication label must reference an h variable")
             if set(item.evidence_ids) - evidence_ids:
                 raise ValueError("predication references missing evidence")
             for argument in item.arguments:
                 known = variable_ids if argument.value_type == "variable" else handles | variable_ids
                 if argument.value not in known:
                     raise ValueError("predication argument references an unknown value")
+                if argument.value_type == "handle" and (
+                    argument.value not in variable_ids
+                    or variable_map[argument.value].sort != "h"
+                ):
+                    raise ValueError("handle-valued arguments must reference h variables")
+                if argument.value_type == "variable" and (
+                    argument.value not in variable_ids
+                    or variable_map[argument.value].sort == "h"
+                ):
+                    raise ValueError("variable-valued arguments must not reference h variables")
                 if set(argument.evidence_ids) - evidence_ids:
                     raise ValueError("argument references missing evidence")
         for item in self.handle_constraints:
@@ -479,9 +490,9 @@ def build_mrs(meaning: UtteranceMeaning) -> MRSRepresentation:
         node_variables[operator.operator_id] = scope_handle
 
     for operator in meaning.scope_operators:
-        target_var = node_variables.get(operator.target_id)
+        target_var = handle_for_source.get(operator.target_id)
         if target_var is None:
-            target_var = handle_for_source.get(operator.target_id)
+            target_var = node_variables.get(operator.target_id)
         parent_var = node_variables.get(operator.scope_operator_id or "")
         arguments = []
         if target_var is not None:
@@ -657,7 +668,9 @@ def build_drs(document: DocumentMeaning) -> DRSRepresentation:
     referents: dict[str, DRSReferent] = {}
     mention_ref: dict[tuple[str, str], str] = {}
     event_ref: dict[tuple[str, str], str] = {}
+    paragraph_boxes: dict[str, str] = {}
     utterance_boxes: dict[str, str] = {}
+    utterance_paragraphs: dict[str, str] = {}
     scope_boxes: dict[tuple[str, str], str] = {}
     scope_target_boxes: dict[tuple[str, str], str] = {}
     quote_boxes: dict[tuple[str, int, int], str] = {}
@@ -666,12 +679,25 @@ def build_drs(document: DocumentMeaning) -> DRSRepresentation:
 
     root_id = _id("drs-root", document.document_id)
     boxes[root_id] = DRSBox(root_id, None, "document", None, document.document_id)
+    # Paragraphs remain explicit DRS contexts, with each utterance nested
+    # under its source paragraph instead of flattening document structure.
+    for paragraph in document.paragraphs:
+        paragraph_box_id = _id("drs-paragraph", paragraph.paragraph_id)
+        paragraph_boxes[paragraph.paragraph_id] = paragraph_box_id
+        boxes[paragraph_box_id] = DRSBox(
+            paragraph_box_id, root_id, "paragraph_context",
+            None, paragraph.paragraph_id,
+        )
+        for uid in paragraph.utterance_ids:
+            utterance_paragraphs[uid] = paragraph.paragraph_id
+
     for utterance in document.utterances:
         document_offsets[utterance.utterance_id] = cursor
         box_id = _id("drs-utterance", utterance.utterance_id)
         utterance_boxes[utterance.utterance_id] = box_id
+        paragraph_id = utterance_paragraphs[utterance.utterance_id]
         boxes[box_id] = DRSBox(
-            box_id, root_id, "main_utterance_candidate",
+            box_id, paragraph_boxes[paragraph_id], "main_utterance_candidate",
             utterance.utterance_id, utterance.utterance_id,
         )
         cursor += len(utterance.text) + 1
@@ -982,22 +1008,28 @@ def build_drs(document: DocumentMeaning) -> DRSRepresentation:
     box_by_id = boxes
     accessibility: list[DRSAccessibility] = []
     prior_main_refs: list[str] = []
-    for utterance in document.utterances:
-        uid = utterance.utterance_id
-        utterance_box = utterance_boxes[uid]
-        relevant_boxes = [
-            item for item in boxes.values()
-            if item.source_utterance_id == uid
-        ]
-        for box in relevant_boxes:
-            ancestors = []
-            parent = box.box_id
-            while parent is not None:
-                ancestors.extend(refs_by_box.get(parent, ()))
-                parent = box_by_id[parent].parent_box_id
-            accessible = tuple(dict.fromkeys((*prior_main_refs, *ancestors)))
-            accessibility.append(DRSAccessibility(box.box_id, accessible))
-        prior_main_refs.extend(refs_by_box.get(utterance_box, ()))
+    utterance_by_id = {item.utterance_id: item for item in document.utterances}
+    for paragraph in document.paragraphs:
+        paragraph_box = paragraph_boxes[paragraph.paragraph_id]
+        accessibility.append(DRSAccessibility(
+            paragraph_box, tuple(prior_main_refs),
+            basis="earlier_main_context_candidates",
+        ))
+        for uid in paragraph.utterance_ids:
+            utterance_box = utterance_boxes[uid]
+            relevant_boxes = [
+                item for item in boxes.values()
+                if item.source_utterance_id == uid
+            ]
+            for box in relevant_boxes:
+                ancestors = []
+                parent = box.box_id
+                while parent is not None:
+                    ancestors.extend(refs_by_box.get(parent, ()))
+                    parent = box_by_id[parent].parent_box_id
+                accessible = tuple(dict.fromkeys((*prior_main_refs, *ancestors)))
+                accessibility.append(DRSAccessibility(box.box_id, accessible))
+            prior_main_refs.extend(refs_by_box.get(utterance_box, ()))
 
     accessibility.append(DRSAccessibility(root_id, ()))
     return DRSRepresentation(
