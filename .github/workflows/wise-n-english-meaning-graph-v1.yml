@@ -6,6 +6,8 @@ on:
       - research/rulebook-meaning-integration-v1
     paths:
       - "wise_n/english_meaning_graph_v2.py"
+      - "wise_n/utterance_rulebook_v1.py"
+      - "wise_n/utterance_meaning_v1.py"
       - "wise_n/linguistic_transfer_v17.py"
       - "wise_n/utterance_meaning_v1.py"
       - "wise_n/wordnet_semantics_v15.py"
@@ -15,6 +17,8 @@ on:
       - "benchmarks/human_authored_meaning_eval_v1.py"
       - "benchmarks/fetch_human_authored_eval_sources.py"
       - "tests/test_english_meaning_graph_v2.py"
+      - "tests/test_utterance_rulebook_v1.py"
+      - "tests/test_utterance_meaning_v1.py"
       - "tests/test_human_authored_meaning_eval_v1.py"
       - ".github/workflows/wise-n-english-meaning-graph-v1.yml"
   pull_request:
