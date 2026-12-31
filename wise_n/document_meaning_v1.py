@@ -272,6 +272,43 @@ def _quote_boundaries(utterance: UtteranceMeaning, evidence: list[MeaningEvidenc
     return sorted(output, key=lambda item: (item.start, item.end))
 
 
+@dataclass(frozen=True)
+class DocumentReasoningResult:
+    """Per-utterance rule results attached to the shared document graph.
+
+    Cross-utterance candidate links are preserved but are not promoted into
+    rule facts until a separately validated document-level rule policy exists.
+    """
+    document_id: str
+    utterance_results: tuple[tuple[str, object], ...]
+    clauses: tuple[ClauseNode, ...]
+    discourse_references: tuple[DiscourseReference, ...]
+    evidence: tuple[MeaningEvidence, ...]
+    cross_utterance_inference_enabled: bool = False
+
+    @property
+    def executable(self) -> bool:
+        return False
+
+
+def reason_document(document: DocumentMeaning, reasoner: object) -> DocumentReasoningResult:
+    """Run the existing shared meaning reasoner over every utterance in order."""
+    if not callable(getattr(reasoner, "reason", None)):
+        raise TypeError("reasoner must provide reason(UtteranceMeaning)")
+    results = tuple(
+        (utterance.utterance_id, reasoner.reason(utterance))
+        for utterance in document.utterances
+    )
+    return DocumentReasoningResult(
+        document_id=document.document_id,
+        utterance_results=results,
+        clauses=document.clauses,
+        discourse_references=document.discourse_references,
+        evidence=document.evidence,
+        cross_utterance_inference_enabled=False,
+    )
+
+
 def compose_document(utterances: Sequence[UtteranceMeaning], *,
                      document_id: str = "document") -> DocumentMeaning:
     """Compose utterance graphs into a document graph with candidate-only links."""
