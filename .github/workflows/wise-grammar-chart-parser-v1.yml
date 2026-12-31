@@ -9,7 +9,9 @@ on:
       - "wise_n/grammar_chart_parser_v1.py"
       - "benchmarks/evaluate_grammar_chart_parser_v1.py"
       - "benchmarks/diagnose_grammar_chart_ranking_v1.py"
+      - "benchmarks/diagnose_grammar_composition_masc_v1.py"
       - "tests/test_grammar_chart_parser_v1.py"
+      - "tests/test_grammar_composition_masc_eval_v1.py"
       - "wise_n/coreference_candidates_v1.py"
       - "tests/test_coreference_candidates_v1.py"
       - "benchmarks/fetch_human_authored_eval_sources.py"
@@ -22,7 +24,9 @@ on:
       - "wise_n/grammar_chart_parser_v1.py"
       - "benchmarks/evaluate_grammar_chart_parser_v1.py"
       - "benchmarks/diagnose_grammar_chart_ranking_v1.py"
+      - "benchmarks/diagnose_grammar_composition_masc_v1.py"
       - "tests/test_grammar_chart_parser_v1.py"
+      - "tests/test_grammar_composition_masc_eval_v1.py"
       - "wise_n/coreference_candidates_v1.py"
       - "tests/test_coreference_candidates_v1.py"
 
@@ -54,33 +58,41 @@ jobs:
         run: |
           python -m pip install -r requirements.txt
           python -m pip install PyYAML
-      - name: Run chart parser unit tests
+      - name: Run focused grammar parser and MASC diagnostic tests
         run: |
-          python -m pytest -q tests/test_grammar_chart_parser_v1.py tests/test_coreference_candidates_v1.py
+          python -m pytest -q \
+            tests/test_grammar_chart_parser_v1.py \
+            tests/test_coreference_candidates_v1.py \
+            tests/test_grammar_composition_masc_eval_v1.py
       - name: Acquire MASC-CONLL source only
         run: |
-          mkdir -p "$RUNNER_TEMP/wise-chart"
+          mkdir -p "$RUNNER_TEMP/wise-chart" results
           python - <<'PY'
           import os
           from pathlib import Path
           from benchmarks.fetch_human_authored_eval_sources import _masc_links, _download
-          links = _masc_links()
-          url = links["masc-conll.zip"]
+          url = _masc_links()["masc-conll.zip"]
           _download(url, Path(os.environ["RUNNER_TEMP"]) / "wise-chart" / "masc-conll.zip")
           PY
-      - name: Diagnose root and category model on validation only
+      - name: Diagnose root and category model on MASC validation only
         run: |
           python benchmarks/diagnose_grammar_chart_ranking_v1.py \
             --archive "$RUNNER_TEMP/wise-chart/masc-conll.zip" \
-            --report "$RUNNER_TEMP/wise-chart/chart-parser-root-category-diagnosis.json"
-          cp "$RUNNER_TEMP/wise-chart/chart-parser-root-category-diagnosis.json" chart-parser-root-category-diagnosis.json
-      - name: Run complete regression suite
+            --report results/chart-parser-root-category-diagnosis.json
+      - name: Score grammar attachment constructions and export error samples on MASC validation only
         run: |
-          python -m pytest -q
-      - name: Upload aggregate root/category diagnosis only
+          python -m benchmarks.diagnose_grammar_composition_masc_v1 \
+            --archive "$RUNNER_TEMP/wise-chart/masc-conll.zip" \
+            --report results/grammar-composition-masc-validation.json \
+            --max-errors-per-family 40
+      - name: Run complete regression suite
+        run: python -m pytest -q
+      - name: Upload MASC validation-only diagnostics
         uses: actions/upload-artifact@v4
         with:
-          name: wise-grammar-chart-parser-v1-root-category-diagnosis
-          path: chart-parser-root-category-diagnosis.json
+          name: wise-grammar-masc-validation-diagnostics
+          path: |
+            results/chart-parser-root-category-diagnosis.json
+            results/grammar-composition-masc-validation.json
           if-no-files-found: error
           retention-days: 14
