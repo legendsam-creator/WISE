@@ -386,7 +386,8 @@ def test_masc_archive_loader_skips_format_guide_and_parses_annotation_file(tmp_p
 
 def test_semcor_training_split_is_streamed_and_only_dev_test_are_retained(tmp_path):
     import zipfile
-    import yaml
+
+    yaml = pytest.importorskip("yaml")
 
     from benchmarks.english_meaning_graph_eval_v1 import _load_semcor_model_splits
     from wise_n.word_sense_v16 import document_split
