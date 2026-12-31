@@ -1001,12 +1001,36 @@ class EnglishLinguisticTransfer:
             )
             if not child_subject and not is_participial(rows[child_index]):
                 continue
+            # Do not attach a subordinator across an intervening
+            # coordinator. In "..., including when X and when Y", the
+            # second when-clause is coordinated with the first subordinate
+            # clause; reaching back to a distant matrix predicate creates a
+            # false adverbial edge.
+            clause_floor = max(
+                (
+                    index + 1 for index in range(marker_index)
+                    if rows[index].upos == "PUNCT"
+                    and rows[index].surface in hard_punctuation
+                ),
+                default=0,
+            )
+            last_coordinator = max(
+                (
+                    index for index in range(clause_floor, marker_index)
+                    if rows[index].upos == "CCONJ"
+                ),
+                default=None,
+            )
+            search_floor = (
+                last_coordinator + 1
+                if last_coordinator is not None else clause_floor
+            )
             previous_candidates = [
-                index for index in range(marker_index - 1, -1, -1)
+                index for index in range(marker_index - 1, search_floor - 1, -1)
                 if is_finite(rows[index]) and has_subject_before(index)
             ]
             parent_index = previous_candidates[0] if previous_candidates else None
-            if parent_index is None:
+            if parent_index is None and last_coordinator is None:
                 after_clause = following_clause_parent(child_index)
                 if (
                     after_clause is not None
@@ -1118,7 +1142,22 @@ class EnglishLinguisticTransfer:
                 argument.relation in {"obj", "iobj", "obl"}
                 for argument in arguments_by_head.get(right_index, ())
             )
-            if target_has_subject or not target_has_object_or_oblique:
+            following_content = next((
+                item for item in rows[right_index + 1:]
+                if item.upos != "PUNCT"
+            ), None)
+            # Participial prepositions such as "including" can introduce a
+            # subordinate clause ("including when ...") or an NP. They are
+            # not controlled adverbial clauses merely because a later verb
+            # was projected as an object/oblique.
+            if (
+                target_has_subject
+                or not target_has_object_or_oblique
+                or (
+                    following_content is not None
+                    and following_content.upos in {"CCONJ", "SCONJ"}
+                )
+            ):
                 continue
             if any(
                 item.upos in {"CCONJ", "SCONJ"}
