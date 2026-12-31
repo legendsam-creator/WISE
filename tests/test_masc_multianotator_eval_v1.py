@@ -738,6 +738,7 @@ def test_source_anchor_structure_counts_document_spans_without_exporting_paths()
     </graph>'''
     summary = inspector._source_anchor_structure(xml)
     assert summary["feature_structures_seen"] == 3
+    assert summary["source_anchor_candidate_count"] == 3
     assert summary["source_path_ref_count"] == 1
     assert summary["records_with_source_path_and_valid_span"] == 2
     assert summary["records_missing_source_path"] == 1
