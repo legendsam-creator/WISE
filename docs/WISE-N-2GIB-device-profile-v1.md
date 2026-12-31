@@ -40,6 +40,14 @@ document-candidate ranker. It checks coordinated argument hypotheses,
 repeated document composition, candidate evidence integrity, compact-model
 round-tripping, zero accepted semantic roles, and zero executable results.
 
+The latest constrained document-ranker smoke completed 250 repeated document
+compositions, generated 500 candidate links and 1,750 evidence records, and
+measured 23.85 MiB peak RSS against a 512 MiB RSS cap and 1.5 GiB virtual
+address-space cap. It loaded the packaged 2 KB candidate ranker. This smoke
+used a small synthetic linguistic/role setup and did not load the full trained
+linguistic or role-frame assets, WordNet, SemCor, raw corpora, or the complete
+application.
+
 The 2 GiB requirement applies to the complete finished WISE operational
 process and its loaded assets, including document composition, the compact
 candidate ranker, lexical/syntactic inference state, request buffers, and
