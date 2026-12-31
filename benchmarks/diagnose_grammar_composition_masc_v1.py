@@ -199,6 +199,10 @@ def evaluate_validation(
     root_gold_sentences = root_predictions = 0
     root_top_correct = root_candidate_correct = 0
     root_confusion = defaultdict(Counter)
+    root_subtype_confusion = defaultdict(Counter)
+    root_subtype_correct = 0
+    root_subtype_candidate_hits = 0
+    root_subtype_error_examples = []
     root_pos_confusion = defaultdict(Counter)
     top_predicted_root_pos_counts = Counter()
     root_false_positives_by_predicted_category = Counter()
@@ -324,7 +328,17 @@ def evaluate_validation(
             )
             gold_category_pos_count = getattr(
                 parser, "start_pos_counts", {}
-            ).get((gold_root_category, gold_root_pos), 0)
+            ).get((gold_root_subtype, gold_root_pos), 0)
+            gold_root_subtype_training_count = getattr(
+                parser, "start_counts", {}
+            ).get(gold_root_subtype, 0)
+            gold_root_subtype_word_count = getattr(
+                parser, "start_lexicon", {}
+            ).get(gold_root_word.casefold(), {}).get(gold_root_subtype, 0)
+            gold_root_lexical_prior = (
+                parser.start_probability(gold_root_subtype, gold_root_word)
+                if hasattr(parser, "start_probability") else None
+            )
             gold_head_candidates = [
                 {
                     "category": category_symbol,
@@ -354,6 +368,34 @@ def evaluate_validation(
                 gold_category_at_gold_head
             )
             root_pos_confusion[gold_root_pos][predicted_root_pos] += 1
+            predicted_root_subtype = (
+                root_category_symbols[0]
+                if forest.complete and root_category_symbols else "<no_complete_root>"
+            )
+            root_subtype_confusion[gold_root_subtype][predicted_root_subtype] += 1
+            root_subtype_correct += int(predicted_root_subtype == gold_root_subtype)
+            root_subtype_candidate_hits += int(
+                gold_root_subtype in set(root_category_symbols)
+            )
+            if (predicted_root_subtype != gold_root_subtype
+                    and len(root_subtype_error_examples) < max_errors_per_family):
+                root_subtype_error_examples.append({
+                    "document_id": sentence.document_id,
+                    "sentence_id": sentence.sentence_id,
+                    "gold_root_token_index": gold_root,
+                    "gold_root_subtype": gold_root_subtype,
+                    "predicted_root_subtype": predicted_root_subtype,
+                    "predicted_root_head_index": predicted_root_head_index,
+                    "predicted_head_matches_gold": (
+                        predicted_root_head_index == gold_root
+                    ),
+                    "gold_root_subtype_training_count": gold_root_subtype_training_count,
+                    "gold_root_subtype_word_training_count": gold_root_subtype_word_count,
+                    "gold_root_lexical_prior": (
+                        round(gold_root_lexical_prior, 8)
+                        if gold_root_lexical_prior is not None else None
+                    ),
+                })
             # Include every unique gold root in the confusion matrix. Incomplete
             # parses are explicit misses, not silently removed from accuracy.
             root_confusion[gold_root_category][predicted_root] += 1
@@ -508,6 +550,14 @@ def evaluate_validation(
             "accepted_root_subtypes": sorted(
                 getattr(parser, "start_by_symbol", {})
             ),
+            "start_lexical_forms": root_model.get("start_lexical_forms"),
+            "start_lexical_root_observations": root_model.get(
+                "start_lexical_root_observations"
+            ),
+            "start_lexical_smoothing": root_model.get("start_lexical_smoothing"),
+            "start_lexical_smoothing_training_only": root_model.get(
+                "start_lexical_smoothing_training_only"
+            ),
             "research_search_unbounded": root_model.get(
                 "research_search_unbounded"
             ),
@@ -540,6 +590,20 @@ def evaluate_validation(
             "gold_category_available_at_gold_head_hits": (
                 gold_category_available_at_gold_head_hits
             ),
+            "top_root_subtype_correct": root_subtype_correct,
+            "top_root_subtype_accuracy": (
+                root_subtype_correct / root_gold_sentences if root_gold_sentences else 0.0
+            ),
+            "root_subtype_candidate_hits": root_subtype_candidate_hits,
+            "root_subtype_candidate_recall": (
+                root_subtype_candidate_hits / root_gold_sentences
+                if root_gold_sentences else 0.0
+            ),
+            "root_subtype_confusion": {
+                gold: dict(sorted(predicted.items()))
+                for gold, predicted in sorted(root_subtype_confusion.items())
+            },
+            "root_subtype_error_examples": root_subtype_error_examples,
             "misclassified_examples": root_error_examples,
             "complete_root_prediction_coverage": (
                 root_predictions / root_gold_sentences if root_gold_sentences else 0.0

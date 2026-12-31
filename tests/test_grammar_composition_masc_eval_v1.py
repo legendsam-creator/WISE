@@ -121,6 +121,32 @@ def test_root_errors_report_whether_selected_head_matches_gold_root():
     }
 
 
+def test_root_subtype_confusion_uses_typed_root_symbols():
+    sentence = _validation_sentence()[0]
+    root = _alternative("typed-root", "S|ROOT_VERB", 0, 3, 1)
+    forest = PackedForest(
+        schema="WISE.GrammarChartParser.v1",
+        tokens=sentence.tokens,
+        alternatives=(root,),
+        roots=("typed-root",),
+        complete=True,
+        truncated=False,
+    )
+    report = evaluate_validation(
+        FakeParser(forest),
+        [sentence],
+        training_documents={"train-doc"},
+        include_constructions=False,
+    )
+    diagnostic = report["root_and_span_diagnostics"]["validation_root_category"]
+
+    assert diagnostic["top_root_subtype_correct"] == 1
+    assert diagnostic["root_subtype_candidate_hits"] == 1
+    assert diagnostic["root_subtype_confusion"] == {
+        "S|ROOT_VERB": {"S|ROOT_VERB": 1}
+    }
+
+
 def test_root_category_only_mode_skips_unrelated_attachment_scoring():
     sentence, forest = _validation_sentence()
     report = evaluate_validation(
