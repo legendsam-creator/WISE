@@ -1810,6 +1810,50 @@ def _clause_links(
                 ))
                 break
 
+    def add_clausal_subject_candidate(
+        matrix_id: str,
+        target_id: str,
+        marker: str,
+        confidence: float,
+        evidence_kind: str,
+        start: int,
+        end: int,
+    ) -> None:
+        if matrix_id == target_id or any(
+            item.source_event_id == matrix_id
+            and item.target_event_id == target_id
+            and item.relation == "clausal_subject_candidate"
+            for item in links
+        ):
+            return
+        evidence_id = add_evidence(MeaningEvidence(
+            evidence_id=_stable_id(
+                "evidence-clausal-subject-pattern",
+                meaning.utterance_id, matrix_id, target_id,
+                marker, evidence_kind, start, end,
+            ),
+            kind=evidence_kind,
+            value=marker or "implicit_clausal_subject",
+            source="wise_document_clause_composer",
+            confidence=confidence,
+            start=max(0, start),
+            end=max(max(0, start), end),
+            source_ref=f"utterance:{meaning.utterance_id}",
+        ))
+        links.append(ClauseLink(
+            link_id=_stable_id(
+                "clause-link-clausal-subject-pattern",
+                meaning.utterance_id, matrix_id, target_id,
+                marker, evidence_kind,
+            ),
+            source_event_id=matrix_id,
+            target_event_id=target_id,
+            relation="clausal_subject_candidate",
+            marker=marker,
+            confidence=confidence,
+            evidence_ids=(evidence_id,),
+        ))
+
     # Nominal gerund subjects sometimes arrive without an object-role
     # projection ("Ending inflation means ..."). Recover only when a
     # sentence-initial gerund is followed by a nominal matrix subject before
@@ -1865,50 +1909,6 @@ def _clause_links(
                     int(first_token.start), int(matrix_token.end),
                 )
                 break
-
-    def add_clausal_subject_candidate(
-        matrix_id: str,
-        target_id: str,
-        marker: str,
-        confidence: float,
-        evidence_kind: str,
-        start: int,
-        end: int,
-    ) -> None:
-        if matrix_id == target_id or any(
-            item.source_event_id == matrix_id
-            and item.target_event_id == target_id
-            and item.relation == "clausal_subject_candidate"
-            for item in links
-        ):
-            return
-        evidence_id = add_evidence(MeaningEvidence(
-            evidence_id=_stable_id(
-                "evidence-clausal-subject-pattern",
-                meaning.utterance_id, matrix_id, target_id,
-                marker, evidence_kind, start, end,
-            ),
-            kind=evidence_kind,
-            value=marker or "implicit_clausal_subject",
-            source="wise_document_clause_composer",
-            confidence=confidence,
-            start=max(0, start),
-            end=max(max(0, start), end),
-            source_ref=f"utterance:{meaning.utterance_id}",
-        ))
-        links.append(ClauseLink(
-            link_id=_stable_id(
-                "clause-link-clausal-subject-pattern",
-                meaning.utterance_id, matrix_id, target_id,
-                marker, evidence_kind,
-            ),
-            source_event_id=matrix_id,
-            target_event_id=target_id,
-            relation="clausal_subject_candidate",
-            marker=marker,
-            confidence=confidence,
-            evidence_ids=(evidence_id,),
-        ))
 
     # Fronted infinitival subjects: "To apply ... would deny ...".
     # Require a sentence-initial infinitive, a finite matrix predicate governed
