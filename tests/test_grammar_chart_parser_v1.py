@@ -404,8 +404,11 @@ def test_root_reachability_prunes_only_grammar_islands_outside_start_derivations
     parser = GrammarChartParser().fit(training)
     summary = parser.summary()
 
-    assert "S" in parser.reachable_symbols
-    assert "FRAG_PUNCTP" not in parser.reachable_symbols
+    assert "S|ROOT_VERB" in parser.reachable_symbols
+    assert not any(
+        symbol.startswith("FRAG_PUNCTP|ROOT_")
+        for symbol in parser.reachable_symbols
+    )
     assert summary["root_unreachable_rule_count"] > 0
     assert summary["root_reachable_rule_count"] == len(parser.reachable_rule_ids)
 

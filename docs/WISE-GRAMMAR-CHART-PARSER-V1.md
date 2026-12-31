@@ -9,9 +9,10 @@ merged into `development`.
 The parser now distinguishes sentence roots from ordinary constituents.
 
 - Grammar induction learns sentence-level productions such as
-  `START -> S`, `START -> FRAG_NP`, and `START -> FRAG_ADJP` from
-  single-root training documents. Each start-production probability is its
-  training frequency divided by the number of eligible training sentences.
+  `START -> S|ROOT_VERB`, `START -> S|ROOT_AUX`, and
+  `START -> FRAG_NP|ROOT_NOUN` from single-root training documents. Each
+  start-production probability is its training frequency divided by the
+  number of eligible single-root training sentences.
 - A full-span chart item is a complete parse only when it is licensed by one
   of these learned start productions. A full-span NP, VP, or other phrase does
   not become a sentence merely because it covers all tokens.
