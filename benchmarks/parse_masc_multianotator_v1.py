@@ -431,7 +431,7 @@ def _find_round_readme(files: dict[str, bytes], round_dir: str) -> str | None:
 
 def _decode_readme(raw: bytes) -> str:
     """Decode MASC documentation without mistaking legacy text for UTF-16."""
-    if raw.startswith((b"\\xff\\xfe", b"\\xfe\\xff")):
+    if raw.startswith((bytes((0xFF, 0xFE)), bytes((0xFE, 0xFF)))):
         return raw.decode("utf-16")
     for encoding in ("utf-8-sig", "cp1252", "iso-8859-1"):
         try:
