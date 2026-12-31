@@ -59,9 +59,13 @@ covers transfer-generated complement, adverbial, subject, relative, infinitive,
 coordination and parataxis hypotheses, including conservative abstention.
 The integrated adapter and quality-metric tests verify that clause composition
 does not contaminate nominal argument-attachment scores.
-The workflow `.github/workflows/wise-compositional-clause-reasoning-v1.yml`
-runs focused tests and the full WISE regression suite under a 2 GiB virtual
-memory limit.
+Workflow Run #37 (`52949390789`, commit
+`1d8c90a3d9ad4a0e22f21fff67200b4dd21ad71a`) passed 35 focused clause,
+dependency, adapter and metric tests, followed by the full WISE regression
+suite: 347 passed. Both stages ran under a 2 GiB virtual-memory limit.
+The workflow
+`.github/workflows/wise-compositional-clause-reasoning-v1.yml` now runs
+those focused suites and the complete regression suite on the research branch.
 
 ## What this does not solve
 
