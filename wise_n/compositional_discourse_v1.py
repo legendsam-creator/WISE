@@ -461,6 +461,32 @@ def _clause_links(
 ) -> list[ClauseLink]:
     links: list[ClauseLink] = []
     rows = _token_rows(tokens)
+    mention_by_id = {item.mention_id: item for item in meaning.mentions}
+    event_by_id = {item.event_id: item for item in meaning.events}
+
+    def event_has_subject_after(event_id: str, cue_token: object) -> bool:
+        event = event_by_id.get(event_id)
+        if event is None:
+            return False
+        cue_end = int(cue_token.end)
+        for participant in event.participants:
+            role = (participant.grammatical_role or "").split(":", 1)[0]
+            mention = mention_by_id.get(participant.mention_id)
+            if role in {"nsubj", "csubj"} and mention is not None and mention.start >= cue_end:
+                return True
+        return False
+
+    def event_uses_relative_marker(event_id: str, cue_token: object) -> bool:
+        event = event_by_id.get(event_id)
+        if event is None:
+            return False
+        cue_start, cue_end = int(cue_token.start), int(cue_token.end)
+        return any(
+            (mention := mention_by_id.get(participant.mention_id)) is not None
+            and mention.start == cue_start and mention.end == cue_end
+            for participant in event.participants
+        )
+
     for position, token in enumerate(rows):
         marker = _surface(token, meaning.text).casefold()
         upos = str(getattr(token, "upos", "")).upper()
@@ -469,11 +495,15 @@ def _clause_links(
         if marker in {"if", "unless", "provided"} and upos == "SCONJ":
             relation = "conditional_clause_candidate"
             confidence = 0.68
-        elif marker in _CAUSAL and upos == "SCONJ":
+        elif marker in _CAUSAL and (
+            upos == "SCONJ" or (marker == "as" and upos == "ADP")
+        ):
             relation = "causal_clause_candidate"
         elif marker in _CONCESSIVE and upos == "SCONJ":
             relation = "concessive_clause_candidate"
-        elif marker in _TEMPORAL and upos == "SCONJ":
+        elif marker in _TEMPORAL and (
+            upos == "SCONJ" or (marker in {"before", "after", "until"} and upos == "ADP")
+        ):
             relation = "temporal_clause_candidate"
         elif marker in {"who", "whom", "whose", "which", "that"} and upos in {"PRON", "DET"}:
             relation = "relative_clause_candidate"
@@ -482,8 +512,16 @@ def _clause_links(
         elif marker in {"and", "but", "or", "nor", "yet"} and upos == "CCONJ":
             relation = "coordinate_clause_candidate"
         elif marker == "to" and upos in {"ADP", "PART"} and position + 1 < len(rows):
-            next_token = rows[position + 1]
-            if str(getattr(next_token, "upos", "")).upper() == "VERB":
+            next_position = position + 1
+            while (
+                next_position < len(rows)
+                and str(getattr(rows[next_position], "upos", "")).upper() in {"ADV", "AUX"}
+            ):
+                next_position += 1
+            if (
+                next_position < len(rows)
+                and str(getattr(rows[next_position], "upos", "")).upper() == "VERB"
+            ):
                 relation = "infinitival_complement_candidate"
         if relation is None:
             continue
@@ -517,22 +555,55 @@ def _clause_links(
         if left is None or right is None:
             continue
 
-        # Coordination markers also link noun phrases. Require both event
-        # frames to carry their own clause-level argument evidence before
-        # interpreting the conjunction as a clause edge.
+        if relation == "relative_clause_candidate":
+            # Do not confuse complementizers/demonstratives with relative
+            # pronouns. The cue must be attached to the subordinate event.
+            if not event_uses_relative_marker(right[0], token):
+                continue
+        elif relation not in {
+            "coordinate_clause_candidate",
+            "infinitival_complement_candidate",
+        }:
+            # A causal/temporal/complement clause should have a subject after
+            # its connector. This rejects nominal phrases such as "because of
+            # the storm" and "after the meeting" when a later matrix event is
+            # the only event to the right.
+            if not event_has_subject_after(right[0], token):
+                continue
+
+        # Coordination markers also link clauses, not just objects. Require
+        # explicit subjects or a documented shared-subject inheritance.
         if relation == "coordinate_clause_candidate":
-            event_by_id = {item.event_id: item for item in meaning.events}
-            def has_clause_argument(event_id: str) -> bool:
+            evidence_by_id = {item.evidence_id: item for item in meaning.evidence}
+
+            def subject_evidence(event_id: str) -> list[tuple[str, bool]]:
                 event = event_by_id.get(event_id)
-                return bool(event and any(
-                    (participant.grammatical_role or "").split(":", 1)[0]
-                    in {"nsubj", "csubj", "obj"}
-                    for participant in event.participants
-                ))
-            if not (
-                has_clause_argument(left[0])
-                and has_clause_argument(right[0])
-            ):
+                if event is None:
+                    return []
+                output = []
+                for participant in event.participants:
+                    if (participant.grammatical_role or "").split(":", 1)[0] not in {"nsubj", "csubj"}:
+                        continue
+                    inherited = any(
+                        "clause_coordination_inheritance" in evidence_by_id[evidence_id].value
+                        for evidence_id in participant.evidence_ids
+                        if evidence_id in evidence_by_id
+                    )
+                    output.append((participant.mention_id, inherited))
+                return output
+
+            left_subjects = subject_evidence(left[0])
+            right_subjects = subject_evidence(right[0])
+            left_explicit = {mention_id for mention_id, inherited in left_subjects if not inherited}
+            right_explicit = {mention_id for mention_id, inherited in right_subjects if not inherited}
+            left_inherited = {mention_id for mention_id, inherited in left_subjects if inherited}
+            right_inherited = {mention_id for mention_id, inherited in right_subjects if inherited}
+            valid_coordination = bool(
+                (left_explicit and right_explicit)
+                or (left_explicit & right_inherited)
+                or (right_explicit & left_inherited)
+            )
+            if not valid_coordination:
                 continue
 
         # Do not create an attachment across a hard punctuation boundary.
