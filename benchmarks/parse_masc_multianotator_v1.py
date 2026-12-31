@@ -526,7 +526,11 @@ def _mapped_labels(raw_value: str, sense_map: dict[str, dict]) -> tuple[list[str
             # MASC table/XML numbers are source inventory IDs, not proven
             # WordNet sense numbers. Only a round+lemma README mapping can
             # promote them into the canonical WordNet namespace.
-            if raw_kind == "wordnet_sense_or_unmapped_code" or re.fullmatch(r"\\d{1,4}(?:\\.\\d+)?", value):
+            numeric_source_id = value.isdigit() or (
+                value.count(".") == 1
+                and all(part.isdigit() for part in value.split("."))
+            )
+            if raw_kind == "wordnet_sense_or_unmapped_code" or numeric_source_id:
                 raw_kind = "unmapped_source_sense_id"
             kinds.append(raw_kind)
     return labels, kinds
