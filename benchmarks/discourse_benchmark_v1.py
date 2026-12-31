@@ -1327,6 +1327,10 @@ def evaluate_split(
     clause_predicted_by_relation: Counter[str] = Counter()
     clause_error_counts: Counter[str] = Counter()
     clause_ignored_gold: Counter[str] = Counter()
+    clause_gold_connectors: Counter[str] = Counter()
+    clause_predicted_connectors: Counter[str] = Counter()
+    clause_missed_connectors: Counter[str] = Counter()
+    clause_false_positive_connectors: Counter[str] = Counter()
     quote_counts = Counter()
     for report in document_reports:
         coref = report["coreference"]
@@ -1354,6 +1358,18 @@ def evaluate_split(
         clause_error_counts.update(report["clauses"].get("error_counts", {}))
         clause_ignored_gold.update(
             report["clauses"].get("unsupported_or_unalignable_gold_edges_by_relation", {})
+        )
+        clause_gold_connectors.update(
+            report["clauses"].get("gold_connectors_by_relation", {})
+        )
+        clause_predicted_connectors.update(
+            report["clauses"].get("predicted_connectors_by_relation", {})
+        )
+        clause_missed_connectors.update(
+            report["clauses"].get("missed_connectors", {})
+        )
+        clause_false_positive_connectors.update(
+            report["clauses"].get("false_positive_connectors", {})
         )
         for name in ("open_boundaries", "close_boundaries"):
             for metric_name in ("true_positive", "false_positive", "false_negative"):
@@ -1479,6 +1495,10 @@ def evaluate_split(
         "predicted_edges_by_relation": dict(sorted(clause_predicted_by_relation.items())),
         "error_counts": dict(clause_error_counts.most_common(30)),
         "unsupported_or_unalignable_gold_edges_by_relation": dict(sorted(clause_ignored_gold.items())),
+        "gold_connectors_by_relation": dict(sorted(clause_gold_connectors.items())),
+        "predicted_connectors_by_relation": dict(sorted(clause_predicted_connectors.items())),
+        "missed_connectors": dict(clause_missed_connectors.most_common(40)),
+        "false_positive_connectors": dict(clause_false_positive_connectors.most_common(40)),
         "scope": "event-headed clause arcs; gold acl:relcl and non-event-headed clauses are reported separately per document",
     })
     acts_eligible = act_counts["eligible_sentences"]
