@@ -1,22 +1,21 @@
-"""Two-stage non-neural slot boundary and type learning.
+"""Structured sequence and slot-type learning for human instructions.
 
-Stage one detects contiguous value spans from raw tokens. Stage two classifies
-each complete span using its value and surrounding context. Both stages require
-validation-only precision gates; failed gates produce unresolved spans rather
-than accepted semantic participants.
+A linear-chain averaged perceptron jointly decodes O/B/I span boundaries. A
+separate sparse model classifies complete spans. Both stages use independent
+validation-only precision gates, and any failed gate forces explicit abstention.
 """
 from __future__ import annotations
 
-import hashlib
-from collections import Counter
+import json
+from collections import defaultdict
 from dataclasses import dataclass
+from math import exp
 from typing import Iterable, Sequence
 
 from .sparse_language_v11 import (
     TOKEN_RE,
     SlotMention,
     SparseLabelMemory,
-    SparsePrediction,
     extract_slot_mentions,
 )
 
@@ -53,18 +52,60 @@ def _shape(value: str) -> str:
     return "LOWER"
 
 
-def _token_context(text: str, tokens: Sequence[TokenSpan], index: int) -> str:
-    parts = ["TARGET", tokens[index].surface, "TARGET_SHAPE", _shape(tokens[index].surface)]
-    for distance in range(1, 5):
-        left_index = index - distance
-        right_index = index + distance
-        if left_index >= 0:
-            word = tokens[left_index].surface
-            parts.extend((f"LEFT_{distance}", word, f"LEFT_{distance}_SHAPE", _shape(word)))
-        if right_index < len(tokens):
-            word = tokens[right_index].surface
-            parts.extend((f"RIGHT_{distance}", word, f"RIGHT_{distance}_SHAPE", _shape(word)))
-    return " ".join(parts)
+def _token_features(tokens: Sequence[TokenSpan], index: int) -> tuple[str, ...]:
+    word = tokens[index].surface.casefold()
+    features = {
+        "BIAS",
+        "W0=" + word,
+        "SHAPE0=" + _shape(tokens[index].surface),
+        "LEN0=" + str(min(len(word), 12)),
+    }
+    padded = "^" + word + "$"
+    for size in (2, 3, 4):
+        if len(word) >= size:
+            features.add("PREF" + str(size) + "=" + word[:size])
+            features.add("SUFF" + str(size) + "=" + word[-size:])
+        if len(padded) >= size:
+            features.update(
+                "CHAR" + str(size) + "=" + padded[pos:pos + size]
+                for pos in range(len(padded) - size + 1)
+            )
+    for offset in (-2, -1, 1, 2):
+        position = index + offset
+        if 0 <= position < len(tokens):
+            surface = tokens[position].surface
+            features.add(f"W{offset}=" + surface.casefold())
+            features.add(f"SHAPE{offset}=" + _shape(surface))
+    if index > 0:
+        features.add("BIGRAM_L=" + tokens[index - 1].surface.casefold() + "|" + word)
+    if index + 1 < len(tokens):
+        features.add("BIGRAM_R=" + word + "|" + tokens[index + 1].surface.casefold())
+    if index > 0 and index + 1 < len(tokens):
+        features.add(
+            "TRIGRAM=" + tokens[index - 1].surface.casefold()
+            + "|" + word + "|" + tokens[index + 1].surface.casefold()
+        )
+    return tuple(sorted(features))
+
+
+def _gold_bio_tags(
+    text: str, tokens: Sequence[TokenSpan], annotated: str
+) -> tuple[tuple[str, ...], tuple[SlotMention, ...]]:
+    tags = ["O"] * len(tokens)
+    mentions = tuple(extract_slot_mentions(text, annotated))
+    for mention in mentions:
+        covered = [
+            index for index, token in enumerate(tokens)
+            if token.start < mention.end and token.end > mention.start
+        ]
+        if not covered:
+            continue
+        if any(tags[index] != "O" for index in covered):
+            raise ValueError("overlapping MASSIVE gold slot spans cannot be BIO-tagged")
+        tags[covered[0]] = "B"
+        for index in covered[1:]:
+            tags[index] = "I"
+    return tuple(tags), mentions
 
 
 def _span_type_context(mention: SlotMention) -> str:
@@ -79,23 +120,6 @@ def _span_type_context(mention: SlotMention) -> str:
     for distance, word in enumerate(value_tokens, 1):
         parts.extend((f"VALUE_{distance}", word, f"VALUE_{distance}_SHAPE", _shape(word)))
     return " ".join(parts)
-
-
-def _gold_inside_tags(
-    text: str, tokens: Sequence[TokenSpan], annotated: str
-) -> tuple[tuple[str, ...], tuple[SlotMention, ...]]:
-    inside = [False] * len(tokens)
-    mentions = tuple(extract_slot_mentions(text, annotated))
-    for mention in mentions:
-        covered = [
-            index for index, token in enumerate(tokens)
-            if token.start < mention.end and token.end > mention.start
-        ]
-        if not covered:
-            continue
-        for index in covered:
-            inside[index] = True
-    return tuple("IN" if value else "O" for value in inside), mentions
 
 
 def _span_metrics(predicted: set[tuple], gold: set[tuple]) -> dict:
@@ -116,23 +140,154 @@ def _span_metrics(predicted: set[tuple], gold: set[tuple]) -> dict:
     }
 
 
+class LinearChainPerceptron:
+    """Small structured perceptron with a constrained Viterbi decoder."""
+
+    labels = ("O", "B", "I")
+
+    def __init__(self, epochs: int = 3) -> None:
+        if isinstance(epochs, bool) or not isinstance(epochs, int) or epochs < 1:
+            raise ValueError("epochs must be a positive integer")
+        self.epochs = epochs
+        self.weights: dict[tuple[str, str], float] = defaultdict(float)
+        self.transitions: dict[tuple[str, str], float] = defaultdict(float)
+        self.fitted = False
+        self.training_sequences = 0
+        self.training_tokens = 0
+
+    @staticmethod
+    def _valid_transition(previous: str, current: str) -> bool:
+        return not (current == "I" and previous == "O")
+
+    def _emission(self, features: Sequence[str], label: str) -> float:
+        return sum(self.weights.get((feature, label), 0.0) for feature in features)
+
+    def decode(
+        self,
+        feature_sequence: Sequence[Sequence[str]],
+        *,
+        outside_bias: float = 0.0,
+    ) -> tuple[str, ...]:
+        if not feature_sequence:
+            return ()
+        tags = self.labels
+        previous_scores: dict[str, float] = {}
+        backpointers: list[dict[str, str | None]] = []
+        first_back: dict[str, str | None] = {}
+        for tag in tags:
+            if tag == "I":
+                continue
+            emission = self._emission(feature_sequence[0], tag)
+            if tag == "O":
+                emission += outside_bias
+            previous_scores[tag] = (
+                self.transitions.get(("<START>", tag), 0.0) + emission
+            )
+            first_back[tag] = None
+        backpointers.append(first_back)
+
+        for position in range(1, len(feature_sequence)):
+            current_scores: dict[str, float] = {}
+            current_back: dict[str, str | None] = {}
+            for current in tags:
+                emission = self._emission(feature_sequence[position], current)
+                if current == "O":
+                    emission += outside_bias
+                candidates = [
+                    (
+                        score + self.transitions.get((previous, current), 0.0)
+                        + emission,
+                        previous,
+                    )
+                    for previous, score in previous_scores.items()
+                    if self._valid_transition(previous, current)
+                ]
+                if candidates:
+                    best_score, best_previous = max(
+                        candidates, key=lambda pair: (pair[0], -tags.index(pair[1]))
+                    )
+                    current_scores[current] = best_score
+                    current_back[current] = best_previous
+            previous_scores = current_scores
+            backpointers.append(current_back)
+
+        final_tag = max(
+            previous_scores,
+            key=lambda tag: (previous_scores[tag], -tags.index(tag)),
+        )
+        result = [final_tag]
+        for position in range(len(feature_sequence) - 1, 0, -1):
+            previous = backpointers[position][result[-1]]
+            if previous is None:
+                raise RuntimeError("broken Viterbi backpointer")
+            result.append(previous)
+        result.reverse()
+        return tuple(result)
+
+    def fit(
+        self,
+        sequences: Iterable[tuple[Sequence[Sequence[str]], Sequence[str]]],
+    ) -> "LinearChainPerceptron":
+        examples = tuple(
+            (tuple(tuple(features) for features in features_by_token), tuple(tags))
+            for features_by_token, tags in sequences
+        )
+        if not examples:
+            raise ValueError("perceptron sequences cannot be empty")
+        if any(len(features) != len(tags) for features, tags in examples):
+            raise ValueError("feature and label sequence lengths must match")
+        if any(tag not in self.labels for _, tags in examples for tag in tags):
+            raise ValueError("unsupported BIO sequence label")
+
+        for _epoch in range(self.epochs):
+            for features_by_token, gold in examples:
+                predicted = self.decode(features_by_token)
+                if predicted == gold:
+                    continue
+                previous_gold = "<START>"
+                previous_predicted = "<START>"
+                for features, gold_tag, predicted_tag in zip(
+                    features_by_token, gold, predicted
+                ):
+                    if gold_tag != predicted_tag:
+                        for feature in features:
+                            self.weights[(feature, gold_tag)] += 1.0
+                            self.weights[(feature, predicted_tag)] -= 1.0
+                    if previous_gold != previous_predicted or gold_tag != predicted_tag:
+                        self.transitions[(previous_gold, gold_tag)] += 1.0
+                        self.transitions[(previous_predicted, predicted_tag)] -= 1.0
+                    previous_gold = gold_tag
+                    previous_predicted = predicted_tag
+        self.training_sequences = len(examples)
+        self.training_tokens = sum(len(tags) for _, tags in examples)
+        self.fitted = True
+        return self
+
+    @property
+    def serialized_size_bytes(self) -> int:
+        return len(json.dumps({
+            "weights": [
+                [feature, label, value]
+                for (feature, label), value in sorted(self.weights.items())
+            ],
+            "transitions": [
+                [previous, current, value]
+                for (previous, current), value in sorted(self.transitions.items())
+            ],
+        }, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
 class InstructionSlotTagger:
-    """Two-stage slot tagger with independent validation gates."""
+    """Structured BIO boundary detection followed by sparse span typing."""
 
     def __init__(
         self,
         *,
-        negative_token_ratio: int = 4,
+        epochs: int = 3,
         target_boundary_precision: float = 0.80,
         target_type_accuracy: float = 0.80,
         min_calibration_support: int = 20,
     ) -> None:
-        if (
-            isinstance(negative_token_ratio, bool)
-            or not isinstance(negative_token_ratio, int)
-            or negative_token_ratio < 1
-        ):
-            raise ValueError("negative_token_ratio must be a positive integer")
         if not 0.0 < target_boundary_precision <= 1.0:
             raise ValueError("target_boundary_precision must be in (0, 1]")
         if not 0.0 < target_type_accuracy <= 1.0:
@@ -143,11 +298,10 @@ class InstructionSlotTagger:
             or min_calibration_support < 1
         ):
             raise ValueError("min_calibration_support must be a positive integer")
-        self.negative_token_ratio = negative_token_ratio
         self.target_boundary_precision = target_boundary_precision
         self.target_type_accuracy = target_type_accuracy
         self.min_calibration_support = min_calibration_support
-        self.boundary_model = SparseLabelMemory(min_score=0.0, min_margin=0.0)
+        self.boundary_model = LinearChainPerceptron(epochs=epochs)
         self.type_model = SparseLabelMemory(min_score=0.0, min_margin=0.0)
         self.boundary_threshold = (0.0, 0.0)
         self.type_threshold = (0.0, 0.0)
@@ -173,131 +327,88 @@ class InstructionSlotTagger:
         examples = tuple(rows)
         if not examples:
             raise ValueError("slot tagger training rows cannot be empty")
-        boundary_examples: list[tuple[str, str]] = []
+        boundary_sequences = []
         type_examples: list[tuple[str, str]] = []
-        positive_tokens = 0
+        total_tokens = 0
         for row in examples:
             text = str(row.text)
             tokens = token_spans(text)
-            tags, mentions = _gold_inside_tags(
+            tags, mentions = _gold_bio_tags(
                 text, tokens, str(row.annotated_text)
             )
-            positive_indices = [i for i, tag in enumerate(tags) if tag == "IN"]
-            negative_indices = [i for i, tag in enumerate(tags) if tag == "O"]
-            positive_tokens += len(positive_indices)
-            for index in positive_indices:
-                boundary_examples.append((_token_context(text, tokens, index), "IN"))
+            feature_sequence = tuple(
+                _token_features(tokens, index) for index in range(len(tokens))
+            )
+            if feature_sequence:
+                boundary_sequences.append((feature_sequence, tags))
+            total_tokens += len(tokens)
             for mention in mentions:
                 type_examples.append((_span_type_context(mention), mention.label))
-
-            negative_limit = min(
-                len(negative_indices),
-                max(8, len(positive_indices) * self.negative_token_ratio),
-            )
-            positive_set = set(positive_indices)
-            hard_negatives = [
-                index for index in negative_indices
-                if any(
-                    neighbour in positive_set
-                    for neighbour in range(max(0, index - 2), min(len(tags), index + 3))
-                )
-            ]
-            selected_negatives = sorted(set(hard_negatives))
-            negative_indices.sort(key=lambda index: hashlib.sha256(
-                f"{text}\\0{index}".encode("utf-8")
-            ).digest())
-            selected_set = set(selected_negatives)
-            for index in negative_indices:
-                if len(selected_negatives) >= negative_limit:
-                    break
-                if index not in selected_set:
-                    selected_negatives.append(index)
-                    selected_set.add(index)
-            for index in selected_negatives:
-                boundary_examples.append((_token_context(text, tokens, index), "O"))
-
         if not type_examples:
             raise ValueError("training data contained no usable slot spans")
-        if not boundary_examples or positive_tokens == 0:
-            raise ValueError("training data contained no positive slot tokens")
-        self.boundary_model.fit(boundary_examples)
+        self.boundary_model.fit(boundary_sequences)
         self.type_model.fit(type_examples)
-        self.training_token_examples = len(boundary_examples)
+        self.training_token_examples = total_tokens
         self.training_gold_spans = len(type_examples)
         self.fitted = True
         return self
 
-    def _boundary_predictions(
-        self, text: str, tokens: Sequence[TokenSpan]
-    ) -> tuple[SparsePrediction, ...]:
-        return tuple(
-            self.boundary_model.predict(_token_context(text, tokens, index))
-            for index in range(len(tokens))
-        )
-
     @staticmethod
-    def _decode_boundaries(
+    def _decode_bio(
         text: str,
         tokens: Sequence[TokenSpan],
-        predictions: Sequence[SparsePrediction],
-        minimum_score: float,
-        minimum_margin: float,
-    ) -> tuple[tuple[tuple[SlotMention, float], ...], tuple[tuple[int, int, str], ...]]:
-        if len(tokens) != len(predictions):
-            raise ValueError("token and boundary prediction counts differ")
+        tags: Sequence[str],
+        outside_bias: float,
+    ) -> tuple[tuple[SlotMention, float], ...]:
+        if len(tokens) != len(tags):
+            raise ValueError("token and BIO tag counts differ")
         spans: list[tuple[SlotMention, float]] = []
-        unresolved: list[tuple[int, int, str]] = []
         active: list[int] = []
-        active_scores: list[float] = []
 
         def close_active() -> None:
-            nonlocal active, active_scores
+            nonlocal active
             if active:
                 start = tokens[active[0]].start
                 end = tokens[active[-1]].end
-                spans.append((SlotMention(
+                span = SlotMention(
                     label="candidate",
                     value=text[start:end],
                     start=start,
                     end=end,
                     left_context=text[max(0, start - 72):start].strip(),
                     right_context=text[end:min(len(text), end + 72)].strip(),
-                ), sum(active_scores) / len(active_scores)))
+                )
+                spans.append((span, 0.5))
             active = []
-            active_scores = []
 
-        for index, (token, prediction) in enumerate(zip(tokens, predictions)):
-            is_candidate = prediction.candidate == "IN"
-            accepted = (
-                is_candidate
-                and prediction.score >= minimum_score
-                and prediction.margin >= minimum_margin
-            )
-            if accepted:
-                if active:
+        for index, tag in enumerate(tags):
+            if tag == "B":
+                close_active()
+                active = [index]
+            elif tag == "I":
+                if not active:
+                    active = [index]
+                else:
                     previous = tokens[active[-1]]
-                    gap = text[previous.end:token.start]
+                    gap = text[previous.end:tokens[index].start]
                     if not gap.isspace():
                         close_active()
-                active.append(index)
-                active_scores.append(prediction.score)
+                        active = [index]
+                    else:
+                        active.append(index)
             else:
                 close_active()
-                if is_candidate and prediction.score >= minimum_score * 0.5:
-                    unresolved.append((
-                        token.start, token.end,
-                        "boundary_candidate_below_validation_threshold",
-                    ))
         close_active()
+        return tuple(spans)
 
-        merged: list[tuple[int, int, str]] = []
-        for start, end, reason in sorted(unresolved):
-            if merged and merged[-1][2] == reason and start <= merged[-1][1] + 1:
-                previous = merged[-1]
-                merged[-1] = (previous[0], max(previous[1], end), reason)
-            else:
-                merged.append((start, end, reason))
-        return tuple(spans), tuple(merged)
+    def _decode_row(
+        self, text: str, outside_bias: float
+    ) -> tuple[tuple[TokenSpan, ...], tuple[SlotMention, ...]]:
+        tokens = token_spans(text)
+        features = tuple(_token_features(tokens, index) for index in range(len(tokens)))
+        tags = self.boundary_model.decode(features, outside_bias=outside_bias)
+        spans = self._decode_bio(text, tokens, tags, outside_bias)
+        return tokens, tuple(span for span, _ in spans)
 
     def calibrate(self, rows: Iterable[object]) -> dict:
         if not self.fitted:
@@ -305,86 +416,83 @@ class InstructionSlotTagger:
         validation = tuple(rows)
         if not validation:
             raise ValueError("slot tagger validation rows cannot be empty")
-
         cached = []
         gold_boundaries: set[tuple] = set()
         type_predictions = []
         for row_index, row in enumerate(validation):
             text = str(row.text)
             tokens = token_spans(text)
-            boundary_predictions = self._boundary_predictions(text, tokens)
-            tags, mentions = _gold_inside_tags(
+            features = tuple(
+                _token_features(tokens, index) for index in range(len(tokens))
+            )
+            tags, mentions = _gold_bio_tags(
                 text, tokens, str(row.annotated_text)
             )
-            cached.append((text, tokens, boundary_predictions))
+            cached.append((text, tokens, features))
             gold_boundaries.update(
-                (row_index, item.start, item.end) for item in mentions
+                (row_index, mention.start, mention.end) for mention in mentions
             )
             for mention in mentions:
-                prediction = self.type_model.predict(_span_type_context(mention))
-                type_predictions.append((mention.label, prediction))
+                type_predictions.append((
+                    mention.label,
+                    self.type_model.predict(_span_type_context(mention)),
+                ))
 
-        best_boundary_passing = None
-        best_boundary_fallback = None
+        threshold_grid = (-2.0, -1.0, -0.5, 0.0, 0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0)
+        best_passing = None
+        best_fallback = None
+        for outside_bias in threshold_grid:
+            predicted_boundaries: set[tuple] = set()
+            for row_index, (text, tokens, features) in enumerate(cached):
+                tags = self.boundary_model.decode(
+                    features, outside_bias=outside_bias
+                )
+                spans = self._decode_bio(text, tokens, tags, outside_bias)
+                predicted_boundaries.update(
+                    (row_index, span.start, span.end) for span, _ in spans
+                )
+            metrics = _span_metrics(predicted_boundaries, gold_boundaries)
+            candidate = (
+                metrics["f1"], metrics["precision"], metrics["recall"],
+                -outside_bias, outside_bias, metrics,
+            )
+            if best_fallback is None or candidate[:4] > best_fallback[:4]:
+                best_fallback = candidate
+            if (
+                metrics["precision"] >= self.target_boundary_precision
+                and metrics["predicted"] >= self.min_calibration_support
+                and (
+                    best_passing is None
+                    or candidate[:4] > best_passing[:4]
+                )
+            ):
+                best_passing = candidate
+
+        chosen = best_passing or best_fallback
+        self.boundary_gate_passed = best_passing is not None
+        if chosen is None:
+            self.boundary_threshold = (8.0, 0.0)
+            boundary_metrics = _span_metrics(set(), gold_boundaries)
+        else:
+            self.boundary_threshold = (chosen[4], 0.0)
+            boundary_metrics = chosen[5]
+
         score_grid = (0.0, 0.03, 0.05, 0.08, 0.10, 0.14, 0.18, 0.24,
                       0.30, 0.40, 0.50, 0.65, 0.80)
         margin_grid = (0.0, 0.005, 0.01, 0.02, 0.04, 0.06, 0.10, 0.15, 0.20)
-        for minimum_score in score_grid:
-            for minimum_margin in margin_grid:
-                predicted_boundaries: set[tuple] = set()
-                for row_index, (text, tokens, predictions) in enumerate(cached):
-                    spans, _ = self._decode_boundaries(
-                        text, tokens, predictions,
-                        minimum_score, minimum_margin,
-                    )
-                    predicted_boundaries.update(
-                        (row_index, span.start, span.end) for span, _ in spans
-                    )
-                metrics = _span_metrics(predicted_boundaries, gold_boundaries)
-                candidate = (
-                    metrics["f1"], metrics["precision"], metrics["recall"],
-                    -minimum_score, -minimum_margin,
-                    minimum_score, minimum_margin, metrics,
-                )
-                if (
-                    best_boundary_fallback is None
-                    or candidate[:5] > best_boundary_fallback[:5]
-                ):
-                    best_boundary_fallback = candidate
-                if (
-                    metrics["precision"] >= self.target_boundary_precision
-                    and metrics["predicted"] >= self.min_calibration_support
-                    and (
-                        best_boundary_passing is None
-                        or candidate[:5] > best_boundary_passing[:5]
-                    )
-                ):
-                    best_boundary_passing = candidate
-
-        chosen_boundary = best_boundary_passing or best_boundary_fallback
-        if chosen_boundary is None:
-            self.boundary_threshold = (1.01, 1.01)
-            boundary_metrics = _span_metrics(set(), gold_boundaries)
-        else:
-            self.boundary_threshold = (
-                chosen_boundary[5], chosen_boundary[6]
-            )
-            boundary_metrics = chosen_boundary[7]
-        self.boundary_gate_passed = best_boundary_passing is not None
-
         best_type_passing = None
         best_type_fallback = None
         for minimum_score in score_grid:
             for minimum_margin in margin_grid:
                 accepted = [
-                    (gold, pred)
-                    for gold, pred in type_predictions
-                    if pred.candidate is not None
-                    and pred.score >= minimum_score
-                    and pred.margin >= minimum_margin
+                    (gold, prediction)
+                    for gold, prediction in type_predictions
+                    if prediction.candidate is not None
+                    and prediction.score >= minimum_score
+                    and prediction.margin >= minimum_margin
                 ]
                 count = len(accepted)
-                correct = sum(gold == pred.candidate for gold, pred in accepted)
+                correct = sum(gold == prediction.candidate for gold, prediction in accepted)
                 accuracy = correct / count if count else 0.0
                 coverage = count / len(type_predictions) if type_predictions else 0.0
                 candidate = (
@@ -412,21 +520,13 @@ class InstructionSlotTagger:
 
         self.type_gate_passed = best_type_passing is not None
         if best_type_passing is not None:
-            self.type_threshold = (
-                best_type_passing[4], best_type_passing[5]
-            )
-            type_count = best_type_passing[6]
-            type_correct = best_type_passing[7]
-            type_coverage = best_type_passing[0]
-            type_accuracy = best_type_passing[1]
+            self.type_threshold = (best_type_passing[4], best_type_passing[5])
+            type_count, type_correct = best_type_passing[6], best_type_passing[7]
+            type_coverage, type_accuracy = best_type_passing[0], best_type_passing[1]
         elif best_type_fallback is not None:
-            self.type_threshold = (
-                best_type_fallback[4], best_type_fallback[5]
-            )
-            type_count = best_type_fallback[6]
-            type_correct = best_type_fallback[7]
-            type_coverage = best_type_fallback[1]
-            type_accuracy = best_type_fallback[0]
+            self.type_threshold = (best_type_fallback[4], best_type_fallback[5])
+            type_count, type_correct = best_type_fallback[6], best_type_fallback[7]
+            type_coverage, type_accuracy = best_type_fallback[1], best_type_fallback[0]
         else:
             self.type_threshold = (1.01, 1.01)
             type_count = type_correct = 0
@@ -435,8 +535,7 @@ class InstructionSlotTagger:
         self.calibration_report = {
             "boundary_spans": {
                 **boundary_metrics,
-                "minimum_score": self.boundary_threshold[0],
-                "minimum_margin": self.boundary_threshold[1],
+                "outside_bias": self.boundary_threshold[0],
                 "precision_target": self.target_boundary_precision,
                 "precision_target_met": self.boundary_gate_passed,
                 "minimum_support": self.min_calibration_support,
@@ -459,25 +558,19 @@ class InstructionSlotTagger:
     def predict(self, text: str) -> SlotTaggerResult:
         if not self.fitted:
             raise RuntimeError("slot tagger must be fitted before prediction")
-        tokens = token_spans(text)
-        predictions = self._boundary_predictions(text, tokens)
-        spans, unresolved = self._decode_boundaries(
-            text, tokens, predictions,
-            self.boundary_threshold[0], self.boundary_threshold[1],
-        )
+        tokens, candidate_spans = self._decode_row(text, self.boundary_threshold[0])
         output_slots: list[tuple[SlotMention, float]] = []
-        output_unresolved = list(unresolved)
-
-        for span, boundary_confidence in spans:
+        unresolved: list[tuple[int, int, str]] = []
+        for span in candidate_spans:
             if not self.boundary_gate_passed:
-                output_unresolved.append((
+                unresolved.append((
                     span.start, span.end,
                     "boundary_validation_precision_gate_failed",
                 ))
                 continue
             type_prediction = self.type_model.predict(_span_type_context(span))
             if not self.type_gate_passed:
-                output_unresolved.append((
+                unresolved.append((
                     span.start, span.end,
                     "slot_type_validation_accuracy_gate_failed",
                 ))
@@ -488,7 +581,7 @@ class InstructionSlotTagger:
                 and type_prediction.margin >= self.type_threshold[1]
             )
             if not accepted:
-                output_unresolved.append((
+                unresolved.append((
                     span.start, span.end,
                     "slot_type_below_validation_threshold",
                 ))
@@ -502,9 +595,9 @@ class InstructionSlotTagger:
                 right_context=span.right_context,
             )
             output_slots.append((
-                typed_span, min(boundary_confidence, type_prediction.score)
+                typed_span, type_prediction.score
             ))
         return SlotTaggerResult(
             slots=tuple(output_slots),
-            unresolved=tuple(sorted(set(output_unresolved))),
+            unresolved=tuple(sorted(set(unresolved))),
         )
