@@ -808,10 +808,10 @@ def _clause_links(
     # "The team built a system, based on earlier research" and "Placed under
     # care, he was encouraged...". Require a comma boundary and a known
     # participial predicate; retain the relation as a low-confidence hypothesis.
-    for reduced_id, reduced_token in ordered_event_items := sorted(
+    for reduced_id, reduced_token in sorted(
         event_tokens.items(), key=lambda item: int(item[1].index)
     ):
-        reduced_lemma = predicate_lookup_for_reduced = next(
+        reduced_lemma = next(
             (
                 item.lemma.casefold() for item in meaning.predicates
                 if item.predicate_id == event_by_id[reduced_id].predicate_id
