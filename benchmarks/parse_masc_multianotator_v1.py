@@ -408,13 +408,30 @@ def _fields(line: str) -> list[str]:
     return re.split(r"\s+", value)
 
 
-def _readme_metadata(files: dict[str, bytes], round_dir: str) -> tuple[list[str], dict[str, dict[str, dict]]]:
-    """Parse annotator IDs and source sense-ID -> WordNet sense mappings."""
-    name = next((
+def _find_round_readme(files: dict[str, bytes], round_dir: str) -> str | None:
+    """Find the round README by path components, independent of archive root casing."""
+    round_name = PurePosixPath(round_dir).name.casefold()
+    for path in files:
+        parts = [part.casefold() for part in PurePosixPath(path).parts]
+        if (
+            len(parts) >= 4
+            and parts[-1].startswith("readme.data.")
+            and parts[-2] == round_name
+            and parts[-3] == "iaa"
+            and parts[-4] == "data"
+        ):
+            return path
+    prefix = round_dir.casefold().rstrip("/") + "/"
+    return next((
         path for path in files
-        if path.casefold().startswith(round_dir.casefold() + "/")
+        if path.casefold().startswith(prefix)
         and PurePosixPath(path).name.casefold().startswith("readme.data.")
     ), None)
+
+
+def _readme_metadata(files: dict[str, bytes], round_dir: str) -> tuple[list[str], dict[str, dict[str, dict]]]:
+    """Parse annotator IDs and source sense-ID -> WordNet sense mappings."""
+    name = _find_round_readme(files, round_dir)
     if not name:
         return [], {}
     text = files[name].decode("utf-8-sig", errors="replace")
@@ -755,6 +772,7 @@ def load_archive(path: str) -> dict:
     xml_mapping_counts: Counter[str] = Counter()
     xml_file_summaries = []
     round_sense_maps: dict[str, dict[str, dict]] = {}
+    round_sense_map_diagnostics: dict[str, dict] = {}
     failures = []
     xml_files = [
         (name, raw) for name, raw in files.items()
@@ -765,16 +783,37 @@ def load_archive(path: str) -> dict:
         try:
             round_id = _round(name)
             if round_id not in round_sense_maps:
-                _, maps_by_lemma = _readme_metadata(
-                    files, f"masc_wordsense/data/IAA/{round_id}"
-                )
+                round_dir = f"masc_wordsense/data/IAA/{round_id}"
+                readme_path = _find_round_readme(files, round_dir)
+                _, maps_by_lemma = _readme_metadata(files, round_dir)
                 round_sense_maps[round_id] = maps_by_lemma
-            sense_map = round_sense_maps[round_id].get(_lemma(name).casefold(), {})
+                round_sense_map_diagnostics[round_id] = {
+                    "readme_found": readme_path is not None,
+                    "readme_file": PurePosixPath(readme_path).name if readme_path else None,
+                    "inventory_lemma_count": len(maps_by_lemma),
+                    "inventory_entry_count": sum(len(entries) for entries in maps_by_lemma.values()),
+                    "xml_files_seen": 0,
+                    "xml_lemmas_with_inventory": 0,
+                    "xml_lemmas_without_inventory": 0,
+                    "mapping_status_counts": {},
+                }
+            xml_lemma = _lemma(name).casefold()
+            sense_map = round_sense_maps[round_id].get(xml_lemma, {})
+            round_diag = round_sense_map_diagnostics[round_id]
+            round_diag["xml_files_seen"] += 1
+            if sense_map:
+                round_diag["xml_lemmas_with_inventory"] += 1
+            else:
+                round_diag["xml_lemmas_without_inventory"] += 1
             result = parse_graf_wordnet_xml(
                 raw, source_path=name, sense_map=sense_map
             )
             votes = result["judgments"]
             xml_votes.extend(votes)
+            for status, count in result["diagnostics"].get("sense_mapping_status_counts", {}).items():
+                round_diag["mapping_status_counts"][status] = (
+                    round_diag["mapping_status_counts"].get(status, 0) + int(count)
+                )
             numeric_diagnostics = {}
             structured_diagnostics = {}
             for key, value in result["diagnostics"].items():
@@ -823,6 +862,7 @@ def load_archive(path: str) -> dict:
         "xml_annotation_slot_counts": dict(xml_slot_counts),
         "xml_sense_value_shape_counts": dict(xml_sense_shapes),
         "xml_sense_mapping_status_counts": dict(xml_mapping_counts),
+        "xml_sense_inventory_diagnostics": round_sense_map_diagnostics,
         "xml_file_summaries": xml_file_summaries,
     }
 
@@ -864,6 +904,7 @@ def parse_archive(path: str) -> dict:
             "annotation_slot_counts": loaded["xml_annotation_slot_counts"],
             "sense_value_shape_counts": loaded["xml_sense_value_shape_counts"],
             "sense_mapping_status_counts": loaded["xml_sense_mapping_status_counts"],
+            "sense_inventory_diagnostics": loaded["xml_sense_inventory_diagnostics"],
             "file_summary_count": len(loaded["xml_file_summaries"]),
             "files_with_judgments": sum(1 for x in loaded["xml_file_summaries"] if x["judgment_count"]),
             "files_without_judgments": sum(1 for x in loaded["xml_file_summaries"] if not x["judgment_count"]),
