@@ -1960,3 +1960,186 @@ def test_reduced_relative_link_preserves_nominal_head_mention():
         and item.target_event_id == "e-arrive-relative-head"
     )
     assert link.source_mention_id == "m-students-relative-head"
+
+
+
+def _dependency_evidence(text, child_surface, parent_surface, relation, evidence_id):
+    tokens = _tokens(text)
+    child = next(item for item in tokens if item.surface == child_surface)
+    parent = next(item for item in tokens if item.surface == parent_surface)
+    return MeaningEvidence(
+        evidence_id=evidence_id,
+        kind="grammatical_argument",
+        value=f"{relation};unit-test;no_marker",
+        source="wise_v18_dependency_hypothesis",
+        confidence=0.96,
+        start=child.start,
+        end=child.end,
+        source_ref=f"doc:sentence:head:{parent.index}",
+    )
+
+
+def test_explicit_advcl_dependency_overrides_infinitival_xcomp_guess():
+    text = "The studies were designed to investigate the effects."
+    meaning = _meaning(
+        "u-direct-advcl",
+        text,
+        unresolved_mentions=(("m-studies-direct-advcl", "studies"),
+                             ("m-effects-direct-advcl", "effects")),
+        event_specs=(
+            ("e-design-direct-advcl", "design", "designed",
+             (("m-studies-direct-advcl", "nsubj"),), "asserted"),
+            ("e-investigate-direct-advcl", "investigate", "investigate",
+             (("m-effects-direct-advcl", "obj"),), "asserted"),
+        ),
+    )
+    tokens = tuple(
+        replace(
+            token,
+            upos="AUX" if token.surface == "were" else
+                 "VERB" if token.surface in {"designed", "investigate"} else token.upos,
+            morphology=(
+                "VerbForm=Fin" if token.surface == "were"
+                else "VerbForm=Part|Voice=Pass" if token.surface == "designed"
+                else "VerbForm=Inf" if token.surface == "investigate"
+                else token.morphology
+            ),
+        )
+        for token in _tokens(text)
+    )
+    meaning = replace(
+        meaning,
+        evidence=(
+            _dependency_evidence(
+                text, "investigate", "designed", "advcl",
+                "ev-investigate-direct-advcl",
+            ),
+        ),
+    )
+
+    document = compose_document([meaning], token_sequences=[tokens])
+
+    assert any(
+        item.relation == "adverbial_dependency_candidate"
+        and item.source_event_id == "e-design-direct-advcl"
+        and item.target_event_id == "e-investigate-direct-advcl"
+        for item in document.clause_links
+    )
+    assert not any(
+        item.relation == "infinitival_complement_candidate"
+        and item.source_event_id == "e-design-direct-advcl"
+        and item.target_event_id == "e-investigate-direct-advcl"
+        for item in document.clause_links
+    )
+
+
+def test_explicit_parataxis_dependency_creates_clause_link():
+    text = "Alice arrived, Bob left."
+    meaning = _meaning(
+        "u-direct-parataxis",
+        text,
+        unresolved_mentions=(("m-alice-direct-parataxis", "Alice"),
+                             ("m-bob-direct-parataxis", "Bob")),
+        event_specs=(
+            ("e-arrive-direct-parataxis", "arrive", "arrived",
+             (("m-alice-direct-parataxis", "nsubj"),), "asserted"),
+            ("e-leave-direct-parataxis", "leave", "left",
+             (("m-bob-direct-parataxis", "nsubj"),), "asserted"),
+        ),
+    )
+    tokens = tuple(
+        replace(token, upos="VERB", morphology="VerbForm=Fin")
+        if token.surface in {"arrived", "left"} else token
+        for token in _tokens(text)
+    )
+    meaning = replace(
+        meaning,
+        evidence=(
+            _dependency_evidence(
+                text, "left", "arrived", "parataxis",
+                "ev-left-direct-parataxis",
+            ),
+        ),
+    )
+
+    document = compose_document([meaning], token_sequences=[tokens])
+
+    assert any(
+        item.relation == "paratactic_dependency_candidate"
+        and item.source_event_id == "e-arrive-direct-parataxis"
+        and item.target_event_id == "e-leave-direct-parataxis"
+        for item in document.clause_links
+    )
+
+
+def test_explicit_csubj_dependency_creates_clause_link():
+    text = "To fix them requires sophisticated computers."
+    meaning = _meaning(
+        "u-direct-csubj",
+        text,
+        unresolved_mentions=(("m-them-direct-csubj", "them"),),
+        event_specs=(
+            ("e-fix-direct-csubj", "fix", "fix",
+             (("m-them-direct-csubj", "obj"),), "asserted"),
+            ("e-require-direct-csubj", "require", "requires", (), "asserted"),
+        ),
+    )
+    tokens = tuple(
+        replace(
+            token,
+            upos="VERB",
+            morphology="VerbForm=Inf" if token.surface == "fix"
+            else "VerbForm=Fin" if token.surface == "requires"
+            else token.morphology,
+        )
+        if token.surface in {"fix", "requires"} else token
+        for token in _tokens(text)
+    )
+    meaning = replace(
+        meaning,
+        evidence=(
+            _dependency_evidence(
+                text, "fix", "requires", "csubj",
+                "ev-fix-direct-csubj",
+            ),
+        ),
+    )
+
+    document = compose_document([meaning], token_sequences=[tokens])
+
+    assert any(
+        item.relation == "clausal_subject_candidate"
+        and item.source_event_id == "e-require-direct-csubj"
+        and item.target_event_id == "e-fix-direct-csubj"
+        for item in document.clause_links
+    )
+
+
+def test_nominal_acl_requires_explicit_acl_dependency_evidence():
+    text = "The studies include the people working there."
+    meaning = _meaning(
+        "u-no-proximity-only-acl",
+        text,
+        unresolved_mentions=(("m-studies-no-proximity", "studies"),
+                             ("m-people-no-proximity", "people")),
+        event_specs=(
+            ("e-include-no-proximity", "include", "include",
+             (("m-studies-no-proximity", "nsubj"),), "asserted"),
+            ("e-work-no-proximity", "work", "working",
+             (("m-people-no-proximity", "nsubj"),), "asserted"),
+        ),
+    )
+    tokens = tuple(
+        replace(token, upos="VERB", morphology="VerbForm=Fin")
+        if token.surface == "include"
+        else replace(token, upos="VERB", morphology="VerbForm=Ger")
+        if token.surface == "working" else token
+        for token in _tokens(text)
+    )
+
+    document = compose_document([meaning], token_sequences=[tokens])
+
+    assert not any(
+        item.relation == "nominal_acl_candidate"
+        for item in document.clause_links
+    )
