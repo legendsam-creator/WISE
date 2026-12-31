@@ -166,6 +166,7 @@ def evaluate_validation(
     training_documents: set[str],
     max_errors_per_family: int = 25,
     progress: bool = False,
+    include_constructions: bool = True,
 ) -> dict:
     rows = tuple(rows)
     if any(getattr(row, "split", None) != "validation" for row in rows):
@@ -309,28 +310,29 @@ def evaluate_validation(
         top_k_pruned += int(forest.top_k_pruned)
         budget_exhausted += int(forest.budget_exhausted)
 
-        analysis = _alignment_analysis(tuple(sentence.tokens))
-        attachments = build_grammar_attachment_forest(forest, analysis)
-        for candidate in attachments.candidates:
-            family = _family(candidate.relation)
-            if family is None:
-                continue
-            predicted_by_family[family].add((
-                sentence.sentence_id,
-                candidate.governor_index,
-                candidate.dependent_index,
-                candidate.relation,
-            ))
+        if include_constructions:
+            analysis = _alignment_analysis(tuple(sentence.tokens))
+            attachments = build_grammar_attachment_forest(forest, analysis)
+            for candidate in attachments.candidates:
+                family = _family(candidate.relation)
+                if family is None:
+                    continue
+                predicted_by_family[family].add((
+                    sentence.sentence_id,
+                    candidate.governor_index,
+                    candidate.dependent_index,
+                    candidate.relation,
+                ))
 
-        for dependent, (governor, relation) in enumerate(zip(
-            sentence.heads, sentence.dependency_relations
-        )):
-            family = _family(relation)
-            if family is None or governor < 0:
-                continue
-            gold_by_family[family].add((
-                sentence.sentence_id, governor, dependent, relation,
-            ))
+            for dependent, (governor, relation) in enumerate(zip(
+                sentence.heads, sentence.dependency_relations
+            )):
+                family = _family(relation)
+                if family is None or governor < 0:
+                    continue
+                gold_by_family[family].add((
+                    sentence.sentence_id, governor, dependent, relation,
+                ))
 
     span_diagnostics = {}
     for status, group in span_groups.items():
@@ -447,7 +449,7 @@ def evaluate_validation(
     }
 
     result = {}
-    for family in FAMILY_RELATIONS:
+    for family in FAMILY_RELATIONS if include_constructions else ():
         predicted = predicted_by_family[family]
         gold = gold_by_family[family]
         summary = _metrics(predicted, gold)
@@ -475,15 +477,15 @@ def evaluate_validation(
 
     all_predicted = set().union(*predicted_by_family.values())
     all_gold = set().union(*gold_by_family.values())
-    overall = _metrics(all_predicted, all_gold)
+    overall = _metrics(all_predicted, all_gold) if include_constructions else None
     per_relation = {
         relation: _metrics(
             {edge for edge in all_predicted if edge[3] == relation},
             {edge for edge in all_gold if edge[3] == relation},
         )
         for relation in sorted(TARGET_RELATIONS)
-    }
-    if not annotation_relation_audit["construction_metrics_comparable"]:
+    } if include_constructions else {}
+    if include_constructions and not annotation_relation_audit["construction_metrics_comparable"]:
         for summary in (overall, *per_relation.values()):
             summary["precision"] = None
             summary["recall"] = None
@@ -507,6 +509,7 @@ def evaluate_validation(
         "source_token_indices_are_zero_based": True,
         "parser": parser.summary(),
         "root_and_span_diagnostics": root_and_span_diagnostics,
+        "construction_metrics_included": include_constructions,
         "documents": {
             "training_documents": len(training_documents),
             "validation_documents": len(validation_documents),
@@ -521,7 +524,7 @@ def evaluate_validation(
             "global_budget_exhausted_sentences": budget_exhausted,
         },
         "overall": overall,
-        "per_construction": result,
+        "per_construction": result if include_constructions else {},
         "per_relation": per_relation,
         "selection_guidance": (
             "Use only this validation report to change grammar induction, rule "
@@ -536,9 +539,14 @@ def main() -> int:
     cli.add_argument("--archive", required=True)
     cli.add_argument("--report", required=True)
     cli.add_argument("--max-errors-per-family", type=int, default=25)
-    if cli.parse_args().max_errors_per_family < 0:
-        raise ValueError("max-errors-per-family must be non-negative")
+    cli.add_argument(
+        "--root-category-only",
+        action="store_true",
+        help="score every validation root/span but omit attachment-family metrics",
+    )
     args = cli.parse_args()
+    if args.max_errors_per_family < 0:
+        raise ValueError("max-errors-per-family must be non-negative")
 
     sentences, parse_failures = load_archive(Path(args.archive))
     train = [row for row in sentences if row.split == "train"]
@@ -553,6 +561,7 @@ def main() -> int:
         training_documents=training_documents,
         max_errors_per_family=args.max_errors_per_family,
         progress=True,
+        include_constructions=not args.root_category_only,
     )
     report["source_parse_failures"] = parse_failures
     Path(args.report).write_text(

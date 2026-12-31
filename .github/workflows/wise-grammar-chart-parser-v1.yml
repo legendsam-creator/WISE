@@ -80,7 +80,8 @@ jobs:
           python -m benchmarks.diagnose_grammar_composition_masc_v1 \
             --archive "$RUNNER_TEMP/wise-chart/masc-conll.zip" \
             --report results/grammar-composition-masc-validation.json \
-            --max-errors-per-family 40
+            --max-errors-per-family 40 \
+            --root-category-only
       - name: Run complete regression suite
         run: python -m pytest -q
       - name: Upload MASC validation-only construction diagnostics

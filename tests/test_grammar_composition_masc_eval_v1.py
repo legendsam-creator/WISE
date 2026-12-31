@@ -90,6 +90,22 @@ def test_validation_metrics_report_construction_precision_recall_and_f1():
     assert adverbial["missed_attachment_examples"][0]["relation"] == "advcl"
 
 
+def test_root_category_only_mode_skips_unrelated_attachment_scoring():
+    sentence, forest = _validation_sentence()
+    report = evaluate_validation(
+        FakeParser(forest),
+        [sentence],
+        training_documents={"train-doc"},
+        include_constructions=False,
+    )
+
+    assert report["construction_metrics_included"] is False
+    assert report["per_construction"] == {}
+    assert report["per_relation"] == {}
+    assert report["overall"] is None
+    assert report["root_and_span_diagnostics"]["validation_root_category"]["gold_unique_root_sentences"] == 1
+
+
 def test_validation_error_examples_contain_ids_and_indices_not_source_text():
     sentence, forest = _validation_sentence()
     report = evaluate_validation(
