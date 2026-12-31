@@ -8,6 +8,7 @@ on:
       - ".github/workflows/wise-compositional-clause-reasoning-v1.yml"
       - "wise_n/clause_composition_v1.py"
       - "tests/test_clause_composition_v1.py"
+      - "tests/test_clause_dependency_hypotheses_v1.py"
       - "tests/test_utterance_meaning_adapter_v1.py"
       - "docs/WISE-COMPOSITIONAL-CLAUSE-REASONING-V1.md"
       - "wise_n/utterance_meaning_v1.py"
