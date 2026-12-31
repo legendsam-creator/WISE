@@ -37,6 +37,11 @@ _BARE_COMPLEMENT_TAKERS = frozenset({
     "announce", "state", "write", "believe", "think", "know", "hope",
     "expect", "hear", "remember", "forget", "insist", "admit", "deny",
 })
+_COMPLEMENT_TAKERS = _BARE_COMPLEMENT_TAKERS | frozenset({
+    "suggest", "show", "indicate", "demonstrate", "reveal", "prove",
+    "imply", "ensure", "confirm", "predict", "conclude", "estimate",
+    "assume", "propose", "specify", "note", "observe", "find",
+})
 _REPORTING = frozenset({
     "say", "tell", "ask", "wonder", "claim", "report", "reply", "explain", "argue",
     "announce", "state", "write", "believe", "think", "know", "hope", "expect",
@@ -585,7 +590,9 @@ def _clause_links(
             relation = "temporal_clause_candidate"
         elif marker in {"who", "whom", "whose", "which", "that"} and upos in {"PRON", "DET"}:
             relation = "relative_clause_candidate"
-        elif marker in _COMPLEMENT and upos == "SCONJ":
+        elif marker in _COMPLEMENT and (
+            upos == "SCONJ" or marker == "that"
+        ):
             relation = "complement_clause_candidate"
         elif marker in {"and", "but", "or", "nor", "yet"} and upos == "CCONJ":
             relation = "coordinate_clause_candidate"
@@ -665,7 +672,9 @@ def _clause_links(
             )
             if (
                 left_predicate is None
-                or left_predicate.lemma.casefold() not in _QUESTION_COMPLEMENT_TAKERS
+                or left_predicate.lemma.casefold() not in (
+                    _QUESTION_COMPLEMENT_TAKERS | _COMPLEMENT_TAKERS
+                )
             ):
                 continue
 
@@ -788,32 +797,41 @@ def _clause_links(
                 continue
             if antecedent.surface.casefold().strip() in _PRONOUNS:
                 continue
-            if int(antecedent.end) <= int(matrix_token.end):
-                continue
             for embedded_id, embedded_token in ordered_events:
-                if embedded_id == matrix_id or int(embedded_token.index) <= int(antecedent.end):
+                if embedded_id == matrix_id or int(embedded_token.start) < int(antecedent.end):
                     continue
                 if (matrix_id, embedded_id) in existing_relative_pairs:
                     continue
                 embedded_event = event_by_id.get(embedded_id)
                 if embedded_event is None:
                     continue
-                subject_mentions = [
-                    mention_by_id.get(item.mention_id)
-                    for item in embedded_event.participants
+                subject_participants = [
+                    item for item in embedded_event.participants
                     if (item.grammatical_role or "").split(":", 1)[0]
                     in {"nsubj", "csubj"}
                 ]
                 subject_mentions = [
-                    item for item in subject_mentions
-                    if item is not None and item.start >= antecedent.end
+                    mention_by_id.get(item.mention_id) for item in subject_participants
                 ]
-                if not subject_mentions:
+                subject_mentions = [item for item in subject_mentions if item is not None]
+                shared_head_subject = any(
+                    item.mention_id == antecedent.mention_id
+                    for item in subject_participants
+                )
+                following_subjects = [
+                    item for item in subject_mentions if item.start >= antecedent.end
+                ]
+                if not shared_head_subject and not following_subjects:
                     continue
-                subject = min(subject_mentions, key=lambda item: item.start)
+                subject = (
+                    min(following_subjects, key=lambda item: item.start)
+                    if following_subjects else antecedent
+                )
                 between = [
                     item for item in rows
-                    if int(antecedent.end) <= int(item.start) < int(subject.start)
+                    if int(antecedent.end) <= int(item.start) < (
+                        int(subject.start) if not shared_head_subject else int(embedded_token.start)
+                    )
                 ]
                 if len(between) > 3 or any(
                     str(getattr(item, "upos", "")).upper() in {"CCONJ", "SCONJ"}
@@ -840,7 +858,7 @@ def _clause_links(
                     kind="implicit_relative_clause_hypothesis",
                     value=antecedent.surface,
                     source="wise_document_clause_composer",
-                    confidence=0.38,
+                    confidence=0.42 if shared_head_subject else 0.38,
                     start=int(antecedent.start),
                     end=int(subject.end),
                     source_ref=f"utterance:{meaning.utterance_id}",
@@ -854,7 +872,7 @@ def _clause_links(
                     target_event_id=embedded_id,
                     relation="relative_clause_candidate",
                     marker="",
-                    confidence=0.38,
+                    confidence=0.42 if shared_head_subject else 0.38,
                     evidence_ids=(evidence,),
                 ))
                 existing_relative_pairs.add((matrix_id, embedded_id))
