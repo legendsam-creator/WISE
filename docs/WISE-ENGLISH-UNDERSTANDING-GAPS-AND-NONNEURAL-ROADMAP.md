@@ -103,12 +103,19 @@ management; symbolic does not mean hand-writing every sentence pattern.
 
 ## Current implementation step
 
-The utterance-meaning adapter now retains lexical `VERB` tokens as candidate
+The utterance-meaning adapter retains lexical `VERB` tokens as candidate
 predicates even when no dependency argument was recovered. This prevents
 argumentless/intransitive clauses from disappearing from the graph. It does
 not infer missing arguments, resolve semantic roles, or claim that the
-predicate token itself has been semantically understood. The change is gated
-by a dedicated regression test and the full CI workflow.
+predicate token itself has been semantically understood.
+
+The current MASC/IAA work also exposed a test-fixture compatibility issue:
+Round 1's global crosswalk parser must not disable the older per-lemma
+Round 1 schema when the global header is absent. The parser now selects the
+global parser only when its exact crosswalk header is present, otherwise it
+falls through to the strict per-lemma parser. The preceding CI run failed on
+that fixture before corpus acquisition; the fallback correction is awaiting
+fresh validation.
 
 ## Non-goals and safeguards
 
