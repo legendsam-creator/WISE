@@ -1,9 +1,11 @@
 # WISE-N Human-Authored Meaning Evaluation v1
 
-**Status:** source adapters and parser tests are implemented on
-research/human-authored-meaning-eval-v1. Real-source ingestion, format
-coverage and the final document-split manifest await the first pinned CI
-download and inspection. No performance result is claimed yet.
+**Status:** source acquisition and format inspection have run successfully
+on the isolated research branch. The MASC multi-annotator parser now handles
+nested GrAF votes, round/lemma sense inventories, sentence-index joins and
+agreement summaries. The latest mapping and alignment changes are being
+validated by CI; no WISE accuracy or unrestricted-understanding result is
+claimed.
 
 ## Why more than one dataset is needed
 
@@ -69,21 +71,54 @@ reuse the older report's split. No text is uploaded in workflow artifacts.
 
 ## Current implementation
 
-- \`benchmarks/human_authored_meaning_eval_v1.py\`: MASC-CONLL parser,
+- `benchmarks/human_authored_meaning_eval_v1.py`: MASC-CONLL parser,
   PropBank/NomBank event conversion, SemCor Teanga YAML reader, deterministic
   document splits and text-free manifests.
-- \`benchmarks/fetch_human_authored_eval_sources.py\`: downloads sources into
+- `benchmarks/fetch_human_authored_eval_sources.py`: downloads sources into
   the temporary CI runner, inventories MASC-CONLL and MASC multi-annotator
   assets, and fetches pinned SemCor.
-- \`tests/test_human_authored_meaning_eval_v1.py\`: structural tests for
-  predicate anchors, semantic roles, dependency edges, multiple predicates,
-  split stability, non-executable graph output and lexical-sense separation.
+- `benchmarks/inspect_masc_wordsense_structure.py`: privacy-safe inspection
+  of GrAF feature-value attributes, annotation-slot structure, agreement
+  tables and per-word sentence-index row counts.
+- `benchmarks/parse_masc_multianotator_v1.py`: nested per-annotator GrAF
+  votes, round/lemma-specific MASC-sense-ID to WordNet-number mapping,
+  agreement-table ingestion, round-5 set-valued MASI records and conditional
+  sentence-index joins.
+- `tests/test_human_authored_meaning_eval_v1.py` and
+  `tests/test_masc_multianotator_eval_v1.py`: parser, mapping, disagreement,
+  context alignment, mismatch rejection and privacy-boundary tests.
 
-The first CI source audit must confirm the official MASC download page exposes
-the expected assets and verify the actual MASC-CONLL file format. If that
-archive uses a CoNLL variant different from the implemented reader, the
-adapter must be extended against real source rows before claiming usable
-corpus coverage.
+### Multi-annotator mapping and context integrity
+
+MASC Word Sense GrAF files contain one target occurrence with nested
+`annotationN` feature structures for individual annotators. WISE groups those
+votes under a shared occurrence identity and retains each annotator's
+judgement separately.
+
+For rounds with a README sense inventory, the XML and raw IAA-table labels are
+mapped using the matching round and lemma. A mapping is accepted only when the
+source sense ID appears in that inventory. Unknown compact codes remain
+explicitly unmapped; they are not guessed into WordNet numbers. The audit
+reports mapping-status counts so that coverage is measurable.
+
+Per-word `*-sentences.txt` records are joined to their IAA table by round,
+lemma and item ordinal only when the number of nonempty data rows matches
+exactly after removal of an annotator header. A mismatch disables that join
+and is counted. The in-process loader retains the source context row and its
+opaque reference for later evaluation. XML `orig-text` context is handled the
+same way. The command-line report and CI artifacts contain aggregate counts
+and opaque references only—not sentence text, raw votes or annotator IDs.
+
+The sentence-index join is an alignment step, not a substitute for checking
+the original-document link and character offsets. Before using these records
+as full sentence-level gold, validate that each item points to the intended
+source occurrence and that the target span agrees with its annotation.
+
+The first source audit confirmed that the official MASC download page exposes
+the Word Sense Sentence Corpus and MASC-CONLL assets, and the downloaded
+MASC-CONLL archive uses the implemented CoNLL-2008 layout. The current CI
+workflow repeats source acquisition and inspection so that these assumptions
+remain reproducible.
 
 ## Reproducibility and data handling
 
@@ -101,9 +136,10 @@ source's license and the underlying text's rights.
 
 ## Evaluation protocol still required
 
-Before using this as a release gate, finish the MASC format adapter, parse the
-multi-annotator Word Sense package, and generate the final manifest. Then
-evaluate the Stage 2 adapter separately on:
+Before using this as a release gate, finish CI validation of the exact XML
+sense-inventory mappings and sentence-index joins, verify the original
+document links and target spans, review annotation coverage, and generate the
+final manifest. Then evaluate the Stage 2 adapter separately on:
 
 1. predicate detection and exact predicate-token accuracy;
 2. argument-span attachment precision/recall by predicate;
