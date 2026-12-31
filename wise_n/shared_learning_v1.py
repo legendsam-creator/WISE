@@ -366,6 +366,14 @@ class MASCPropBankRoleLearningAdapter(PredicateRoleLearningAdapter):
             "frame_support_model": model["frame_model"].to_compact_dict(),
             "joint_baseline": self.classifier.fingerprint(model["joint_model"]),
             "roleset_model": self.roleset_classifier.fingerprint(model["roleset_model"]),
+            "roleset_models_by_lemma": {
+                key: value
+                for key, value in sorted(model.get("roleset_models_by_lemma", {}).items())
+            },
+            "rolesets_by_lemma": {
+                key: list(value)
+                for key, value in sorted(model.get("rolesets_by_lemma", {}).items())
+            },
             "role_models": {
                 key: value for key, value in sorted(model["role_models"].items())
             },
