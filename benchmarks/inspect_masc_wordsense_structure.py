@@ -534,6 +534,42 @@ def inspect_archive(path: str) -> dict:
                     "status": status,
                 })
 
+        xml_by_path = {item["path"]: item for item in xml_summaries}
+        fullset_sentence_segmentation_pairings = []
+        for text_item in fullset_text_summaries:
+            text_path = PurePosixPath(text_item["path"])
+            segmentation_path = str(text_path.parent / f"{text_path.stem}-s.xml")
+            wordnet_path = str(text_path.parent / f"{text_path.stem}-wn.xml")
+            segmentation = xml_by_path.get(segmentation_path)
+            wordnet = xml_by_path.get(wordnet_path)
+            if segmentation is None:
+                status = "sentence_segmentation_xml_missing"
+                sentence_nodes = None
+                sentence_anchors = None
+            else:
+                sentence_nodes = segmentation["node_count"]
+                sentence_anchors = segmentation["source_anchor_structure"]["records_with_source_path_and_valid_span"]
+                status = (
+                    "row_count_matches_sentence_nodes"
+                    if text_item["nonempty_line_count"] == sentence_nodes
+                    else "row_count_differs_from_sentence_nodes"
+                )
+            fullset_sentence_segmentation_pairings.append({
+                "round": text_path.parent.parent.name.casefold(),
+                "lemma": text_path.stem.casefold(),
+                "fullset_text_file": text_item["path"],
+                "fullset_text_rows": text_item["nonempty_line_count"],
+                "sentence_segmentation_xml": segmentation_path if segmentation else None,
+                "sentence_xml_node_count": sentence_nodes,
+                "sentence_xml_source_span_count": sentence_anchors,
+                "wordnet_xml_target_node_count": wordnet["node_count"] if wordnet else None,
+                "wordnet_xml_source_span_count": (
+                    wordnet["source_anchor_structure"]["records_with_source_path_and_valid_span"]
+                    if wordnet else None
+                ),
+                "status": status,
+            })
+
         doc_summaries = [
             _documentation_excerpt(item.filename, archive.read(item))
             for item in docs
@@ -614,6 +650,10 @@ def inspect_archive(path: str) -> dict:
         },
         "fullset_text_file_count": len(fullset_text_summaries),
         "fullset_text_files": fullset_text_summaries,
+        "fullset_sentence_segmentation_pairings": fullset_sentence_segmentation_pairings,
+        "fullset_sentence_segmentation_status_counts": dict(Counter(
+            item["status"] for item in fullset_sentence_segmentation_pairings
+        )),
         "agreement_file_count": len(agreement_summaries),
         "agreement_category_counts": dict(sorted(agreement_categories.items())),
         "agreement_files": agreement_summaries,
@@ -625,7 +665,7 @@ def inspect_archive(path: str) -> dict:
         "limitations": [
             "This is a schema discovery pass, not yet the final per-annotator gold export.",
             "No sentence text or raw annotation rows are included in this report.",
-            "Sentence-index pairing counts are structural checks; exact context rows are compared with matching Full_set sentence corpora where available, but these checks do not prove original-document identity or character-offset alignment.",
+            "Sentence-index rows are compared exactly with matching Full_set context rows, and Full_set row counts are compared with sentence-segmentation XML node counts. A count match alone does not prove row-order identity or original-document character-offset alignment.",
             "Round 5 agreement is kept distinct because its MASI distance metric differs from the alpha tables.",
         ],
     }
