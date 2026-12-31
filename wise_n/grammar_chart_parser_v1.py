@@ -127,6 +127,7 @@ class GrammarChartParser:
         self.documents = set()
         self.rules = ()
         self.binary = {}
+        self.binary_by_left = {}
         self.unary = {}
         self.fitted = False
 
@@ -189,6 +190,13 @@ class GrammarChartParser:
             if len(rule.rhs) == 2: binary[rule.rhs].append(rule)
             elif len(rule.rhs) == 1: unary[rule.rhs[0]].append(rule)
         self.binary = {k:tuple(v) for k,v in binary.items()}
+        by_left = defaultdict(list)
+        for (left_symbol, right_symbol), values in self.binary.items():
+            by_left[left_symbol].append((right_symbol, values))
+        self.binary_by_left = {
+            key: tuple(sorted(values, key=lambda item:item[0]))
+            for key, values in by_left.items()
+        }
         self.unary = {k:tuple(v) for k,v in unary.items()}
         self.fitted = bool(self.rules)
         return self
@@ -232,8 +240,8 @@ class GrammarChartParser:
             cell.append(item)
             cell.sort(key=lambda x:(-x.score,x.alternative_id))
             if len(cell) > self.top_k:
-                removed = cell[self.top_k:]; del cell[self.top_k:]; truncated = True
-                for old in removed: kept.pop(old.alternative_id,None)
+                del cell[self.top_k:]
+                truncated = True
             if item in cell:
                 kept[item.alternative_id] = item
                 return True
@@ -263,16 +271,23 @@ class GrammarChartParser:
             for start in range(n-width+1):
                 end = start+width
                 for split in range(start+1,end):
-                    lefts = tuple(a for values in chart[(start,split)].values() for a in values)
-                    rights = tuple(a for values in chart[(split,end)].values() for a in values)
-                    for left in lefts:
-                        for right in rights:
-                            for rule in self.binary.get((left.symbol,right.symbol),()):
-                                item = Alternative("a-"+ident(rule.rule_id,start,end,split,
-                                    left.alternative_id,right.alternative_id),rule.lhs,start,end,
-                                    left.score+right.score+math.log(max(rule.probability,1e-12)),
-                                    rule.rule_id,split,left.alternative_id,right.alternative_id)
-                                add(item)
+                    left_cell = chart[(start,split)]
+                    right_cell = chart[(split,end)]
+                    if not left_cell or not right_cell:
+                        continue
+                    for left_symbol, left_alternatives in left_cell.items():
+                        for right_symbol, rules in self.binary_by_left.get(left_symbol,()):
+                            right_alternatives = right_cell.get(right_symbol)
+                            if not right_alternatives:
+                                continue
+                            for left in tuple(left_alternatives):
+                                for right in tuple(right_alternatives):
+                                    for rule in rules:
+                                        item = Alternative("a-"+ident(rule.rule_id,start,end,split,
+                                            left.alternative_id,right.alternative_id),rule.lhs,start,end,
+                                            left.score+right.score+math.log(max(rule.probability,1e-12)),
+                                            rule.rule_id,split,left.alternative_id,right.alternative_id)
+                                        add(item)
                 unary_close(start,end)
         roots = [a.alternative_id for sym in ROOTS for a in chart[(0,n)].get(sym,())]
         roots.sort(key=lambda x:(-kept[x].score,x))
