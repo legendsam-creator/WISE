@@ -462,11 +462,25 @@ def _find_round_readme(files: dict[str, bytes], round_dir: str) -> str | None:
         ):
             return path
     prefix = round_dir.casefold().rstrip("/") + "/"
-    return next((
+    found = next((
         path for path in files
         if path.casefold().startswith(prefix)
         and PurePosixPath(path).name.casefold().startswith("readme.data.")
     ), None)
+    if found:
+        return found
+    # Round 1 publishes its sense inventory beside the Full_set annotations,
+    # not under IAA/round1 like the later releases.
+    if round_name == "round1":
+        candidates = (
+            "masc_wordsense/data/Full_set/round1/README.round1",
+            "masc_wordsense/data/Full_set/round1/readme.round1",
+        )
+        for candidate in candidates:
+            for path in files:
+                if path.casefold() == candidate.casefold():
+                    return path
+    return None
 
 
 def _decode_readme(raw: bytes) -> str:
