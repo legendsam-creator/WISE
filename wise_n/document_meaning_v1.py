@@ -188,7 +188,12 @@ def _quote_boundaries(utterance: UtteranceMeaning, evidence: list[MeaningEvidenc
         for match in re.finditer(re.escape(opening) + "|" + re.escape(closing),
                                  utterance.text):
             token = match.group(0)
-            if token == opening:
+            if opening == closing:
+                if stack:
+                    start = stack.pop()
+                else:
+                    stack.append(match.start())
+            elif token == opening:
                 stack.append(match.start())
             elif stack:
                 start = stack.pop()
