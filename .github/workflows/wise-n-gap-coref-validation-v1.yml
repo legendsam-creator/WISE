@@ -157,3 +157,52 @@ jobs:
             results/wise_gap_coreference_development_v1.json
             results/wise_gap_coreference_validation_v1.json
           if-no-files-found: error
+
+      - name: Fetch pinned GAP blind test partition (one-time final run)
+        if: github.event_name == 'push' && contains(github.event.head_commit.message, '[gap-blind-final]')
+        run: |
+          python - <<'PY'
+          import hashlib
+          import os
+          import urllib.request
+          from pathlib import Path
+
+          revision = "83135f26025cdd705c04f77e940d0c9201116b80"
+          url = (
+              "https://raw.githubusercontent.com/google-research-datasets/"
+              f"gap-coreference/{revision}/gap-test.tsv"
+          )
+          destination = Path(os.environ["RUNNER_TEMP"]) / "gap-test.tsv"
+          request = urllib.request.Request(
+              url, headers={"User-Agent": "WISE-GAP-blind-final/1.0"}
+          )
+          with urllib.request.urlopen(request, timeout=60) as response:
+              content = response.read()
+          if len(content) < 100_000 or not content.startswith(b"ID\tText\tPronoun\t"):
+              raise RuntimeError("pinned GAP test file failed size/header checks")
+          destination.write_bytes(content)
+          print({
+              "split": "test",
+              "bytes": len(content),
+              "sha256": hashlib.sha256(content).hexdigest(),
+              "test_partition_downloaded_once_for_marked_push": True,
+          })
+          PY
+
+      - name: Evaluate blind GAP test partition (one-time final run)
+        if: github.event_name == 'push' && contains(github.event.head_commit.message, '[gap-blind-final]')
+        run: |
+          python -m benchmarks.gap_coref_eval_v1 \
+            --gap-tsv "$RUNNER_TEMP/gap-test.tsv" \
+            --compact-model results/wise_linguistic_transfer_gap_validation.json \
+            --split test \
+            --output results/wise_gap_coreference_test_v1.json
+
+      - name: Upload blind GAP test aggregate metrics only
+        if: github.event_name == 'push' && contains(github.event.head_commit.message, '[gap-blind-final]')
+        uses: actions/upload-artifact@v4
+        with:
+          name: wise-gap-coreference-blind-final-test
+          path: results/wise_gap_coreference_test_v1.json
+          if-no-files-found: error
+
