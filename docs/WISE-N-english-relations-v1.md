@@ -30,11 +30,9 @@ The rulebook can derive:
 subclass_of(zorbit, animal)
 subclass_of(zorbit, living)
 is_a(zorbit, living)
-alive(zorbit)
-needs(zorbit, water)
 ```
 
-The useful capability is compositional inheritance: the system derives consequences from relationships it has evidence for. It has **not** discovered what the word `zorbit` means from its spelling. Without the first grounded relation, `zorbit` remains unresolved. A hypothesis such as `zorbit subclass_of dragon` is retained as a candidate, not asserted as a fact.
+The useful capability is compositional inheritance: the system derives consequences from relationships it has evidence for. It has **not** discovered what the word `zorbit` means from its spelling. It also does not infer unrelated biological properties such as water requirements unless a separate validated domain rule and a grounded type mapping explicitly support them. Without the first grounded relation, `zorbit` remains unresolved. A hypothesis such as `zorbit subclass_of dragon` is retained as a candidate, not asserted as a fact.
 
 This distinction matters: generalization from known relations is achievable; guessing the lexical meaning of a wholly ungrounded word is not.
 
