@@ -91,6 +91,62 @@ class DocumentMeaning:
     evidence: tuple[MeaningEvidence, ...]
     schema: str = SCHEMA
 
+    def __post_init__(self) -> None:
+        if self.schema != SCHEMA:
+            raise ValueError("unsupported document meaning schema")
+        if not self.document_id.strip():
+            raise ValueError("document_id cannot be empty")
+        if not self.utterances:
+            raise ValueError("document meaning requires utterances")
+        utterance_map = {item.utterance_id: item for item in self.utterances}
+        if len(utterance_map) != len(self.utterances):
+            raise ValueError("document utterance IDs must be unique")
+        evidence_map = {item.evidence_id: item for item in self.evidence}
+        if len(evidence_map) != len(self.evidence):
+            raise ValueError("document evidence IDs must be unique")
+        clause_ids = {item.clause_id for item in self.clauses}
+        if len(clause_ids) != len(self.clauses):
+            raise ValueError("document clause IDs must be unique")
+        for clause in self.clauses:
+            utterance = utterance_map.get(clause.utterance_id)
+            if utterance is None or not any(e.event_id == clause.event_id
+                                            and e.predicate_id == clause.predicate_id
+                                            for e in utterance.events):
+                raise ValueError("clause references an unknown event")
+            if clause.parent_clause_id is not None and clause.parent_clause_id not in clause_ids:
+                raise ValueError("clause references an unknown parent")
+            if not (0 <= clause.start <= clause.end <= len(self.text)):
+                raise ValueError("clause span is outside document text")
+            if set(clause.evidence_ids) - set(evidence_map):
+                raise ValueError("clause references missing evidence")
+        mention_maps = {
+            key: {mention.mention_id for mention in value.mentions}
+            for key, value in utterance_map.items()
+        }
+        for link in self.discourse_references:
+            if link.status != "candidate":
+                raise ValueError("document composition cannot auto-select coreference")
+            if link.source_utterance_id not in mention_maps or link.target_utterance_id not in mention_maps:
+                raise ValueError("discourse reference has an unknown utterance")
+            if link.source_mention_id not in mention_maps[link.source_utterance_id]:
+                raise ValueError("discourse reference has an unknown source mention")
+            if link.target_mention_id not in mention_maps[link.target_utterance_id]:
+                raise ValueError("discourse reference has an unknown target mention")
+            if set(link.evidence_ids) - set(evidence_map):
+                raise ValueError("discourse reference cites missing evidence")
+        for act in self.speech_acts:
+            if act.utterance_id not in utterance_map or act.status != "candidate":
+                raise ValueError("speech act must be a candidate for a known utterance")
+            if set(act.evidence_ids) - set(evidence_map):
+                raise ValueError("speech act cites missing evidence")
+        for quote in self.quote_boundaries:
+            if quote.utterance_id not in utterance_map:
+                raise ValueError("quote boundary has an unknown utterance")
+            if not (0 <= quote.start <= quote.end <= len(self.text)):
+                raise ValueError("quote span is outside document text")
+            if set(quote.evidence_ids) - set(evidence_map):
+                raise ValueError("quote boundary cites missing evidence")
+
     @property
     def executable(self) -> bool:
         return False
