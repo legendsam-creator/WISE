@@ -10,6 +10,7 @@ from wise_n.role_selection_v1 import (
 
 def _row(index, correct, support=4, group=None, rank=1, match="exact"):
     return RoleCandidateCalibrationRow(
+        document_id=f"doc-{index}",
         group_id=group or f"pair-{index}",
         candidate_id=f"candidate-{index}",
         roleset="repair.01",
@@ -101,3 +102,16 @@ def test_duplicate_candidate_ids_are_rejected():
     rows = [_row(0, True), _row(0, False, group="other")]
     with pytest.raises(ValueError, match="duplicate role candidate id"):
         selector.fit(rows)
+
+
+def test_selector_counts_independent_documents_not_candidate_rows():
+    selector = CalibratedPredicateRoleSelectorV1(target_precision=0.80, minimum_calibration_examples=20, minimum_calibration_documents=10)
+    rows = []
+    for document in range(5):
+        for candidate in range(5):
+            index = document * 5 + candidate
+            row = _row(index, True)
+            rows.append(RoleCandidateCalibrationRow(document_id=f"same-doc-{document}", group_id=row.group_id, candidate_id=row.candidate_id, roleset=row.roleset, role=row.role, support_documents=row.support_documents, support_count=row.support_count, match_level=row.match_level, rank=row.rank, is_correct=row.is_correct))
+    selector.fit(rows)
+    assert selector.calibrated is False
+    assert selector.summary()["validation_documents_at_operating_point"] == 5

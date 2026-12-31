@@ -564,6 +564,7 @@ def _role_candidate_calibration_rows(sentence: GoldSentence, meaning) -> tuple[R
         ))
         for rank, item in enumerate(ordered, 1):
             rows.append(RoleCandidateCalibrationRow(
+                document_id=sentence.document_id,
                 group_id=group_id,
                 candidate_id=item["candidate_id"],
                 roleset=item["roleset"],
@@ -678,6 +679,7 @@ def evaluate_masc(
     role_selector = CalibratedPredicateRoleSelectorV1(
         target_precision=0.95, confidence_z=1.96,
         minimum_calibration_examples=20,
+        minimum_calibration_documents=10,
     ).fit(validation_role_rows)
     validation_candidate_groups = len({row.group_id for row in validation_role_rows})
     # Keep only the compact selector calibration state; source validation

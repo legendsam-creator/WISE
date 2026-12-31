@@ -17,6 +17,7 @@ SCHEMA = "WISE.CalibratedPredicateRoleSelector.v1"
 class RoleCandidateCalibrationRow:
     """One parser-discovered role candidate and its validation-only gold label."""
 
+    document_id: str
     group_id: str
     candidate_id: str
     roleset: str
@@ -28,7 +29,7 @@ class RoleCandidateCalibrationRow:
     is_correct: bool
 
     def __post_init__(self) -> None:
-        if not all((self.group_id, self.candidate_id, self.roleset, self.role)):
+        if not all((self.document_id, self.group_id, self.candidate_id, self.roleset, self.role)):
             raise ValueError("role calibration rows require stable non-empty identifiers")
         for name in ("support_documents", "support_count", "rank"):
             value = getattr(self, name)
@@ -69,6 +70,7 @@ class CalibratedPredicateRoleSelectorV1:
         target_precision: float = 0.95,
         confidence_z: float = 1.96,
         minimum_calibration_examples: int = 20,
+        minimum_calibration_documents: int = 10,
     ) -> None:
         if not 0.5 < target_precision < 1.0:
             raise ValueError("target_precision must be between 0.5 and 1")
@@ -82,10 +84,15 @@ class CalibratedPredicateRoleSelectorV1:
             raise ValueError("minimum_calibration_examples must be positive")
         self.target_precision = float(target_precision)
         self.confidence_z = float(confidence_z)
+        if isinstance(minimum_calibration_documents, bool) or not isinstance(minimum_calibration_documents, int) or minimum_calibration_documents < 2:
+            raise ValueError("minimum_calibration_documents must be at least 2")
         self.minimum_calibration_examples = minimum_calibration_examples
+        self.minimum_calibration_documents = minimum_calibration_documents
         self.minimum_support_documents: int | None = None
         self.validation_examples = 0
+        self.validation_documents = 0
         self.validation_correct = 0
+        self.validation_correct_documents = 0
         self.validation_precision_lower_bound = 0.0
         self.calibrated = False
         self.status = "not_fitted"
@@ -127,24 +134,37 @@ class CalibratedPredicateRoleSelectorV1:
             selected = tuple(row for row in eligible if row.support_documents >= threshold)
             if len(selected) < self.minimum_calibration_examples:
                 continue
+            by_document: dict[str, list[bool]] = {}
+            for row in selected:
+                by_document.setdefault(row.document_id, []).append(row.is_correct)
+            if len(by_document) < self.minimum_calibration_documents:
+                continue
             correct = sum(row.is_correct for row in selected)
-            lower = _wilson_lower_bound(correct, len(selected), self.confidence_z)
+            correct_documents = sum(all(values) for values in by_document.values())
+            lower = _wilson_lower_bound(correct_documents, len(by_document), self.confidence_z)
             if lower >= self.target_precision:
-                choices.append((len(selected), threshold, correct, lower))
+                choices.append((len(selected), threshold, correct, lower, len(by_document), correct_documents))
         if not choices:
             self.minimum_support_documents = None
             self.validation_examples = len(eligible)
             self.validation_correct = sum(row.is_correct for row in eligible)
+            docs: dict[str, list[bool]] = {}
+            for row in eligible:
+                docs.setdefault(row.document_id, []).append(row.is_correct)
+            self.validation_documents = len(docs)
+            self.validation_correct_documents = sum(all(values) for values in docs.values())
             self.validation_precision_lower_bound = _wilson_lower_bound(
-                self.validation_correct, self.validation_examples, self.confidence_z
+                self.validation_correct_documents, self.validation_documents, self.confidence_z
             )
             self.calibrated = False
             self.status = "insufficient_validation_evidence"
             return self
-        count, threshold, correct, lower = max(choices, key=lambda item: (item[0], item[1]))
+        count, threshold, correct, lower, document_count, correct_document_count = max(choices, key=lambda item: (item[0], item[1]))
         self.minimum_support_documents = threshold
         self.validation_examples = count
+        self.validation_documents = document_count
         self.validation_correct = correct
+        self.validation_correct_documents = correct_document_count
         self.validation_precision_lower_bound = lower
         self.calibrated = True
         self.status = "calibrated"
@@ -188,10 +208,14 @@ class CalibratedPredicateRoleSelectorV1:
             "target_precision": self.target_precision,
             "confidence_z": self.confidence_z,
             "minimum_calibration_examples": self.minimum_calibration_examples,
+            "minimum_calibration_documents": self.minimum_calibration_documents,
             "minimum_support_documents": self.minimum_support_documents,
             "validation_examples_at_operating_point": self.validation_examples,
+            "validation_documents_at_operating_point": self.validation_documents,
             "validation_correct_at_operating_point": self.validation_correct,
+            "validation_correct_documents_at_operating_point": self.validation_correct_documents,
             "validation_precision_lower_bound": self.validation_precision_lower_bound,
+            "confidence_bound_unit": "independent source documents; all selected candidates in a document must be correct",
             "selection_policy": (
                 "top-ranked exact-match candidates only; unique top required; "
                 "document-support threshold selected on validation; no generic "
