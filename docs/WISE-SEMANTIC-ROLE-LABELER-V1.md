@@ -108,3 +108,31 @@ should target the structural A0/A1 ambiguity around nominal modifiers and
 longer dependency paths, using features available at inference and document-
 held-out validation. Any candidate change must beat the current 48.73% macro
 role F1 without sacrificing role coverage; PUD/test remains sealed.
+
+
+## Governor-context feature experiments and decision
+
+Three validation-only variants were tested against the original candidate
+feature baseline. All used the same MASC document-disjoint train/validation
+split; the reserved test split was not used.
+
+| Variant | Candidate accuracy | Macro role F1 |
+|---|---:|---:|
+| Original baseline | 78.06% | 48.73% |
+| Governor lexical/POS/relation context | 77.45% | 48.09% |
+| Reduced governor POS/relation context | 76.77% | 48.23% |
+| Governor sibling-frame context | 77.58% | 48.95% |
+
+The sibling-frame variant produced a small macro-F1 increase, but it did not
+solve the target errors: A0 F1 fell from 78.90% to 75.67%, A2 F1 fell from
+69.37% to 67.88%, and A0/A1 swaps rose from 95 to 110. Candidate accuracy
+also fell by 0.48 percentage points. The other two variants regressed on both
+headline metrics.
+
+**Decision:** reject all governor-context variants and restore the original
+candidate feature model. The validation evidence does not support keeping
+these changes. The corrected candidate builder and experimental tests were
+also removed. The next research direction should be a genuinely predicate-
+level model or a better argument-candidate representation, not further
+addition of sparse local governor features. Continue to preserve the current
+baseline as the comparator and keep test partitions sealed.
