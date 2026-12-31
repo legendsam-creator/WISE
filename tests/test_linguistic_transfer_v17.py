@@ -920,3 +920,60 @@ def test_comma_participial_preposition_before_subordinator_is_not_advcl():
         and item.child_index == 5
         for item in relations
     )
+
+
+
+def test_nominal_acl_survives_preposition_in_mistagged_as_sconj():
+    analyzer = EnglishLinguisticTransfer()
+    tokens = _transfer_tokens([
+        ("The", "the", "DET", "unspecified", 0),
+        ("difficulties", "difficulty", "NOUN", "plural", 4),
+        ("in", "in", "SCONJ", "unspecified", 17),
+        ("acquiring", "acquire", "VERB", "gerund", 20),
+        ("grammar", "grammar", "NOUN", "unspecified", 30),
+        ("remain", "remain", "VERB", "present", 38),
+    ])
+
+    relations = analyzer._clause_relations(tokens, ())
+
+    assert any(
+        item.relation == "acl"
+        and item.head_index == 1
+        and item.child_index == 3
+        and item.marker == "in"
+        for item in relations
+    )
+
+
+def test_subordinator_does_not_scan_past_comma_to_later_participial_modifier():
+    analyzer = EnglishLinguisticTransfer()
+    tokens = _transfer_tokens([
+        ("They", "they", "PRON", "unspecified", 0),
+        ("tested", "test", "VERB", "past", 5),
+        ("after", "after", "SCONJ", "unspecified", 12),
+        ("years", "year", "NOUN", "plural", 18),
+        ("of", "of", "ADP", "unspecified", 24),
+        ("training", "training", "NOUN", "unspecified", 27),
+        (",", ",", "PUNCT", "unspecified", 35),
+        ("mainly", "mainly", "ADV", "unspecified", 37),
+        ("on", "on", "ADP", "unspecified", 44),
+        ("paradigms", "paradigm", "NOUN", "plural", 47),
+        ("meant", "mean", "VERB", "unspecified", 57),
+        ("to", "to", "PART", "unspecified", 63),
+        ("target", "target", "VERB", "infinitive", 66),
+        ("grammar", "grammar", "NOUN", "unspecified", 73),
+    ])
+    arguments = (
+        ArgumentHypothesis(1, 0, "nsubj", 0.80, "test"),
+        ArgumentHypothesis(10, 9, "nsubj", 0.70, "test"),
+        ArgumentHypothesis(12, 13, "obj", 0.72, "test"),
+    )
+
+    relations = analyzer._clause_relations(tokens, arguments)
+
+    assert not any(
+        item.relation == "advcl"
+        and item.head_index == 1
+        and item.child_index in {10, 12}
+        for item in relations
+    )
