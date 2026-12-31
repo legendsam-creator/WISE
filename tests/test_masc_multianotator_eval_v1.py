@@ -1,0 +1,118 @@
+import io
+import json
+import sys
+import zipfile
+from pathlib import Path
+
+sys.path.insert(0, "benchmarks")
+import parse_masc_multianotator_v1 as parser
+
+
+def test_graf_xml_extracts_individual_annotator_sense_and_span():
+    xml = b'''<?xml version="1.0"?>
+    <graph xmlns="http://www.xces.org/ns/GrAF/1.0/">
+      <region id="r1" anchors="40-44" />
+      <node id="n1">
+        <fs>
+          <f name="annotator" value="101" />
+          <f name="sense" value="3" />
+          <f name="path" value="original/sample.txt" />
+          <f name="annotation0" value="a0" />
+        </fs>
+      </node>
+      <link targets="n1 r1" />
+    </graph>'''
+    result = parser.parse_graf_wordnet_xml(xml, source_path="full_set/round3/try-v-wn.xml")
+    assert len(result["judgments"]) == 1
+    item = result["judgments"][0]
+    assert item["annotator_id"] == "101"
+    assert item["label_set"] == ["3"]
+    assert (item["start"], item["end"]) == (40, 44)
+    assert item["round"] == "round3"
+    assert result["diagnostics"]["judgments_emitted"] == 1
+    assert "annotation0" in result["annotation_slot_counts"]
+
+
+def test_missing_annotator_is_not_silently_converted_to_abstention():
+    xml = b'<graph><node id="n1"><fs><f name="sense" value="2" /></fs></node></graph>'
+    result = parser.parse_graf_wordnet_xml(xml, source_path="word-wn.xml")
+    assert result["judgments"] == []
+    assert result["diagnostics"]["sense_nodes_without_annotator"] == 1
+
+
+def test_iaa_table_header_ids_and_disagreement_are_preserved():
+    files = {
+        "masc_wordsense/data/IAA/round3/README.data.round3": (
+            b"annotators: 107, 108, 105\n"
+            b"senses, chance-n:\n"
+            b"masc_sense_id | wn_sensenum | wn_sense\n"
+            b"1 | 1 | first\n999 | 999 | GLOB\n"
+        ),
+        "masc_wordsense/data/IAA/round3/chance-n.txt": (
+            b"107 108 105\n1 1 1\n2 1 2\n999 999 999\n"
+        ),
+    }
+    result = parser._parse_iaa(files)
+    assert result["diagnostics"]["table_files_parsed"] == 1
+    assert len(result["judgments"]) == 9
+    assert result["unique_occurrences"] == 3
+    assert result["multi_judged_occurrences"] == 3
+    assert result["occurrence_outcomes"]["unanimous"] == 2
+    assert result["occurrence_outcomes"]["majority_with_dissent"] == 1
+    assert {v["annotator_id"] for v in result["judgments"]} == {"107", "108", "105"}
+
+
+def test_masi_round_keeps_set_valued_judgments_and_rater_identity():
+    files = {
+        "masc_wordsense/data/IAA/round5/README.data.round5": b"annotators: 107, 109\n",
+        "masc_wordsense/data/IAA/round5/transfer-v.masi.txt": (
+            b"1\t{2,3}\t{3}\n2\t4\t4\n3\t5\t6\n"
+        ),
+    }
+    result = parser._parse_iaa(files)
+    assert result["masi_pair_count"] == 3
+    assert result["masi_exact_set_agreements"] == 1
+    assert result["masi_disjoint_set_pairs"] == 1
+    assert result["masi_similarity_mean"] is not None
+    votes = [v for v in result["judgments"] if v["round"] == "round5"]
+    assert len(votes) == 6
+    assert votes[0]["label_kind"] == "set_valued_wordnet_senses"
+    assert {v["annotator_id"] for v in votes} == {"107", "109"}
+
+
+def test_alpha_metrics_remain_separate_from_individual_votes():
+    files = {
+        "masc_wordsense/data/IAA/round3/README.data.round3": b"annotators: 107, 108, 105\n",
+        "masc_wordsense/data/IAA/round3/round3.alpha-scores.txt": b"chance-n\t0.72\ntry-v\t0.61\n",
+    }
+    result = parser._parse_iaa(files)
+    assert result["diagnostics"]["alpha_metric_rows"] == 2
+    assert len(result["agreement_metrics"]) == 2
+    assert result["judgments"] == []
+
+
+def test_archive_report_keeps_raw_votes_internal_and_does_not_export_them():
+    payload = io.BytesIO()
+    with zipfile.ZipFile(payload, "w") as archive:
+        archive.writestr(
+            "masc_wordsense/data/full_set/round3/try-v-p-wn.xml",
+            b'<graph><region id="r1" anchors="8-11"/><node id="n1"><fs>'
+            b'<f name="annotator" value="107"/><f name="sense" value="2"/>'
+            b'</fs></node><link targets="n1 r1"/></graph>',
+        )
+        archive.writestr(
+            "masc_wordsense/data/IAA/round3/README.data.round3",
+            b"annotators: 107,108,105\n",
+        )
+        archive.writestr("masc_wordsense/data/IAA/round3/chance-n.txt", b"1 2 2\n")
+    temp = Path("/tmp/masc-parse-test.zip")
+    temp.write_bytes(payload.getvalue())
+    loaded = parser.load_archive(str(temp))
+    assert loaded["xml_judgments"][0]["annotator_id"] == "107"
+    assert loaded["xml_judgments"][0]["label_set"] == ["2"]
+    report = parser.parse_archive(str(temp))
+    dumped = json.dumps(report)
+    assert report["raw_judgments_exported"] is False
+    assert report["xml_wordnet"]["judgment_count"] == 1
+    assert "107" not in dumped
+    assert '"label_set": ["2"]' not in dumped
