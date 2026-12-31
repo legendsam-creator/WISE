@@ -58,9 +58,9 @@ jobs:
         run: |
           set -euo pipefail
           ulimit -v 2097152
-          python -m pytest -q \\
-            tests/test_mathematics.py \\
-            tests/test_wisdom.py \\
+          python -m pytest -q \
+            tests/test_mathematics.py \
+            tests/test_wisdom.py \
             tests/test_cognition.py
       - name: Run the complete legacy and new test suite
         run: |
