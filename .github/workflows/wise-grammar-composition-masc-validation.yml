@@ -21,7 +21,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: wise-grammar-composition-masc-validation
+  group: wise-grammar-composition-masc-validation-bounded
   cancel-in-progress: false
 
 jobs:
@@ -65,7 +65,9 @@ jobs:
           python -m benchmarks.diagnose_grammar_composition_masc_v1 \
             --archive "$RUNNER_TEMP/wise-masc/masc-conll.zip" \
             --report results/grammar-composition-masc-validation.json \
-            --max-errors-per-family 60
+            --max-errors-per-family 60 \
+            --top-k 32 \
+            --max-chart-items 30000
       - name: Run full regression suite
         run: python -m pytest -q
       - name: Upload aggregate MASC validation diagnostics
