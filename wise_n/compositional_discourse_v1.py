@@ -898,6 +898,21 @@ def _clause_links(
         left = _nearest_event(token, event_tokens, left=True)
         right = _nearest_event(token, event_tokens, left=False)
 
+        # Dependency evidence distinguishes infinitival adverbial clauses
+        # from open complements. When the parser explicitly labels the child
+        # as advcl, do not also emit a competing xcomp hypothesis.
+        if (
+            relation == "infinitival_complement_candidate"
+            and left is not None and right is not None
+            and any(
+                parent_index == int(left[1].index)
+                and dependency_relation.split(":", 1)[0] == "advcl"
+                for parent_index, dependency_relation, _confidence
+                in incoming_dependencies.get(int(right[1].index), ())
+            )
+        ):
+            continue
+
         # Relative clauses attach to the event that actually carries the
         # antecedent mention. The governing predicate may precede or follow
         # the relative clause ("students who arrived were examined").
