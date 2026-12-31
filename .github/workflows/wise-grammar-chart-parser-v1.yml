@@ -75,11 +75,6 @@ jobs:
           url = _masc_links()["masc-conll.zip"]
           _download(url, Path(os.environ["RUNNER_TEMP"]) / "wise-chart" / "masc-conll.zip")
           PY
-      - name: Diagnose root and category model on MASC validation only
-        run: |
-          python benchmarks/diagnose_grammar_chart_ranking_v1.py \
-            --archive "$RUNNER_TEMP/wise-chart/masc-conll.zip" \
-            --report results/chart-parser-root-category-diagnosis.json
       - name: Score grammar attachment constructions and export error samples on MASC validation only
         run: |
           python -m benchmarks.diagnose_grammar_composition_masc_v1 \
@@ -88,12 +83,11 @@ jobs:
             --max-errors-per-family 40
       - name: Run complete regression suite
         run: python -m pytest -q
-      - name: Upload MASC validation-only diagnostics
+      - name: Upload MASC validation-only construction diagnostics
         uses: actions/upload-artifact@v4
         with:
-          name: wise-grammar-masc-validation-diagnostics
+          name: wise-grammar-composition-masc-validation-diagnostics
           path: |
-            results/chart-parser-root-category-diagnosis.json
             results/grammar-composition-masc-validation.json
           if-no-files-found: error
           retention-days: 14
