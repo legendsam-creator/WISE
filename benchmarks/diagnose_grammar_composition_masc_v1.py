@@ -116,6 +116,40 @@ def _alignment_analysis(tokens: tuple[str, ...]) -> LinguisticTransferAnalysis:
     )
 
 
+def _parse_quality_status(sentence: dict) -> str:
+    """Distinguish complete, rootless, and search-truncated chart results."""
+    if sentence["budget_exhausted"]:
+        return "budget_exhausted"
+    if sentence["top_k_pruned"]:
+        return "top_k_pruned"
+    if sentence["truncated"]:
+        return "truncated_other"
+    if sentence["complete"]:
+        return "complete_root_untruncated"
+    return "no_complete_root_untruncated"
+
+
+_PARSE_STATUS_PRIORITY = {
+    "complete_root_untruncated": 0,
+    "no_complete_root_untruncated": 1,
+    "truncated_other": 2,
+    "top_k_pruned": 3,
+    "budget_exhausted": 4,
+}
+
+
+def _select_error_examples(edges: set, metadata: dict, limit: int) -> list[dict]:
+    """Prefer examples from clean complete parses, then sort deterministically."""
+    ordered = sorted(
+        edges,
+        key=lambda edge: (
+            _PARSE_STATUS_PRIORITY[_parse_quality_status(metadata[edge[0]])],
+            edge[0], edge[1], edge[2], edge[3],
+        ),
+    )
+    return [_error_record(edge, metadata) for edge in ordered[:limit]]
+
+
 def _error_record(edge: tuple, metadata: dict) -> dict:
     sentence_id, governor, dependent, relation = edge
     sentence = metadata[sentence_id]
@@ -161,12 +195,7 @@ def _error_profile(edges: set, metadata: dict) -> dict:
             "adjacent" if distance == 1 else "same_position" if distance == 0
             else "2_to_3" if distance <= 3 else "4_or_more"
         ] += 1
-        parse_status[
-            "budget_exhausted" if sentence["budget_exhausted"]
-            else "top_k_pruned" if sentence["top_k_pruned"]
-            else "truncated" if sentence["truncated"]
-            else "complete"
-        ] += 1
+        parse_status[_parse_quality_status(sentence)] += 1
         head_matches = gold_head == governor
         relation_matches = _canonical_masc_relation(gold_relation) == relation
         if head_matches and not relation_matches:
@@ -209,6 +238,8 @@ def evaluate_validation(
     canonical_gold_relation_counts = Counter()
     native_predicted_by_relation = defaultdict(set)
     native_gold_by_relation = defaultdict(set)
+    predicted_by_parse_status = defaultdict(set)
+    gold_by_parse_status = defaultdict(set)
     complete = truncated = top_k_pruned = budget_exhausted = 0
 
     for sentence in rows:
@@ -246,12 +277,16 @@ def evaluate_validation(
             family = _family(canonical_relation)
             if family is None:
                 continue
-            predicted_by_family[family].add((
+            candidate_edge = (
                 sentence.sentence_id,
                 candidate.governor_index,
                 candidate.dependent_index,
                 canonical_relation,
-            ))
+            )
+            predicted_by_family[family].add(candidate_edge)
+            predicted_by_parse_status[
+                _parse_quality_status(metadata[sentence.sentence_id])
+            ].add(candidate_edge)
 
         for dependent, (governor, relation) in enumerate(zip(
             sentence.heads, sentence.dependency_relations
@@ -268,9 +303,13 @@ def evaluate_validation(
             family = _family(canonical_relation)
             if family is None:
                 continue
-            gold_by_family[family].add((
+            gold_edge = (
                 sentence.sentence_id, governor, dependent, canonical_relation,
-            ))
+            )
+            gold_by_family[family].add(gold_edge)
+            gold_by_parse_status[
+                _parse_quality_status(metadata[sentence.sentence_id])
+            ].add(gold_edge)
 
     result = {}
     for family in FAMILY_RELATIONS:
@@ -279,14 +318,12 @@ def evaluate_validation(
         summary = _metrics(predicted, gold)
         false_positives = sorted(predicted - gold)
         missed = sorted(gold - predicted)
-        summary["false_positive_examples"] = [
-            _error_record(edge, metadata)
-            for edge in false_positives[:max_errors_per_family]
-        ]
-        summary["missed_attachment_examples"] = [
-            _error_record(edge, metadata)
-            for edge in missed[:max_errors_per_family]
-        ]
+        summary["false_positive_examples"] = _select_error_examples(
+            predicted - gold, metadata, max_errors_per_family
+        )
+        summary["missed_attachment_examples"] = _select_error_examples(
+            gold - predicted, metadata, max_errors_per_family
+        )
         summary["false_positive_profile"] = _error_profile(predicted - gold, metadata)
         summary["missed_attachment_profile"] = _error_profile(gold - predicted, metadata)
         summary["examples_truncated"] = (
@@ -303,16 +340,23 @@ def evaluate_validation(
         relation_predicted = {edge for edge in all_predicted if edge[3] == relation}
         relation_gold = {edge for edge in all_gold if edge[3] == relation}
         summary = _metrics(relation_predicted, relation_gold)
+        summary["metrics_by_parse_status"] = {
+            status: _metrics(
+                {edge for edge in predicted_by_parse_status[status] if edge[3] == relation},
+                {edge for edge in gold_by_parse_status[status] if edge[3] == relation},
+            )
+            for status in sorted(
+                set(predicted_by_parse_status) | set(gold_by_parse_status)
+            )
+        }
         false_positives = sorted(relation_predicted - relation_gold)
         missed = sorted(relation_gold - relation_predicted)
-        summary["false_positive_examples"] = [
-            _error_record(edge, metadata)
-            for edge in false_positives[:max_errors_per_family]
-        ]
-        summary["missed_attachment_examples"] = [
-            _error_record(edge, metadata)
-            for edge in missed[:max_errors_per_family]
-        ]
+        summary["false_positive_examples"] = _select_error_examples(
+            predicted - gold, metadata, max_errors_per_family
+        )
+        summary["missed_attachment_examples"] = _select_error_examples(
+            gold - predicted, metadata, max_errors_per_family
+        )
         summary["false_positive_profile"] = _error_profile(relation_predicted - relation_gold, metadata)
         summary["missed_attachment_profile"] = _error_profile(relation_gold - relation_predicted, metadata)
         summary["examples_truncated"] = (
@@ -365,6 +409,9 @@ def evaluate_validation(
             "truncated_sentences": truncated,
             "top_k_pruned_sentences": top_k_pruned,
             "global_budget_exhausted_sentences": budget_exhausted,
+            "sentences_by_parse_status": dict(sorted(Counter(
+                _parse_quality_status(item) for item in metadata.values()
+            ).items())),
         },
         "overall": _metrics(all_predicted, all_gold),
         "per_construction": result,
