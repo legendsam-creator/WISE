@@ -551,24 +551,28 @@ class EnglishLinguisticTransfer:
                     return index
             return None
 
-        def nearest_nominal(start: int, end: int, reverse: bool = False) -> int | None:
-            indices = range(end - 1, start - 1, -1) if reverse else range(start, end)
-            for index in indices:
-                upos = tokens[index].upos
-                if upos in nominal:
-                    return index
-                if upos in {"PUNCT", "CCONJ", "SCONJ", "ADP", "AUX", "VERB"}:
-                    return None
-            return None
-
         # Each separator stores the last token in the left clause and the first
         # token in the right clause. Connector tokens themselves are not candidates.
         separators: list[tuple[int, int, str, int | None, int | None]] = []
+        initial_clause_edges: list[tuple[int, int, str, str, str]] = []
         sentence_start = 0
         for index, token in enumerate(tokens):
             surface = token.surface.casefold()
             if token.upos == "PUNCT" and surface in hard_punctuation:
-                separators.append((index, index + 1, "sentence", None, None))
+                if surface in {";", ":"}:
+                    left = nearest_verb(sentence_start, index, reverse=True)
+                    next_hard = next(
+                        (
+                            j for j in range(index + 1, len(tokens))
+                            if tokens[j].upos == "PUNCT"
+                            and tokens[j].surface.casefold() in hard_punctuation
+                        ),
+                        len(tokens),
+                    )
+                    right = nearest_verb(index + 1, next_hard)
+                    separators.append((index, index + 1, "parataxis", left, right))
+                else:
+                    separators.append((index, index + 1, "sentence", None, None))
                 sentence_start = index + 1
                 continue
 
@@ -615,10 +619,44 @@ class EnglishLinguisticTransfer:
             prior_is_nominal = (
                 index > sentence_start
                 and tokens[index - 1].upos in {"NOUN", "PROPN", "PRON"}
+                # Do not attach a relative clause to a PP object when the
+                # nominal is immediately preceded by its adposition.
+                and not (index >= 2 and tokens[index - 2].upos == "ADP")
             )
-            is_relative_clause = is_relative and right is not None and prior_is_nominal
+            has_overt_subject = (
+                right is not None
+                and any(
+                    tokens[j].upos in nominal
+                    for j in range(index + 1, right)
+                )
+            )
+            is_relative_clause = (
+                is_relative and right is not None and prior_is_nominal
+                and (surface != "that" or not has_overt_subject)
+            )
             if is_relative_clause:
                 separators.append((index, index, "relative_clause", left, right))
+                continue
+
+            if left is None and token.upos == "SCONJ" and right is not None:
+                # Initial subordinate/subject clauses need a matrix predicate
+                # to the right. Without one, leave the marker unresolved.
+                comma = next(
+                    (
+                        j for j in range(right + 1, right_bound)
+                        if tokens[j].upos == "PUNCT"
+                        and tokens[j].surface == ","
+                    ),
+                    None,
+                )
+                main = (
+                    nearest_verb(comma + 1, right_bound)
+                    if comma is not None
+                    else nearest_verb(right + 1, right_bound)
+                )
+                if main is not None and not prior_is_nominal:
+                    relation = "csubj" if surface in {"that", "whether"} else "advcl"
+                    initial_clause_edges.append((main, right, relation, surface, "left"))
                 continue
 
             if left is None or right is None:
@@ -635,7 +673,6 @@ class EnglishLinguisticTransfer:
         separators.sort(key=lambda item: (item[0], item[1]))
         spans: list[tuple[int, int]] = []
         coordination_pairs: list[tuple[int, int]] = []
-        nominal_coordination_pairs: list[tuple[int, int, tuple[int, ...]]] = []
         cursor = 0
         for left_end, right_start, kind, left_verb, right_verb in separators:
             left_end = max(cursor, left_end)
@@ -656,18 +693,6 @@ class EnglishLinguisticTransfer:
                 index for index in range(span_start, span_end)
                 if tokens[index].upos == "VERB"
             ]
-
-            # Keep both members of a coordinated nominal phrase as separate
-            # attachment candidates. Predicate coordination remains separate.
-            for connector_index in range(span_start, span_end):
-                if tokens[connector_index].upos != "CCONJ":
-                    continue
-                left_nominal = nearest_nominal(span_start, connector_index, reverse=True)
-                right_nominal = nearest_nominal(connector_index + 1, span_end)
-                if left_nominal is not None and right_nominal is not None:
-                    nominal_coordination_pairs.append((
-                        left_nominal, right_nominal, tuple(predicates)
-                    ))
 
             # Mark every nominal inside a PP, not just its head. Otherwise
             # "for image classification" can incorrectly yield "image" as a
@@ -890,40 +915,6 @@ class EnglishLinguisticTransfer:
                             verb_index, target.index, "obl", confidence, source, prep.lemma
                         )
 
-        # A coordinated nominal phrase can share one syntactic role while
-        # retaining both participants as distinct, evidence-backed hypotheses.
-        for left_nominal, right_nominal, clause_predicates in nominal_coordination_pairs:
-            left_predicates = [value for value in clause_predicates if value < left_nominal]
-            right_predicates = [value for value in clause_predicates if value > right_nominal]
-            if not left_predicates and right_predicates:
-                # In coordinated subjects ("Nora and Milo repair...") the
-                # ordinary scan stops at CCONJ, leaving no direct seed arc.
-                # Retain both conjuncts as conservative attachment hypotheses.
-                predicate_index, relation = right_predicates[0], "nsubj"
-                seed_index, inherited_index = right_nominal, left_nominal
-                seed = arguments.get((predicate_index, seed_index, relation))
-                if seed is None:
-                    seed = ArgumentHypothesis(
-                        predicate_index, seed_index, relation, 0.52,
-                        "nominal_coordination_shared_argument",
-                    )
-                    arguments[(predicate_index, seed_index, relation)] = seed
-            elif left_predicates and not right_predicates:
-                predicate_index, relation = left_predicates[-1], "obj"
-                seed_index, inherited_index = left_nominal, right_nominal
-                seed = arguments.get((predicate_index, seed_index, relation))
-                if seed is None:
-                    continue
-            else:
-                continue
-            confidence = min(0.90, seed.confidence * 0.95)
-            if confidence < 0.42:
-                continue
-            arguments[(predicate_index, inherited_index, relation)] = ArgumentHypothesis(
-                predicate_index, inherited_index, relation, confidence,
-                "nominal_coordination_shared_argument", seed.marker,
-            )
-
         # Coordinated predicates can share an unexpressed subject or object.
         # Inferred arcs remain available as semantic evidence and are tagged so
         # strict basic-UD dependency evaluation can exclude them.
@@ -973,6 +964,89 @@ class EnglishLinguisticTransfer:
                     max(0.42, source.confidence * 0.85),
                     "clause_coordination_inheritance",
                 )
+
+        # Add explicit clause-dependency hypotheses from clause markers and
+        # punctuation. These remain hypotheses (with bounded confidence), not
+        # asserted parses; the meaning composer preserves their evidence.
+        complement_verbs = {
+            "ask", "believe", "check", "decide", "determine", "expect",
+            "explain", "guess", "hear", "hope", "know", "learn", "notice",
+            "observe", "realize", "report", "say", "see", "show", "tell",
+            "think", "understand", "wonder",
+        }
+
+        def add_clause_edge(
+            head_index: int,
+            child_index: int,
+            relation: str,
+            marker: str | None,
+            direction: str,
+        ) -> None:
+            if (
+                head_index == child_index
+                or head_index < 0 or child_index < 0
+                or head_index >= len(tokens) or child_index >= len(tokens)
+            ):
+                return
+            head_token = tokens[head_index]
+            child_token = tokens[child_index]
+            confidence, source = self._edge_confidence(
+                head_token.upos, child_token.upos, relation, direction, 0.55
+            )
+            if source == "bounded_order_heuristic":
+                source = "clause_marker_rule"
+            else:
+                source = "ud_pattern_plus_clause_marker"
+            if head_token.upos == "VERB" and relation != "acl:relcl":
+                confidence = min(
+                    0.92,
+                    confidence + self._verb_frame_adjustment(head_token.lemma, relation),
+                )
+            if confidence >= 0.42:
+                arguments[(head_index, child_index, relation)] = ArgumentHypothesis(
+                    head_index, child_index, relation, confidence, source, marker
+                )
+
+        initial_pairs = {(child, head) for head, child, _rel, _mark, _direction
+                         in initial_clause_edges}
+        for head, child, relation, marker, direction in initial_clause_edges:
+            add_clause_edge(head, child, relation, marker, direction)
+
+        for marker_index, _right_start, kind, left_verb, right_verb in separators:
+            marker = tokens[marker_index].surface.casefold() if marker_index < len(tokens) else None
+            if kind == "relative_clause":
+                antecedent_index = marker_index - 1
+                if (
+                    right_verb is not None
+                    and antecedent_index >= 0
+                    and tokens[antecedent_index].upos in nominal
+                ):
+                    add_clause_edge(
+                        antecedent_index, right_verb, "acl:relcl",
+                        marker, "right",
+                    )
+                continue
+            if left_verb is None or right_verb is None:
+                continue
+            if kind == "comma_clause" and (left_verb, right_verb) in initial_pairs:
+                continue
+            if kind == "coordination":
+                add_clause_edge(left_verb, right_verb, "conj", marker, "right")
+                continue
+            if kind == "infinitive":
+                add_clause_edge(left_verb, right_verb, "xcomp", marker, "right")
+                continue
+            if kind == "subordination":
+                if marker in {"that", "whether"}:
+                    relation = "ccomp"
+                elif marker == "if" and normalize_lemma(tokens[left_verb].lemma) in complement_verbs:
+                    relation = "ccomp"
+                else:
+                    relation = "advcl"
+                add_clause_edge(left_verb, right_verb, relation, marker, "right")
+                continue
+            if kind in {"comma_clause", "parataxis"}:
+                add_clause_edge(left_verb, right_verb, "parataxis", marker, "right")
 
         return tuple(sorted(
             arguments.values(),

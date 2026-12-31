@@ -67,7 +67,7 @@ def build_chart_attachment_candidates(
     )
     phrase_by_span = {}
     for start, end, label in forest.spans():
-        if label not in {"NP", "PP", "ADJP", "ADVP"} or end <= start or end > len(words):
+        if label not in {"NP", "PP", "ADJP"} or end <= start or end > len(words):
             continue
         current = phrase_by_span.get((start, end))
         priority = {"NP": 0, "PP": 1, "ADJP": 2, "ADVP": 3}
@@ -116,7 +116,7 @@ def build_chart_attachment_candidates(
                 relations = ("obj", "obl")
                 relation_evidence = "postverbal_phrase"
             distance = abs(head - predicate_index)
-            phrase_bonus = {"NP": 0.20, "PP": 0.12, "ADJP": 0.08, "ADVP": 0.04}[label]
+            phrase_bonus = {"NP": 0.20, "PP": 0.12, "ADJP": 0.08}[label]
             score = 1.0 / (1.0 + distance) + phrase_bonus
             evidence = ("chart_phrase_span", "same_clause_candidate", relation_evidence)
             candidate_id = "att-" + _id(

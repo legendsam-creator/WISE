@@ -86,8 +86,21 @@ def build_coreference_candidates(
     pronouns = []
     for sentence_index, sentence in enumerate(sentences):
         forest = sentence.forest
+        if callable(getattr(forest, "spans", None)):
+            raw_spans = forest.spans()
+        elif callable(getattr(forest, "best_spans", None)):
+            raw_spans = forest.best_spans()
+        else:
+            raw_spans = (
+                (item.start, item.end, item.symbol)
+                for item in forest.alternatives
+                if item.symbol not in {"NOUN", "PROPN", "PRON", "VERB", "AUX",
+                                       "ADJ", "ADV", "ADP", "DET", "CCONJ",
+                                       "SCONJ", "NUM", "PART", "INTJ", "PUNCT"}
+                and not item.symbol.startswith("@")
+            )
         np_spans = sorted(
-            (start, end) for start, end, label in forest.spans()
+            (start, end) for start, end, label in raw_spans
             if label == "NP" and end > start
         )
         pos_by_index = {}
