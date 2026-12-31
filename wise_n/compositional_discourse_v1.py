@@ -975,18 +975,16 @@ def _clause_links(
                     item for item in after_marker[1:]
                     if str(getattr(item, "upos", "")).upper() == "ADP"
                 ] if first_is_nominal else []
-                target_subject_mentions = [
-                    mention_by_id.get(subject_id)
-                    for subject_id in event_subject_ids(right[0])
-                ]
-                target_subject_mentions = [
-                    item for item in target_subject_mentions
-                    if item is not None and int(first_after_marker.end) <= item.start < int(right[1].start)
-                ]
-                if first_is_nominal and adpositions_after_head and any(
-                    int(adposition.end) <= mention.start
-                    for adposition in adpositions_after_head
-                    for mention in target_subject_mentions
+                has_prior_list_comma = any(
+                    str(getattr(item, "upos", "")).upper() == "PUNCT"
+                    and _surface(item, meaning.text) == ","
+                    and int(left[1].index) < int(item.index) < int(token.index)
+                    for item in rows
+                )
+                if (
+                    has_prior_list_comma
+                    and first_is_nominal
+                    and adpositions_after_head
                 ):
                     continue
             left_subjects = event_subject_ids(left[0])
