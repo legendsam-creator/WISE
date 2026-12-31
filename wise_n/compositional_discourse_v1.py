@@ -1940,6 +1940,111 @@ def _clause_links(
             source_mention_id=antecedent_id,
         ))
 
+    def fallback_nominal_acl_governor(
+        nominal_head_index: int,
+        target_event_id: str,
+        nominal_mention: object | None,
+    ) -> tuple[str, tuple[int, ...], float] | None:
+        """Recover a nominal ACL governor from bounded subject/PP evidence.
+
+        This is used only when the explicit nominal dependency chain is absent.
+        It requires a nearby prepositional nominal context, a finite lexical
+        matrix event, and an overt matrix subject in the correct position.
+        """
+        target_token = event_tokens.get(target_event_id)
+        if target_token is None:
+            return None
+        target_index = int(target_token.index)
+        nominal_span_start = (
+            int(nominal_mention.start)
+            if nominal_mention is not None
+            else int(token_by_index[nominal_head_index].start)
+        )
+        nominal_span_end = (
+            int(nominal_mention.end)
+            if nominal_mention is not None
+            else int(token_by_index[nominal_head_index].end)
+        )
+        preposition_surfaces = {
+            "in", "of", "on", "into", "by", "with", "for",
+            "from", "despite", "under", "over", "after", "before",
+        }
+        local_preposition = any(
+            str(getattr(item, "upos", "")).upper() == "ADP"
+            and _surface(item, meaning.text).casefold() in preposition_surfaces
+            and (
+                abs(int(item.end) - nominal_span_start) <= 24
+                or nominal_span_start <= int(item.start) < nominal_span_end
+                or nominal_span_end <= int(item.start) <= int(target_token.start)
+            )
+            for item in rows
+        )
+        candidates: list[tuple[int, int, int, str, tuple[int, ...], float]] = []
+        for matrix_id, matrix_token in event_tokens.items():
+            if matrix_id == target_event_id:
+                continue
+            if (
+                str(getattr(matrix_token, "upos", "")).upper() != "VERB"
+                or not event_has_finite_support(matrix_token)
+            ):
+                continue
+            matrix_index = int(matrix_token.index)
+            if matrix_index == target_index:
+                continue
+            matrix_subjects = event_subject_mentions(matrix_id)
+            if not matrix_subjects:
+                continue
+            matrix_event = event_by_id.get(matrix_id)
+            has_nominal_argument = bool(
+                nominal_mention is not None
+                and matrix_event is not None
+                and any(
+                    participant.mention_id == nominal_mention.mention_id
+                    for participant in matrix_event.participants
+                )
+            )
+            if not has_nominal_argument and not local_preposition:
+                continue
+            if matrix_index < nominal_head_index:
+                subject_support = any(
+                    int(mention.end) <= int(matrix_token.start)
+                    for mention in matrix_subjects.values()
+                )
+            elif matrix_index > target_index:
+                subject_support = any(
+                    int(target_token.end) <= int(mention.start)
+                    and int(mention.end) < int(matrix_token.start)
+                    for mention in matrix_subjects.values()
+                )
+            else:
+                subject_support = False
+            if not subject_support:
+                continue
+            lower, upper = sorted((matrix_index, target_index))
+            intervening_events = [
+                (other_id, other_token)
+                for other_id, other_token in event_tokens.items()
+                if other_id not in {matrix_id, target_event_id}
+                and lower < int(other_token.index) < upper
+                and str(getattr(other_token, "upos", "")).upper() == "VERB"
+                and event_has_finite_support(other_token)
+            ]
+            if intervening_events:
+                continue
+            score = 0 if has_nominal_argument else 1
+            distance = abs(matrix_index - nominal_head_index)
+            candidates.append((
+                score, distance, matrix_index, matrix_id,
+                (nominal_head_index, matrix_index), 0.56 if has_nominal_argument else 0.52,
+            ))
+        if not candidates:
+            return None
+        candidates.sort(key=lambda item: (item[0], item[1], item[2], item[3]))
+        best = candidates[0]
+        if len(candidates) > 1 and candidates[1][:2] == best[:2]:
+            return None
+        return best[3], best[4], best[5]
+
     # Nominal-headed ACLs are generated from explicit dependency evidence,
     # not from proximity between a noun and a participial-looking predicate.
     # The adapter preserves each dependency arc as a grammatical_argument
@@ -1993,6 +2098,12 @@ def _clause_links(
                 # governor path to a finite lexical predicate are sufficient.
                 nominal_mention = None
             canonical = canonical_matrix_event(nominal_head_index, target_id)
+            evidence_kind = "nominal_acl_dependency_path"
+            if canonical is None:
+                canonical = fallback_nominal_acl_governor(
+                    nominal_head_index, target_id, nominal_mention
+                )
+                evidence_kind = "nominal_acl_bounded_subject_path"
             if canonical is None:
                 continue
             matrix_event_id, dependency_path, path_confidence = canonical
@@ -2012,9 +2123,13 @@ def _clause_links(
                     meaning.utterance_id, nominal_anchor_id,
                     target_id, dependency_path,
                 ),
-                kind="nominal_acl_dependency_path",
+                kind=evidence_kind,
                 value="->".join(str(index) for index in dependency_path),
-                source="wise_document_clause_composer",
+                source=(
+                    "wise_document_clause_composer"
+                    if evidence_kind == "nominal_acl_dependency_path"
+                    else "wise_document_clause_composer_bounded_subject_fallback"
+                ),
                 confidence=confidence,
                 start=head_start,
                 end=head_end,
