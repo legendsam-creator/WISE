@@ -1,0 +1,121 @@
+from types import SimpleNamespace
+
+import pytest
+
+from wise_n.grammar_chart_parser_v1 import (
+    GrammarChartParser,
+    evaluate_projected_spans,
+    projected_gold_spans,
+)
+
+
+def _sentence(document, tokens, pos, heads, relations, split="train"):
+    return SimpleNamespace(
+        document_id=document,
+        sentence_id=document + ":1",
+        tokens=tuple(tokens),
+        pos=tuple(pos),
+        heads=tuple(heads),
+        dependency_relations=tuple(relations),
+        split=split,
+    )
+
+
+def _training():
+    return [
+        _sentence("train-a", ["The", "pilot", "waved", "."],
+                  ["DT", "NN", "VBD", "."], [1, 2, -1, 2],
+                  ["det", "nsubj", "root", "punct"]),
+        _sentence("train-b", ["A", "driver", "waited", "."],
+                  ["DT", "NN", "VBD", "."], [1, 2, -1, 2],
+                  ["det", "nsubj", "root", "punct"]),
+    ]
+
+
+def test_induces_binary_and_unary_grammar_and_parses_full_sentence():
+    parser = GrammarChartParser(top_k=8).fit(_training())
+    forest = parser.parse(["The", "pilot", "waved", "."])
+
+    assert parser.rules
+    assert forest.complete
+    assert forest.roots
+    assert (0, 2, "NP") in forest.best_spans()
+    assert (0, 4, "S") in forest.best_spans()
+
+
+def test_chart_keeps_competing_pos_and_parse_alternatives():
+    parser = GrammarChartParser(top_k=8).fit(_training())
+    forest = parser.parse(
+        ["pilot"],
+        pos_candidates=[[("NOUN", 0.55), ("VERB", 0.45)]],
+    )
+
+    tags = {item.symbol for item in forest.alternatives
+            if item.start == 0 and item.end == 1}
+    assert {"NOUN", "VERB"} <= tags
+
+
+def test_parser_rejects_validation_or_test_documents_during_training():
+    with pytest.raises(ValueError, match="non-training"):
+        GrammarChartParser().fit([
+            _sentence("heldout", ["pilot"], ["NN"], [-1], ["root"], split="test")
+        ])
+
+
+def test_projected_gold_spans_require_contiguous_dependency_subtrees():
+    sentence = _sentence(
+        "gold", ["The", "pilot", "waved", "."],
+        ["DT", "NN", "VBD", "."], [1, 2, -1, 2],
+        ["det", "nsubj", "root", "punct"],
+    )
+    assert (0, 2, "NP") in projected_gold_spans(sentence)
+    assert (0, 4, "S") in projected_gold_spans(sentence)
+
+
+def test_heldout_evaluation_reports_best_parse_and_forest_oracle_separately():
+    parser = GrammarChartParser(top_k=8).fit(_training())
+    heldout = [
+        _sentence("test-doc", ["A", "driver", "waited", "."],
+                  ["DT", "NN", "VBD", "."], [1, 2, -1, 2],
+                  ["det", "nsubj", "root", "punct"], split="test")
+    ]
+    result = evaluate_projected_spans(parser, heldout)
+
+    assert result.sentences == 1
+    assert result.gold_spans > 0
+    assert 0.0 <= result.precision <= 1.0
+    assert 0.0 <= result.recall <= 1.0
+    assert 0.0 <= result.oracle_span_recall <= 1.0
+
+
+def test_sentence_length_limit_is_explicit():
+    parser = GrammarChartParser(max_tokens=2).fit(_training())
+    with pytest.raises(ValueError, match="token limit"):
+        parser.parse(["The", "pilot", "waved"])
+
+
+
+def test_duplicate_lexical_alternatives_are_packed_once():
+    parser = GrammarChartParser().fit(_training())
+    forest = parser.parse(
+        ["pilot"],
+        pos_candidates=[[("NOUN", 0.5), ("NOUN", 0.5)]],
+    )
+    lexical = [item for item in forest.alternatives
+               if item.start == 0 and item.end == 1 and item.rule_id == "LEX"]
+    assert len(lexical) == 1
+    assert len({item.alternative_id for item in forest.alternatives}) == len(forest.alternatives)
+
+
+def test_global_packed_node_budget_stops_chart_expansion():
+    parser = GrammarChartParser(top_k=8, max_chart_items=5).fit(_training())
+    forest = parser.parse(["The", "pilot", "waved", "."])
+
+    assert forest.truncated
+    assert len(forest.alternatives) <= 5
+    assert len({item.alternative_id for item in forest.alternatives}) == len(forest.alternatives)
+
+
+def test_invalid_global_chart_budget_is_rejected():
+    with pytest.raises(ValueError, match="chart bounds"):
+        GrammarChartParser(max_chart_items=0)

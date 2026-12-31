@@ -1,0 +1,425 @@
+"""PCFG chart parser with bounded packed alternatives.
+
+Grammar induction uses training-only MASC dependency trees. Constituents are
+contiguous dependency-subtree projections, not independent constituency gold.
+"""
+from __future__ import annotations
+import hashlib
+import math
+from collections import Counter, defaultdict
+from dataclasses import dataclass
+from typing import Iterable, Sequence
+
+POS = frozenset("NOUN PROPN PRON VERB AUX ADJ ADV ADP DET CCONJ SCONJ NUM PART INTJ PUNCT X".split())
+CLAUSAL = frozenset({"ccomp", "xcomp", "csubj", "advcl", "acl"})
+ROOTS = ("S", "FRAG", "NP", "VP", "ADJP", "ADVP")
+
+def upos(value: str) -> str:
+    tag = (value or "X").upper()
+    if tag in POS: return tag
+    if tag in {"NN", "NNS"}: return "NOUN"
+    if tag in {"NNP", "NNPS"}: return "PROPN"
+    if tag in {"PRP", "PRP$", "WP", "WP$"}: return "PRON"
+    if tag.startswith("VB"): return "VERB"
+    if tag == "MD": return "AUX"
+    if tag.startswith("JJ"): return "ADJ"
+    if tag.startswith("RB") or tag == "WRB": return "ADV"
+    if tag in {"IN", "TO"}: return "ADP"
+    if tag in {"DT", "PDT", "WDT"}: return "DET"
+    if tag == "CC": return "CCONJ"
+    if tag == "CD": return "NUM"
+    if tag == "RP": return "PART"
+    if tag in {".", ",", ":", "''", "-LRB-", "-RRB-", "#", "$"}: return "PUNCT"
+    return "X"
+
+def category(tag: str, relation: str, root: bool) -> str:
+    rel = relation.split(":", 1)[0].casefold()
+    if root: return "S" if tag in {"VERB", "AUX"} else "FRAG"
+    if rel in CLAUSAL or relation.casefold() == "parataxis": return "S"
+    return {"NOUN":"NP","PROPN":"NP","PRON":"NP","VERB":"VP","AUX":"VP",
+            "ADJ":"ADJP","ADV":"ADVP","ADP":"PP"}.get(tag, "FRAG")
+
+def ident(*parts: object) -> str:
+    return hashlib.sha256(repr(parts).encode("utf-8")).hexdigest()[:20]
+
+@dataclass(frozen=True)
+class Rule:
+    rule_id: str
+    lhs: str
+    rhs: tuple[str, ...]
+    count: int
+    probability: float
+
+@dataclass(frozen=True)
+class Alternative:
+    alternative_id: str
+    symbol: str
+    start: int
+    end: int
+    score: float
+    rule_id: str
+    split: int | None = None
+    left_id: str | None = None
+    right_id: str | None = None
+    pos_tag: str | None = None
+    # Direct child references preserve derivations after chart-cell pruning.
+    left: "Alternative | None" = None
+    right: "Alternative | None" = None
+
+@dataclass(frozen=True)
+class PackedForest:
+    schema: str
+    tokens: tuple[str, ...]
+    alternatives: tuple[Alternative, ...]
+    roots: tuple[str, ...]
+    complete: bool
+    truncated: bool
+
+    def spans(self) -> frozenset[tuple[int, int, str]]:
+        """Union of phrase spans across every retained derivation."""
+        return frozenset((a.start, a.end, a.symbol) for a in self.alternatives
+                         if a.symbol not in POS and not a.symbol.startswith("@"))
+
+    def best_spans(self) -> frozenset[tuple[int, int, str]]:
+        """Phrase spans in the highest-scoring complete derivation."""
+        by_id = {item.alternative_id: item for item in self.alternatives}
+        if not self.roots:
+            return frozenset()
+        spans = set()
+        visited = set()
+        def visit(item):
+            if item is None or item.alternative_id in visited:
+                return
+            visited.add(item.alternative_id)
+            if item.symbol not in POS and not item.symbol.startswith("@"):
+                spans.add((item.start, item.end, item.symbol))
+            visit(item.left or by_id.get(item.left_id))
+            visit(item.right or by_id.get(item.right_id))
+        visit(by_id.get(self.roots[0]))
+        return frozenset(spans)
+
+@dataclass(frozen=True)
+class Evaluation:
+    sentences: int
+    complete_parses: int
+    gold_spans: int
+    predicted_spans: int
+    exact_matches: int
+    precision: float
+    recall: float
+    f1: float
+    oracle_span_recall: float
+    document_overlap: tuple[str, ...]
+
+class GrammarChartParser:
+    schema = "WISE.GrammarChartParser.v1"
+
+    def __init__(self, top_k: int = 8, max_tokens: int = 120,
+                 max_chart_items: int = 250_000):
+        if not 1 <= top_k <= 64 or max_tokens < 1 or max_chart_items < 1:
+            raise ValueError("invalid chart bounds")
+        self.top_k, self.max_tokens = top_k, max_tokens
+        self.max_chart_items = max_chart_items
+        self.counts = Counter()
+        self.lhs_counts = Counter()
+        self.lexicon = defaultdict(Counter)
+        self.pos_counts = Counter()
+        self.documents = set()
+        self.rules = ()
+        self.binary = {}
+        self.binary_by_left = {}
+        self.unary = {}
+        self.fitted = False
+
+    @staticmethod
+    def _binarize(lhs: str, rhs: tuple[str, ...]):
+        if len(rhs) <= 2: return ((lhs, rhs),)
+        result, current = [], rhs[0]
+        for i in range(1, len(rhs)-1):
+            suffix = rhs[i:]
+            intermediate = "@" + lhs + ":" + ident(*suffix)
+            result.append((intermediate, (current, suffix[0])))
+            current = intermediate
+        result.append((lhs, (current, rhs[-1])))
+        return tuple(result)
+
+    def fit(self, sentences: Sequence[object], allowed_split: str = "train"):
+        if not sentences: raise ValueError("training sentences required")
+        for sentence in sentences:
+            if getattr(sentence, "split", allowed_split) != allowed_split:
+                raise ValueError("non-training document passed to grammar induction")
+            doc = str(getattr(sentence, "document_id", ""))
+            if doc: self.documents.add(doc)
+            words, tags = tuple(sentence.tokens), tuple(upos(x) for x in sentence.pos)
+            if not words or len(words) != len(tags): continue
+            for word, tag in zip(words, tags):
+                self.lexicon[word.casefold()][tag] += 1
+                self.pos_counts[tag] += 1
+            children = defaultdict(list)
+            roots = set()
+            for child, head in enumerate(sentence.heads):
+                if head < 0 or head >= len(words): roots.add(child)
+                else: children[head].append(child)
+            memo = {}
+            def visit(node, active=frozenset()):
+                if node in memo: return memo[node]
+                if node in active: return (node,)
+                values = {node}
+                for child in children[node]: values.update(visit(child, active | {node}))
+                memo[node] = tuple(sorted(values))
+                return memo[node]
+            for node in range(len(words)):
+                positions = visit(node)
+                if not positions or positions[-1]-positions[0]+1 != len(positions): continue
+                rel = "root" if node in roots else sentence.dependency_relations[node]
+                lhs = category(tags[node], rel, node in roots)
+                parts = [(visit(ch)[0], category(tags[ch], sentence.dependency_relations[ch], False))
+                         for ch in children[node]
+                         if visit(ch)[-1]-visit(ch)[0]+1 == len(visit(ch))]
+                parts.append((node, tags[node]))
+                rhs = tuple(sym for _, sym in sorted(parts))
+                for rule_lhs, rule_rhs in self._binarize(lhs, rhs):
+                    self.counts[(rule_lhs, rule_rhs)] += 1
+                    self.lhs_counts[rule_lhs] += 1
+        built = []
+        for (lhs, rhs), count in self.counts.items():
+            built.append(Rule("r-"+ident(lhs, rhs), lhs, rhs, count, count/self.lhs_counts[lhs]))
+        self.rules = tuple(sorted(built, key=lambda r:(r.lhs,r.rhs)))
+        binary, unary = defaultdict(list), defaultdict(list)
+        for rule in self.rules:
+            if len(rule.rhs) == 2: binary[rule.rhs].append(rule)
+            elif len(rule.rhs) == 1: unary[rule.rhs[0]].append(rule)
+        self.binary = {k:tuple(v) for k,v in binary.items()}
+        by_left = defaultdict(list)
+        for (left_symbol, right_symbol), values in self.binary.items():
+            by_left[left_symbol].append((right_symbol, values))
+        self.binary_by_left = {
+            key: tuple(sorted(values, key=lambda item:item[0]))
+            for key, values in by_left.items()
+        }
+        self.unary = {k:tuple(v) for k,v in unary.items()}
+        self.fitted = bool(self.rules)
+        return self
+
+    def pos_candidates(self, word: str, limit: int = 4):
+        counts = self.lexicon.get(word.casefold())
+        if counts:
+            total = sum(counts.values())
+            return tuple((tag, count/total) for tag,count in
+                         sorted(counts.items(), key=lambda x:(-x[1],x[0]))[:limit])
+        total = sum(self.pos_counts.values()) or 1
+        return tuple((tag,count/total) for tag,count in
+                     sorted(self.pos_counts.items(), key=lambda x:(-x[1],x[0]))[:limit])
+
+    def parse_transfer(self, analysis) -> PackedForest:
+        """Parse transfer tokens while retaining grammar-supported POS alternatives."""
+        rows = []
+        for token in analysis.tokens:
+            candidates = dict(self.pos_candidates(token.surface))
+            if token.upos != "X":
+                prior = max(0.08, float(token.pos_confidence))
+                candidates[token.upos] = max(candidates.get(token.upos, 0.0), prior)
+            total = sum(candidates.values()) or 1.0
+            rows.append(tuple((tag, score / total) for tag, score in
+                              sorted(candidates.items(), key=lambda item:(-item[1],item[0]))[:6]))
+        return self.parse([token.surface for token in analysis.tokens], pos_candidates=rows)
+
+    def parse(self, tokens: Sequence[str], pos_candidates=None) -> PackedForest:
+        if not self.fitted: raise RuntimeError("fit parser before parsing")
+        words = tuple(tokens)
+        if len(words) > self.max_tokens: raise ValueError("sentence exceeds chart token limit")
+        if pos_candidates is not None and len(pos_candidates) != len(words):
+            raise ValueError("POS candidates must align with tokens")
+
+        # Count every admitted node, including nodes later pruned from a cell:
+        # a parent may still reference a pruned child. This bounds the entire
+        # reachable packed forest, not merely the visible chart cells.
+        chart = defaultdict(lambda: defaultdict(list))
+        created_item_count = 0
+        next_id = 0
+        truncated = False
+        budget_exhausted = False
+
+        def new_id(prefix):
+            nonlocal next_id
+            next_id += 1
+            return f"{prefix}{next_id:x}"
+
+        def add(item):
+            nonlocal created_item_count, truncated, budget_exhausted
+            cell = chart[(item.start, item.end)][item.symbol]
+            # Structural deduplication avoids hashing large repr tuples.
+            for old in cell:
+                if (old.rule_id == item.rule_id and old.split == item.split
+                        and old.left_id == item.left_id
+                        and old.right_id == item.right_id
+                        and old.pos_tag == item.pos_tag):
+                    return False
+            if created_item_count >= self.max_chart_items:
+                truncated = True
+                budget_exhausted = True
+                return False
+            if len(cell) >= self.top_k:
+                truncated = True
+                if item.score <= cell[-1].score:
+                    return False
+                cell.pop()
+            cell.append(item)
+            cell.sort(key=lambda x: (-x.score, x.alternative_id))
+            created_item_count += 1
+            return True
+
+        def unary_close(start, end):
+            changed, rounds = True, 0
+            while changed and rounds < 32 and not budget_exhausted:
+                changed, rounds = False, rounds + 1
+                snapshot = [(sym, tuple(vals))
+                            for sym, vals in chart[(start, end)].items()]
+                for child_sym, vals in snapshot:
+                    for rule in self.unary.get(child_sym, ()):
+                        for child in vals:
+                            item = Alternative(
+                                new_id("a"), rule.lhs, start, end,
+                                child.score + math.log(max(rule.probability, 1e-12)),
+                                rule.rule_id, left_id=child.alternative_id,
+                                left=child,
+                            )
+                            changed = add(item) or changed
+                            if budget_exhausted:
+                                return
+
+        for i, word in enumerate(words):
+            candidates = (tuple(pos_candidates[i]) if pos_candidates is not None
+                          else self.pos_candidates(word))
+            for tag, prob in candidates:
+                tag = upos(tag)
+                if prob <= 0 or prob > 1: continue
+                add(Alternative(new_id("l"), tag, i, i + 1,
+                    math.log(max(float(prob), 1e-12)), "LEX", pos_tag=tag))
+                if budget_exhausted:
+                    break
+            unary_close(i, i + 1)
+            if budget_exhausted:
+                break
+
+        n = len(words)
+        if not budget_exhausted:
+            for width in range(2, n + 1):
+                if budget_exhausted:
+                    break
+                for start in range(n - width + 1):
+                    if budget_exhausted:
+                        break
+                    end = start + width
+                    for split in range(start + 1, end):
+                        if budget_exhausted:
+                            break
+                        left_cell = chart[(start, split)]
+                        right_cell = chart[(split, end)]
+                        if not left_cell or not right_cell:
+                            continue
+                        for left_symbol, left_alternatives in tuple(left_cell.items()):
+                            if budget_exhausted:
+                                break
+                            for right_symbol, rules in self.binary_by_left.get(left_symbol, ()):
+                                right_alternatives = right_cell.get(right_symbol)
+                                if not right_alternatives:
+                                    continue
+                                for left in tuple(left_alternatives):
+                                    for right in tuple(right_alternatives):
+                                        for rule in rules:
+                                            item = Alternative(
+                                                new_id("a"), rule.lhs, start, end,
+                                                left.score + right.score
+                                                + math.log(max(rule.probability, 1e-12)),
+                                                rule.rule_id, split,
+                                                left.alternative_id, right.alternative_id,
+                                                left=left, right=right,
+                                            )
+                                            add(item)
+                                            if budget_exhausted:
+                                                break
+                                        if budget_exhausted:
+                                            break
+                                    if budget_exhausted:
+                                        break
+                                if budget_exhausted:
+                                    break
+                    unary_close(start, end)
+
+        root_items = [item for sym in ROOTS for item in chart[(0, n)].get(sym, ())]
+        root_items.sort(key=lambda item: (-item.score, item.alternative_id))
+        # Keep only derivations reachable from complete roots. Without a root,
+        # expose partial chart evidence for high-recall downstream candidates.
+        retained = []
+        if root_items:
+            stack = list(root_items[:self.top_k])
+            visited = set()
+            while stack:
+                item = stack.pop()
+                if item.alternative_id in visited:
+                    continue
+                visited.add(item.alternative_id)
+                retained.append(item)
+                if item.left is not None:
+                    stack.append(item.left)
+                if item.right is not None:
+                    stack.append(item.right)
+        else:
+            retained = [item for cell in chart.values()
+                        for values in cell.values() for item in values]
+        retained.sort(key=lambda a: (
+            a.start, a.end, a.symbol, -a.score, a.alternative_id
+        ))
+        return PackedForest(
+            self.schema, words, tuple(retained),
+            tuple(item.alternative_id for item in root_items[:self.top_k]),
+            bool(root_items), truncated or budget_exhausted,
+        )
+
+    def summary(self):
+        return {"schema":self.schema,"training_documents":len(self.documents),
+                "rules":len(self.rules),"lexical_forms":len(self.lexicon),
+                "top_k":self.top_k,"max_tokens":self.max_tokens,
+                "max_chart_items":self.max_chart_items}
+
+
+def projected_gold_spans(sentence) -> frozenset[tuple[int,int,str]]:
+    n = len(sentence.tokens)
+    children = defaultdict(list)
+    roots = set()
+    for child,head in enumerate(sentence.heads):
+        if head < 0 or head >= n: roots.add(child)
+        else: children[head].append(child)
+    memo = {}
+    def visit(node,active=frozenset()):
+        if node in memo: return memo[node]
+        if node in active: return (node,)
+        values={node}
+        for child in children[node]: values.update(visit(child,active|{node}))
+        memo[node]=tuple(sorted(values)); return memo[node]
+    spans=set()
+    for node in range(n):
+        positions=visit(node)
+        if not positions or positions[-1]-positions[0]+1 != len(positions): continue
+        rel="root" if node in roots else sentence.dependency_relations[node]
+        spans.add((positions[0],positions[-1]+1,category(upos(sentence.pos[node]),rel,node in roots)))
+    return frozenset(spans)
+
+
+def evaluate_projected_spans(parser: GrammarChartParser, sentences: Iterable[object]) -> Evaluation:
+    count=complete=gold_n=pred_n=match=oracle=0
+    for sentence in sentences:
+        count+=1
+        forest=parser.parse(sentence.tokens)
+        complete+=int(forest.complete)
+        gold=projected_gold_spans(sentence)
+        predicted=forest.best_spans()
+        oracle_spans=forest.spans()
+        gold_n+=len(gold); pred_n+=len(predicted)
+        match+=len(gold & predicted); oracle+=len(gold & oracle_spans)
+    precision=match/pred_n if pred_n else 0.0
+    recall=match/gold_n if gold_n else 0.0
+    f1=2*precision*recall/(precision+recall) if precision+recall else 0.0
+    return Evaluation(count,complete,gold_n,pred_n,match,precision,recall,f1,
+                      oracle/gold_n if gold_n else 0.0,())
