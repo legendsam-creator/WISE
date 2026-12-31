@@ -679,6 +679,15 @@ def build_utterance_meaning_v2(
         event_evidence_ids: set[str] = set(predicates[predicate_id].evidence_ids)
         event_id = _stable_id("event", wid, head_index, token.lemma)
         for argument in arguments_by_head.get(head_index, ()):
+            # A copular attribute/adjectival complement supplies the lexical
+            # predicate anchor; do not also attach that same mention as its
+            # own event participant.
+            if (
+                head_index in copular_complement_by_head
+                and argument.child_index == copular_complement_by_head[head_index]
+                and argument.relation in {"attr", "acomp"}
+            ):
+                continue
             child = token_by_index[argument.child_index]
             participant_mention_id = mention_by_token[argument.child_index]
             argument_evidence_id = add_evidence(
