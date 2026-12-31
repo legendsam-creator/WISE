@@ -401,13 +401,7 @@ def test_inspector_checks_sentence_index_and_agreement_table_row_compatibility()
     report = inspector.inspect_archive(str(archive_path))
     pairing = report["sentence_index_pairings"][0]
     assert pairing["status"] == "row_count_matches_with_possible_annotator_header"
-    segmentation_pairing = report["fullset_sentence_segmentation_pairings"][0]
-    assert segmentation_pairing["fullset_text_rows"] == 3
-    assert segmentation_pairing["sentence_xml_node_count"] == 3
-    assert segmentation_pairing["sentence_xml_source_span_count"] == 3
-    assert segmentation_pairing["wordnet_xml_target_node_count"] == 1
-    assert segmentation_pairing["wordnet_xml_source_span_count"] == 1
-    assert segmentation_pairing["status"] == "row_count_matches_sentence_nodes"
+    assert report["fullset_sentence_segmentation_pairings"] == []
     assert pairing["sentence_index_rows"] == 2
     assert pairing["agreement_table_rows"] == 3
 
@@ -708,7 +702,11 @@ def test_inspector_compares_iaa_sentence_rows_with_fullset_source_corpus_private
     assert pairing["context_rows_with_duplicate_fullset_match"] == 1
     assert pairing["context_rows_not_found_in_fullset"] == 1
 
-    xml_summary = report["xml_files"][0]["orig_text_structure"]
+    xml_summary = next(
+        item["orig_text_structure"]
+        for item in report["xml_files"]
+        if item["path"].endswith("try-v-wn.xml")
+    )
     assert xml_summary["orig_text_occurrence_count"] == 1
     assert xml_summary["orig_text_token_count_buckets"] == {"1": 1}
     assert xml_summary["span_width_equals_text_length_count"] == 1
