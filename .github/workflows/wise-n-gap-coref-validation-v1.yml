@@ -6,7 +6,9 @@ on:
       - research/utterance-meaning-adapter-v1
     paths:
       - "benchmarks/gap_coref_eval_v1.py"
+      - "benchmarks/gap_candidate_ranker_v1.py"
       - "tests/test_gap_coref_eval_v1.py"
+      - "tests/test_gap_candidate_ranker_v1.py"
       - "wise_n/document_meaning_v1.py"
       - "wise_n/english_meaning_graph_v2.py"
       - "wise_n/linguistic_transfer_v17.py"
@@ -45,6 +47,7 @@ jobs:
         run: |
           python -m pytest -q \
             tests/test_gap_coref_eval_v1.py \
+            tests/test_gap_candidate_ranker_v1.py \
             tests/test_document_meaning_v1.py
 
       - name: Fetch pinned UD English Web Treebank training partition
@@ -149,13 +152,31 @@ jobs:
             --split validation \
             --output results/wise_gap_coreference_validation_v1.json
 
-      - name: Upload aggregate metrics only
+      - name: Train compact candidate ranker on GAP development only
+        run: |
+          python -m benchmarks.gap_candidate_ranker_v1 \
+            --gap-tsv "$RUNNER_TEMP/gap-development.tsv" \
+            --compact-model results/wise_linguistic_transfer_gap_validation.json \
+            --output results/wise_document_candidate_ranker_v1.json
+
+      - name: Evaluate trained candidate ranker on untouched GAP validation
+        run: |
+          python -m benchmarks.gap_coref_eval_v1 \
+            --gap-tsv "$RUNNER_TEMP/gap-validation.tsv" \
+            --compact-model results/wise_linguistic_transfer_gap_validation.json \
+            --split validation \
+            --candidate-ranker results/wise_document_candidate_ranker_v1.json \
+            --output results/wise_gap_coreference_validation_ranked_v1.json
+
+      - name: Upload aggregate metrics and compact ranker only
         uses: actions/upload-artifact@v4
         with:
-          name: wise-gap-coreference-development-validation
+          name: wise-gap-coreference-development-validation-ranker
           path: |
             results/wise_gap_coreference_development_v1.json
             results/wise_gap_coreference_validation_v1.json
+            results/wise_gap_coreference_validation_ranked_v1.json
+            results/wise_document_candidate_ranker_v1.json
           if-no-files-found: error
 
       - name: Fetch pinned GAP blind test partition (one-time final run)
