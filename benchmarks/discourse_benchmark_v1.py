@@ -693,7 +693,11 @@ def _evaluate_coreference(
         candidate_sources += 1
         ranked_options = sorted(
             options,
-            key=lambda pair: (-pair[0].confidence, pair[1].start_char if pair[1] else 10**9),
+            key=lambda pair: (
+                -pair[0].confidence,
+                -(pair[1].sentence_index if pair[1] is not None else -1),
+                -(pair[1].start_char if pair[1] is not None else 0),
+            ),
         )
         top_target = ranked_options[0][1]
         if top_target is not None and top_target.mention_id in valid_antecedents:
@@ -780,7 +784,8 @@ def _evaluate_coreference(
             options,
             key=lambda pair: (
                 -pair[0].confidence,
-                pair[1].start_char if pair[1] is not None else 10**9,
+                -(pair[1].sentence_index if pair[1] is not None else -1),
+                -(pair[1].start_char if pair[1] is not None else 0),
             ),
         )
         top_target = ranked[0][1]
@@ -914,7 +919,11 @@ def _evaluate_coreference(
             ]
             if not high:
                 continue
-            best = max(high, key=lambda pair: pair[0].confidence)
+            best = max(high, key=lambda pair: (
+                pair[0].confidence,
+                pair[1].sentence_index if pair[1] is not None else -1,
+                pair[1].start_char if pair[1] is not None else 0,
+            ))
             selected_at_threshold += 1
             if best[1] is not None and best[1].mention_id in valid_antecedents:
                 tp += 1
