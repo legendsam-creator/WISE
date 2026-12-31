@@ -664,7 +664,7 @@ def _clause_links(
             relation = "temporal_clause_candidate"
         elif (
             marker == "that"
-            and upos in {"PRON", "DET"}
+            and upos in {"PRON", "DET", "SCONJ"}
             and position + 1 < len(rows)
             and _surface(rows[position + 1], meaning.text).casefold() == "is"
             and position > 0
