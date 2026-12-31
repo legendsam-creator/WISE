@@ -41,10 +41,44 @@ def token_spans(text: str) -> tuple[TokenSpan, ...]:
     )
 
 
+def _shape(value: str) -> str:
+    if value.isdigit():
+        return "DIGITS"
+    if any(char.isdigit() for char in value):
+        return "ALPHANUMERIC"
+    if value.isupper():
+        return "UPPER"
+    if value[:1].isupper():
+        return "TITLE"
+    return "LOWER"
+
+
 def _token_context(text: str, tokens: Sequence[TokenSpan], index: int) -> str:
-    left = " ".join(item.surface for item in tokens[max(0, index - 4):index])
-    right = " ".join(item.surface for item in tokens[index + 1:index + 5])
-    return f"left_context {left} target {tokens[index].surface} right_context {right}"
+    parts = ["TARGET", tokens[index].surface, "TARGET_SHAPE", _shape(tokens[index].surface)]
+    for distance in range(1, 5):
+        left_index = index - distance
+        right_index = index + distance
+        if left_index >= 0:
+            word = tokens[left_index].surface
+            parts.extend((f"LEFT_{distance}", word, f"LEFT_{distance}_SHAPE", _shape(word)))
+        if right_index < len(tokens):
+            word = tokens[right_index].surface
+            parts.extend((f"RIGHT_{distance}", word, f"RIGHT_{distance}_SHAPE", _shape(word)))
+    return " ".join(parts)
+
+
+def _span_type_context(mention: SlotMention) -> str:
+    left_tokens = [match.group(0) for match in TOKEN_RE.finditer(mention.left_context)]
+    right_tokens = [match.group(0) for match in TOKEN_RE.finditer(mention.right_context)]
+    value_tokens = [match.group(0) for match in TOKEN_RE.finditer(mention.value)]
+    parts = ["VALUE", mention.value, "VALUE_TOKEN_COUNT", str(len(value_tokens))]
+    for distance, word in enumerate(reversed(left_tokens[-4:]), 1):
+        parts.extend((f"LEFT_{distance}", word, f"LEFT_{distance}_SHAPE", _shape(word)))
+    for distance, word in enumerate(right_tokens[:4], 1):
+        parts.extend((f"RIGHT_{distance}", word, f"RIGHT_{distance}_SHAPE", _shape(word)))
+    for distance, word in enumerate(value_tokens, 1):
+        parts.extend((f"VALUE_{distance}", word, f"VALUE_{distance}_SHAPE", _shape(word)))
+    return " ".join(parts)
 
 
 def _gold_inside_tags(
@@ -154,7 +188,7 @@ class InstructionSlotTagger:
             for index in positive_indices:
                 boundary_examples.append((_token_context(text, tokens, index), "IN"))
             for mention in mentions:
-                type_examples.append((slot_context_text(mention), mention.label))
+                type_examples.append((_span_type_context(mention), mention.label))
 
             negative_limit = min(
                 len(negative_indices),
@@ -287,7 +321,7 @@ class InstructionSlotTagger:
                 (row_index, item.start, item.end) for item in mentions
             )
             for mention in mentions:
-                prediction = self.type_model.predict(slot_context_text(mention))
+                prediction = self.type_model.predict(_span_type_context(mention))
                 type_predictions.append((mention.label, prediction))
 
         best_boundary_passing = None
@@ -441,7 +475,7 @@ class InstructionSlotTagger:
                     "boundary_validation_precision_gate_failed",
                 ))
                 continue
-            type_prediction = self.type_model.predict(slot_context_text(span))
+            type_prediction = self.type_model.predict(_span_type_context(span))
             if not self.type_gate_passed:
                 output_unresolved.append((
                     span.start, span.end,
