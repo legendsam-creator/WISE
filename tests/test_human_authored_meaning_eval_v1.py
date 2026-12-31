@@ -240,20 +240,28 @@ def test_annotation_decoder_detects_utf16_without_a_bom():
         assert info["strategy"] == "alternating_nul_signature"
 
 
-def test_annotation_decoder_repairs_only_identifiable_trailing_utf16_whitespace():
-    from benchmarks.fetch_human_authored_eval_sources import _decode_annotation_bytes
+def test_annotation_decoder_repairs_only_identifiable_trailing_utf16le_whitespace():
+    from benchmarks.fetch_human_authored_eval_sources import (
+        AnnotationDecodeError,
+        _decode_annotation_bytes,
+    )
 
-    for byte_order in ("little", "big"):
-        codec = "utf-16-le" if byte_order == "little" else "utf-16-be"
-        bom = b"\xff\xfe" if byte_order == "little" else b"\xfe\xff"
-        complete = "token\n".encode(codec)
-        malformed = bom + complete[:-1]
-        decoded, info = _decode_annotation_bytes(malformed, f"truncated-{byte_order}.conll")
-        assert decoded == "token\n"
-        assert info["repaired"] is True
-        assert info["bytes_added"] == 1
-        assert info["repair"] == "reconstructed_truncated_terminal_ascii_whitespace_code_unit"
+    # In little-endian UTF-16 the final retained byte identifies an ASCII
+    # whitespace character, so its missing high byte is provably zero.
+    complete = "token\n".encode("utf-16-le")
+    decoded, info = _decode_annotation_bytes(
+        b"\xff\xfe" + complete[:-1], "truncated-little.conll"
+    )
+    assert decoded == "token\n"
+    assert info["repaired"] is True
+    assert info["bytes_added"] == 1
+    assert info["repair"] == "reconstructed_truncated_terminal_ascii_whitespace_code_unit"
 
+    # In big-endian UTF-16 the retained final byte cannot identify the
+    # missing low byte. Preserve this as an inspectable decode failure.
+    malformed_be = b"\xfe\xff" + "token\n".encode("utf-16-be")[:-1]
+    with pytest.raises(AnnotationDecodeError, match="no lossless"):
+        _decode_annotation_bytes(malformed_be, "truncated-big.conll")
 
 def test_annotation_decoder_refuses_non_whitespace_utf16_truncation_and_bad_surrogates():
     from benchmarks.fetch_human_authored_eval_sources import (

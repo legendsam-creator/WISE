@@ -245,8 +245,9 @@ def _repair_utf16_terminal_whitespace(raw: bytes, byte_order: str) -> bytes | No
         return None
     if byte_order == "little":
         return raw + b"\x00"
-    if byte_order == "big":
-        return raw[:-1] + b"\x00" + raw[-1:]
+    # In UTF-16BE a truncated final code unit leaves only its high byte
+    # (typically 0x00 for ASCII); the missing low byte is unknowable.
+    # Do not guess, even when the source seems likely to end in whitespace.
     return None
 
 
