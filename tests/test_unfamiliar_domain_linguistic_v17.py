@@ -121,6 +121,10 @@ def test_linguistic_quality_metrics_separate_inferred_coordination_from_basic_ud
     assert metrics["argument_error_diagnostics"][
         "inferred_coordination_arguments_excluded_from_basic_ud_f1"
     ] >= 1
+    assert metrics["clause_dependency_hypotheses"]["count"] >= 1
+    assert metrics["argument_error_diagnostics"][
+        "clause_dependency_hypotheses_excluded_from_argument_f1"
+    ] >= 1
 
 
 
