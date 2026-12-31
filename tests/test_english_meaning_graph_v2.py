@@ -14,6 +14,8 @@ from wise_n.english_meaning_graph_v2 import (
     _wordnet_role_link_index,
     build_utterance_meaning_v2,
 )
+from wise_n.shared_semantic_system_v1 import SharedSemanticSystemV1
+from wise_n.word_sense_v16 import SparseSenseDisambiguator, WordSenseExample
 from wise_n.linguistic_analysis_v15 import ConlluSentence, ConlluToken
 from wise_n.linguistic_transfer_v17 import EnglishLinguisticTransfer
 from wise_n.wordnet_semantics_v15 import (
@@ -893,3 +895,72 @@ def test_predicted_graph_evidence_contract_rejects_promoted_unreviewed_roles():
 
     with pytest.raises(RuntimeError, match="unreviewed_semantic_roles_promoted"):
         _enforce_predicted_graph_evidence_contract(meaning, reasoning)
+
+
+
+def test_shared_semantic_system_connects_semcor_and_role_frame_candidates():
+    graph = _graph()
+    analyzer = _analyzer(graph)
+    examples = [
+        WordSenseExample(
+            document_id=f"bank-finance-{index}", genre="press_reportage",
+            sentence_id=f"bank-finance-{index}-s1", token_index=1,
+            lemma="bank", part_of_speech="n", gold_synset_id="n-bank-finance",
+            context_terms=("deposit", "loan"),
+            context_features=("w:deposit", "w:loan", "L1:deposit", "R1:loan"),
+        )
+        for index in range(3)
+    ] + [
+        WordSenseExample(
+            document_id=f"bank-river-{index}", genre="fiction_general",
+            sentence_id=f"bank-river-{index}-s1", token_index=1,
+            lemma="bank", part_of_speech="n", gold_synset_id="n-bank-river",
+            context_terms=("water", "shore"),
+            context_features=("w:water", "w:shore", "L1:water", "R1:shore"),
+        )
+        for index in range(3)
+    ]
+    sense_model = SparseSenseDisambiguator()
+    sense_model.fit(examples, graph)
+    parameters = {
+        "feature_alpha": 0.5,
+        "prior_weight": 0.35,
+        "context_scale": 0.3,
+        "word_weight": 0.65,
+        "position_weight": 1.25,
+        "pos_weight": 0.75,
+        "wide_context_weight": 0.0,
+        "syntactic_weight": 0.0,
+        "semantic_weight": 0.0,
+        "role_relation_weight": 0.0,
+    }
+    role_frames = PredicateRoleFrameLearner(min_support_documents=2)
+    for document in ("repair-a", "repair-b"):
+        role_frames.observe(
+            lemma="repair", roleset="repair.01", role="ARG0",
+            grammatical_relation="nsubj", participant_upos="PROPN",
+            document_id=document,
+        )
+        role_frames.observe(
+            lemma="repair", roleset="repair.01", role="ARG1",
+            grammatical_relation="obj", participant_upos="NOUN",
+            document_id=document,
+        )
+
+    system = SharedSemanticSystemV1(
+        analyzer, role_frames=role_frames,
+        sense_disambiguator=sense_model,
+        sense_model_parameters=parameters,
+    )
+    result = system.interpret_utterance("Nora repairs bank")
+    assert any(
+        item.kind == "semcor_contextual_sense_candidate"
+        for item in result.meaning.evidence
+    )
+    assert any(
+        item.label.startswith("candidate_propbank_role:repair.01:")
+        for item in result.meaning.relations
+    )
+    assert all(item.semantic_role == "unresolved" for event in result.meaning.events
+               for item in event.participants)
+    assert result.executable is False
