@@ -112,6 +112,7 @@ def test_global_packed_node_budget_stops_chart_expansion():
     forest = parser.parse(["The", "pilot", "waved", "."])
 
     assert forest.truncated
+    assert forest.budget_exhausted
     assert len(forest.alternatives) <= 5
     identifiers = {item.alternative_id for item in forest.alternatives}
     assert len(identifiers) == len(forest.alternatives)
@@ -165,3 +166,26 @@ def test_evaluation_reports_missed_and_extra_span_categories():
     assert sum(count for _, count in result.best_missed_by_label) >= 0
     assert sum(count for _, count in result.forest_missed_by_label) >= 0
     assert sum(count for _, count in result.best_extra_by_label) >= 0
+
+
+
+def test_top_k_pruning_is_distinguished_from_global_budget_exhaustion():
+    parser = GrammarChartParser(top_k=1, max_chart_items=10_000).fit(_training())
+    forest = parser.parse(
+        ["pilot"],
+        pos_candidates=[[("NOUN", 0.6), ("VERB", 0.4)]],
+    )
+    assert forest.top_k_pruned
+    assert not forest.budget_exhausted
+    assert forest.truncated
+
+
+def test_evaluation_counts_top_k_pruning_and_budget_exhaustion_separately():
+    parser = GrammarChartParser(top_k=1, max_chart_items=10_000).fit(_training())
+    heldout = [
+        _sentence("prune-count", ["pilot"], ["NN"], [-1], ["root"],
+                  split="validation")
+    ]
+    result = evaluate_projected_spans(parser, heldout)
+    assert result.top_k_pruned_sentences == 1
+    assert result.budget_exhausted_sentences == 0
