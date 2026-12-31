@@ -579,7 +579,7 @@ def compose_document(utterances: Sequence[UtteranceMeaning], *,
                     )
                     if same_paragraph:
                         local_candidates.append(row)
-                    elif role_score >= 0.14 or grounding_bonus:
+                    elif role_score >= 0.14 or features["grounded"] > 0:
                         # Preserve salient earlier-paragraph mentions even when
                         # newer mentions would otherwise crowd them out.
                         row = row[:-2] + ("paragraph_memory", row[-1])
