@@ -14,6 +14,7 @@ import zipfile
 from collections import Counter, defaultdict
 from pathlib import PurePosixPath
 from xml.etree import ElementTree as ET
+import unicodedata
 
 SCHEMA = "WISE.MASC.MultiAnnotatorMeaningEvaluation.v1"
 _SPECIAL = {
@@ -558,9 +559,11 @@ def _readme_metadata(files: dict[str, bytes], round_dir: str) -> tuple[list[str]
             display = row[2] if len(row) >= 3 else ""
             sense_maps[current_lemma][source_id] = {
                 "wordnet_sense_number": wn_id,
-                "display_label": display[:120],
-                "label_kind": _label_kind(display) if display else (
-                    "collocation" if source_id == "999" else "wordnet_sense"
+                "display_label": display,
+                "label_kind": (
+                    "collocation" if source_id == "999" or display.casefold() == "glob"
+                    else "wordnet_sense" if wn_id.isdigit()
+                    else _label_kind(display)
                 ),
             }
         else:
@@ -625,27 +628,67 @@ def _sentence_index_fields(entry: dict, ordinal: int) -> dict:
     }
 
 
+def _normalize_sense_label(value: str) -> str:
+    normalized = unicodedata.normalize("NFKC", value).casefold()
+    return " ".join(normalized.split())
+
+
+def _sense_value_parts(raw_value: str, sense_map: dict[str, dict]) -> list[str]:
+    """Split only explicit or inventory-resolvable sets, never gloss commas."""
+    value = raw_value.strip()
+    if not value:
+        return []
+    wrapped = (
+        len(value) >= 2
+        and ((value[0], value[-1]) in {("{", "}"), ("[", "]")})
+    )
+    parts = [item.strip() for item in re.split(r"[,;]", value.strip("{}[]")) if item.strip()]
+    if wrapped:
+        return parts
+    if len(parts) > 1 and all(part in sense_map for part in parts):
+        return parts
+    return [value]
+
+
+def _gloss_sense_index(sense_map: dict[str, dict]) -> dict[str, list[str]]:
+    index: dict[str, set[str]] = defaultdict(set)
+    for item in sense_map.values():
+        gloss = str(item.get("display_label", "")).strip()
+        number = str(item.get("wordnet_sense_number", "")).strip()
+        if gloss and number and item.get("label_kind") != "collocation":
+            index[_normalize_sense_label(gloss)].add(number)
+    return {key: sorted(values) for key, values in index.items()}
+
+
 def _mapped_labels(raw_value: str, sense_map: dict[str, dict]) -> tuple[list[str], list[str]]:
-    values = [x.strip() for x in re.split(r"[,;]", raw_value.strip().strip("{}[]")) if x.strip()]
+    values = _sense_value_parts(raw_value, sense_map)
+    gloss_index = _gloss_sense_index(sense_map)
     labels, kinds = [], []
     for value in values:
         mapped = sense_map.get(value)
         if mapped:
             labels.append(mapped["wordnet_sense_number"])
             kinds.append(mapped["label_kind"])
-        else:
-            labels.append(value)
-            raw_kind = _label_kind(value)
-            # MASC table/XML numbers are source inventory IDs, not proven
-            # WordNet sense numbers. Only a round+lemma README mapping can
-            # promote them into the canonical WordNet namespace.
-            numeric_source_id = value.isdigit() or (
-                value.count(".") == 1
-                and all(part.isdigit() for part in value.split("."))
+            continue
+        gloss_matches = gloss_index.get(_normalize_sense_label(value), [])
+        if gloss_matches:
+            labels.extend(gloss_matches)
+            kinds.extend(["wordnet_sense"] * len(gloss_matches))
+            continue
+        labels.append(value)
+        raw_kind = _label_kind(value)
+        shape = _sense_value_shape(value)
+        # Numeric MASC IDs remain untrusted without an exact round+lemma
+        # inventory entry. Free-text glosses get a distinct unresolved kind;
+        # neither is promoted to a WordNet sense by appearance alone.
+        if shape in {"integer_id", "decimal_id"}:
+            raw_kind = "unmapped_source_sense_id"
+        elif raw_kind == "wordnet_sense_or_unmapped_code":
+            raw_kind = (
+                "unmapped_sense_label" if shape == "free_text_label"
+                else "unmapped_sense_code"
             )
-            if raw_kind == "wordnet_sense_or_unmapped_code" or numeric_source_id:
-                raw_kind = "unmapped_source_sense_id"
-            kinds.append(raw_kind)
+        kinds.append(raw_kind)
     return labels, kinds
 
 
