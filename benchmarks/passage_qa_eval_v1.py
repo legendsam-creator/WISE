@@ -12,9 +12,12 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Iterable
 
+from wise_n.english_meaning_graph_v2 import PredicateRoleFrameLearner
 from wise_n.linguistic_transfer_v17 import EnglishLinguisticTransfer
 from wise_n.passage_question_reasoner_v1 import PassageAnswer, PassageQuestionReasonerV1
 from wise_n.shared_semantic_system_v1 import SharedSemanticSystemV1
+from wise_n.word_sense_v16 import SparseSenseDisambiguator
+from wise_n.wordnet_semantics_v15 import WordNetLexicalGraph
 
 SCHEMA = "WISE.PassageQAEvaluation.v1"
 SPLITS = {"train", "validation", "test"}
@@ -254,8 +257,21 @@ def score_predictions(records: Iterable[dict], predictions: dict[str, PassageAns
     }
 
 
-def evaluate(records: tuple[dict, ...], analyzer: EnglishLinguisticTransfer) -> dict:
-    system = SharedSemanticSystemV1(analyzer)
+def evaluate(
+    records: tuple[dict, ...],
+    analyzer: EnglishLinguisticTransfer,
+    *,
+    role_frames: PredicateRoleFrameLearner | None = None,
+    sense_disambiguator: SparseSenseDisambiguator | None = None,
+    sense_model_parameters: dict | None = None,
+    component_metadata: dict | None = None,
+) -> dict:
+    system = SharedSemanticSystemV1(
+        analyzer,
+        role_frames=role_frames,
+        sense_disambiguator=sense_disambiguator,
+        sense_model_parameters=sense_model_parameters,
+    )
     reasoner = PassageQuestionReasonerV1()
     predictions: dict[str, PassageAnswer] = {}
     documents = {}
@@ -281,6 +297,11 @@ def evaluate(records: tuple[dict, ...], analyzer: EnglishLinguisticTransfer) -> 
     report = score_predictions(records, predictions, documents)
     report["split"] = records[0]["split"]
     report["analyzer"] = "caller-supplied compact EnglishLinguisticTransfer"
+    report["semantic_components"] = component_metadata or {
+        "wordnet_graph_loaded": analyzer.graph is not None,
+        "predicate_role_frames_loaded": role_frames is not None,
+        "semcor_sense_model_loaded": sense_disambiguator is not None,
+    }
     return report
 
 
@@ -290,6 +311,9 @@ def main() -> None:
     parser.add_argument("--human-authored-jsonl", type=Path, required=True)
     parser.add_argument("--split", choices=sorted(SPLITS), default="validation")
     parser.add_argument("--confirm-test", action="store_true")
+    parser.add_argument("--wordnet", type=Path)
+    parser.add_argument("--role-frame-model", type=Path)
+    parser.add_argument("--sense-model", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     if args.split == "test" and not args.confirm_test:
@@ -297,7 +321,57 @@ def main() -> None:
     records = read_records(args.human_authored_jsonl, expected_split=args.split)
     payload = json.loads(args.compact_model.read_text(encoding="utf-8"))
     analyzer = EnglishLinguisticTransfer.from_compact_dict(payload)
-    report = evaluate(records, analyzer)
+    component_paths = (args.wordnet, args.role_frame_model, args.sense_model)
+    if any(path is not None for path in component_paths) and not all(
+        path is not None for path in component_paths
+    ):
+        parser.error("--wordnet, --role-frame-model and --sense-model must be supplied together")
+    role_frames = None
+    sense_disambiguator = None
+    sense_parameters = None
+    component_metadata = None
+    if all(path is not None for path in component_paths):
+        graph = WordNetLexicalGraph.from_gwn_lmf(
+            args.wordnet, expected_version="2026"
+        )
+        integrity = graph.integrity_report()
+        if integrity["senses_missing_synset"] or integrity["synset_relations_missing_target"]:
+            raise ValueError("Open English WordNet failed graph integrity validation")
+        analyzer.graph = graph
+        role_payload = json.loads(args.role_frame_model.read_text(encoding="utf-8"))
+        role_frames = PredicateRoleFrameLearner.from_compact_dict(role_payload)
+        sense_bundle = json.loads(args.sense_model.read_text(encoding="utf-8"))
+        if sense_bundle.get("schema") != "WISE.SemCorSenseModelBundle.v1":
+            raise ValueError("unsupported SemCor sense model bundle")
+        if sense_bundle.get("wordnet_release") != graph.version:
+            raise ValueError("SemCor model and WordNet release do not match")
+        if (sense_bundle.get("training_split") != "SemCor train documents"
+                or sense_bundle.get("selection_split") != "SemCor development documents"
+                or sense_bundle.get("test_documents_used_for_training_or_selection") != 0):
+            raise ValueError("SemCor model provenance or split policy is invalid")
+        sense_disambiguator = SparseSenseDisambiguator.from_compact_dict(
+            sense_bundle.get("model")
+        )
+        sense_parameters = sense_bundle.get("selected_parameters")
+        if not isinstance(sense_parameters, dict):
+            raise ValueError("SemCor model bundle is missing selected scoring parameters")
+        component_metadata = {
+            "wordnet_graph_loaded": True,
+            "wordnet_release": graph.version,
+            "predicate_role_frames_loaded": True,
+            "role_frame_training_documents": role_payload["training_documents"],
+            "semcor_sense_model_loaded": True,
+            "semcor_training_split": sense_bundle["training_split"],
+            "semcor_selection_split": sense_bundle["selection_split"],
+            "semcor_training_examples": sense_bundle["fit_stats"].get("training_annotations_used", 0),
+            "sense_scoring_parameters_selected_on_development": True,
+        }
+    report = evaluate(
+        records, analyzer, role_frames=role_frames,
+        sense_disambiguator=sense_disambiguator,
+        sense_model_parameters=sense_parameters,
+        component_metadata=component_metadata,
+    )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n",
                            encoding="utf-8")
