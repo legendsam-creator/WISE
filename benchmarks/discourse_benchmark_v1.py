@@ -1663,6 +1663,10 @@ def evaluate_split(
     clause_counts = Counter()
     clause_gold_by_relation: Counter[str] = Counter()
     clause_predicted_by_relation: Counter[str] = Counter()
+    clause_tp_by_relation: Counter[str] = Counter()
+    clause_fp_by_relation: Counter[str] = Counter()
+    clause_fn_by_relation: Counter[str] = Counter()
+    clause_alignment_by_relation: dict[str, Counter[str]] = defaultdict(Counter)
     clause_error_counts: Counter[str] = Counter()
     clause_ignored_gold: Counter[str] = Counter()
     clause_gold_connectors: Counter[str] = Counter()
@@ -1706,6 +1710,15 @@ def evaluate_split(
             clause_counts[name] += int(report["clauses"].get(name, 0))
         clause_gold_by_relation.update(report["clauses"].get("gold_edges_by_relation", {}))
         clause_predicted_by_relation.update(report["clauses"].get("predicted_edges_by_relation", {}))
+        for relation, metrics in report["clauses"].get("by_relation", {}).items():
+            clause_tp_by_relation[relation] += int(metrics.get("true_positive", 0))
+            clause_fp_by_relation[relation] += int(metrics.get("false_positive", 0))
+            clause_fn_by_relation[relation] += int(metrics.get("false_negative", 0))
+        for relation, metrics in report["clauses"].get("event_alignment_by_relation", {}).items():
+            clause_alignment_by_relation[relation].update({
+                key: int(metrics.get(key, 0))
+                for key in ("gold_edges", "matrix_aligned", "embedded_aligned", "both_aligned")
+            })
         clause_error_counts.update(report["clauses"].get("error_counts", {}))
         clause_ignored_gold.update(
             report["clauses"].get("unsupported_or_unalignable_gold_edges_by_relation", {})
@@ -1852,7 +1865,27 @@ def evaluate_split(
         clause_counts["false_positive"],
         clause_counts["false_negative"],
     )
+    clause_relations = sorted(
+        set(clause_gold_by_relation) | set(clause_predicted_by_relation)
+    )
     clauses_summary.update({
+        "by_relation": {
+            relation: _metric(
+                clause_tp_by_relation[relation],
+                clause_fp_by_relation[relation],
+                clause_fn_by_relation[relation],
+            )
+            for relation in clause_relations
+        },
+        "event_alignment_by_relation": {
+            relation: {
+                **dict(counts),
+                "both_aligned_coverage": round(
+                    counts["both_aligned"] / counts["gold_edges"], 4
+                ) if counts["gold_edges"] else 0.0,
+            }
+            for relation, counts in sorted(clause_alignment_by_relation.items())
+        },
         "gold_event_to_event_clause_edges": clause_counts["gold_event_to_event_clause_edges"],
         "predicted_clause_edges": clause_counts["predicted_clause_edges"],
         "unalignable_predicted_edges": clause_counts["unalignable_predicted_edges"],
