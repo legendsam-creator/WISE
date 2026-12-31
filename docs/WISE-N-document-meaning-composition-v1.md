@@ -48,16 +48,19 @@ each utterance:
 - `gold_clauses`: predicate span and clause relation.
 - `speech_act`: human annotation for the utterance.
 
-The report separates seen/unseen predicate clause attachment, coreference
-precision/recall, multi-antecedent candidate recall, anaphor candidate coverage
-(abstention), and speech-act accuracy. It exports aggregate counts only.
+The report separates all-edge and pronominal coreference precision/recall,
+multi-target ambiguity, pronominal candidate coverage/abstention, prior/same/
+future-sentence errors, cross-paragraph links, bridging exclusions, and
+speech-act accuracy. Clause metrics are explicitly not applicable when the
+source supplies no clause-relation gold labels. It exports aggregate counts
+only. GUM's RST and shallow discourse-relation layers are not yet evaluated.
 
-The GUM test-only import now provides a third-party human-annotated source for
-paragraph boundaries, coreference clusters, and sentence speech-act labels.
-The GUM evaluation workflow has been added but its first end-to-end run is still
-pending. Do not report a GUM score until that workflow completes successfully.
-Do not treat unit fixtures or MASC predicate/dependency labels as coreference
-labels.
+The GUM test-only import provides explicit WebAnno coreference relation targets,
+TEI paragraph boundaries, and sentence speech-act labels. Coreference links
+are taken from the annotation target references, not reconstructed from nearest
+mention order or Wikification identity. Bridging and split relations are counted
+separately and excluded from coreference scoring. Do not treat unit fixtures or
+MASC predicate/dependency labels as coreference labels.
 
 ## Human-annotated evaluation sources
 
@@ -67,12 +70,15 @@ partition. The loader reads the WebAnno TSV3 referent/coreference annotations
 and TEI sentence/paragraph/speech-act structure. It never uses GUM train or
 development documents.
 
-Only genres with clearly stated commercial-compatible source licenses are
-included: academic (CC-BY-4.0), biography (CC-BY-SA-3.0), court
-(CC-BY-4.0), interview/news (CC-BY-2.5), and voyage (CC-BY-SA-3.0).
-Non-commercial genres, including Reddit, essays, fiction, letters, podcasts,
-and WikiHow, are excluded. The raw test JSONL is transient and is not uploaded;
-only aggregate metrics are retained.
+Only five genres with explicit CC-BY source-license statements on the GUM
+license page are included: academic articles, Wikipedia biographies, Wikimedia
+interviews/news, and Wikivoyage. Courtroom documents are excluded from this
+run because the source documentation says only some courtroom oral arguments
+are public domain; this requires per-document verification. Non-commercial
+genres, including essays, fiction, and WikiHow, and Reddit data are excluded.
+The pinned V12.2.0 test partition contributes ten documents across the five
+included genres. The raw test JSONL is transient and is not uploaded; only
+aggregate metrics are retained.
 
 MASC remains the source for the existing held-out sentence-level dependency
 and predicate-argument evaluation. Its current documentation marks the full
