@@ -187,6 +187,7 @@ class GrammarChartParser:
         self.documents = set()
         self.rules = ()
         self.binary = {}
+        self.binary_by_left = {}
         self.unary = {}
         self.start_counts = Counter()
         self.start_total = 0
@@ -369,6 +370,13 @@ class GrammarChartParser:
             key: tuple(sorted(values, key=lambda rule: rule.rule_id))
             for key, values in unary.items()
         }
+        binary_by_left = defaultdict(set)
+        for left_symbol, right_symbol in self.binary:
+            binary_by_left[left_symbol].add(right_symbol)
+        self.binary_by_left = {
+            symbol: tuple(sorted(right_symbols))
+            for symbol, right_symbols in binary_by_left.items()
+        }
         self.fitted = bool(self.rules) and bool(self.start_rules) and bool(self.reachable_rule_ids)
         return self
 
@@ -514,7 +522,10 @@ class GrammarChartParser:
                                 break
                             # Probe only symbols actually present in the right
                             # chart cell; do not scan every grammar continuation.
-                            for right_symbol, right_alternatives in tuple(right_cell.items()):
+                            for right_symbol in self.binary_by_left.get(left_symbol, ()):
+                                right_alternatives = right_cell.get(right_symbol, ())
+                                if not right_alternatives:
+                                    continue
                                 rules = self.binary.get((left_symbol, right_symbol), ())
                                 if not rules:
                                     continue
@@ -690,28 +701,39 @@ class GrammarChartParser:
                     if not left_cell or not right_cell:
                         continue
                     for left_symbol, left_states in tuple(left_cell.items()):
-                        for right_symbol, right_states in tuple(right_cell.items()):
+                        for right_symbol in self.binary_by_left.get(left_symbol, ()):
+                            right_states = right_cell.get(right_symbol)
+                            if not right_states:
+                                continue
                             rules = self.binary.get((left_symbol, right_symbol), ())
                             if not rules:
                                 continue
-                            for left in tuple(left_states.values()):
-                                for right in tuple(right_states.values()):
-                                    for rule in rules:
-                                        item = Alternative(
-                                            new_id(), rule.lhs, start, end,
-                                            left.score + right.score
-                                            + self.grammar_weight
-                                            * math.log(max(rule.probability, 1e-12)),
-                                            rule.rule_id, split,
-                                            left.alternative_id, right.alternative_id,
-                                            left=left, right=right,
-                                            head_index=(
-                                                right.head_index
-                                                if rule.head_side == "right"
-                                                else left.head_index
-                                            ),
-                                        )
-                                        add_best(item)
+                            left_values = tuple(left_states.values())
+                            right_values = tuple(right_states.values())
+                            best_left = max(left_values, key=lambda item: item.score)
+                            best_right = max(right_values, key=lambda item: item.score)
+                            for rule in rules:
+                                grammar_score = self.grammar_weight * math.log(
+                                    max(rule.probability, 1e-12)
+                                )
+                                if rule.head_side == "right":
+                                    pairs = ((best_left, right) for right in right_values)
+                                else:
+                                    pairs = ((left, best_right) for left in left_values)
+                                for left, right in pairs:
+                                    item = Alternative(
+                                        new_id(), rule.lhs, start, end,
+                                        left.score + right.score + grammar_score,
+                                        rule.rule_id, split,
+                                        left.alternative_id, right.alternative_id,
+                                        left=left, right=right,
+                                        head_index=(
+                                            right.head_index
+                                            if rule.head_side == "right"
+                                            else left.head_index
+                                        ),
+                                    )
+                                    add_best(item)
                 unary_close(start, end)
 
         root_items = []
@@ -779,6 +801,7 @@ class GrammarChartParser:
             "root_reachable_symbol_count": len(self.reachable_symbols),
             "root_reachable_rule_count": len(self.reachable_rule_ids),
             "root_unreachable_rule_count": len(self.rules) - len(self.reachable_rule_ids),
+            "binary_left_index_symbols": len(self.binary_by_left),
             "root_reachable_lexical_pos": sorted(
                 symbol for symbol in self.reachable_symbols if symbol in POS
             ),

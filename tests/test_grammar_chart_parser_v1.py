@@ -55,7 +55,14 @@ def test_viterbi_best_parse_matches_exhaustive_chart_best_parse():
     assert exhaustive.complete
     assert viterbi.complete
     assert viterbi.best_spans() == exhaustive.best_spans()
-    assert viterbi.roots
+    exhaustive_by_id = {
+        item.alternative_id: item for item in exhaustive.alternatives
+    }
+    viterbi_by_id = {item.alternative_id: item for item in viterbi.alternatives}
+    assert exhaustive.roots and viterbi.roots
+    assert exhaustive_by_id[exhaustive.roots[0]].score == pytest.approx(
+        viterbi_by_id[viterbi.roots[0]].score
+    )
     assert not viterbi.truncated
 
 
