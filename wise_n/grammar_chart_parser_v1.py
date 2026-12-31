@@ -32,12 +32,25 @@ def upos(value: str) -> str:
     if tag in {".", ",", ":", "''", "-LRB-", "-RRB-", "#", "$"}: return "PUNCT"
     return "X"
 
+def base_category(symbol: str) -> str:
+    """Remove the grammatical-function annotation from a phrase symbol."""
+    return symbol.split("|", 1)[0]
+
+
 def category(tag: str, relation: str, root: bool) -> str:
-    rel = relation.split(":", 1)[0].casefold()
-    if root: return "S" if tag in {"VERB", "AUX"} else "FRAG"
-    if rel in CLAUSAL or relation.casefold() == "parataxis": return "S"
-    return {"NOUN":"NP","PROPN":"NP","PRON":"NP","VERB":"VP","AUX":"VP",
-            "ADJ":"ADJP","ADV":"ADVP","ADP":"PP"}.get(tag, "FRAG")
+    rel = (relation or "dep").casefold()
+    rel_base = rel.split(":", 1)[0]
+    if root:
+        return "S" if tag in {"VERB", "AUX"} else "FRAG"
+    if rel_base in CLAUSAL or rel == "parataxis":
+        base = "S"
+    else:
+        base = {"NOUN":"NP","PROPN":"NP","PRON":"NP","VERB":"VP","AUX":"VP",
+                "ADJ":"ADJP","ADV":"ADVP","ADP":"PP"}.get(tag, "FRAG")
+    # Keep the dependent's grammatical function in the nonterminal. This is
+    # what lets the chart retain ccomp/xcomp/acl/advcl/conj and argument
+    # attachment alternatives rather than collapsing them into bare NP/VP/S.
+    return f"{base}|{rel}"
 
 def ident(*parts: object) -> str:
     return hashlib.sha256(repr(parts).encode("utf-8")).hexdigest()[:20]
@@ -49,6 +62,7 @@ class Rule:
     rhs: tuple[str, ...]
     count: int
     probability: float
+    head_side: str = "left"
 
 @dataclass(frozen=True)
 class Alternative:
@@ -65,6 +79,8 @@ class Alternative:
     # Direct child references preserve derivations after chart-cell pruning.
     left: "Alternative | None" = field(default=None, compare=False, repr=False)
     right: "Alternative | None" = field(default=None, compare=False, repr=False)
+    # Lexical head position propagated through the induced head-percolation rule.
+    head_index: int | None = None
 
 @dataclass(frozen=True)
 class PackedForest:
@@ -79,7 +95,7 @@ class PackedForest:
 
     def spans(self) -> frozenset[tuple[int, int, str]]:
         """Union of phrase spans across every retained derivation."""
-        return frozenset((a.start, a.end, a.symbol) for a in self.alternatives
+        return frozenset((a.start, a.end, base_category(a.symbol)) for a in self.alternatives
                          if a.symbol not in POS and not a.symbol.startswith("@"))
 
     def best_spans(self) -> frozenset[tuple[int, int, str]]:
@@ -94,7 +110,7 @@ class PackedForest:
                 return
             visited.add(item.alternative_id)
             if item.symbol not in POS and not item.symbol.startswith("@"):
-                spans.add((item.start, item.end, item.symbol))
+                spans.add((item.start, item.end, base_category(item.symbol)))
             visit(item.left or by_id.get(item.left_id))
             visit(item.right or by_id.get(item.right_id))
         visit(by_id.get(self.roots[0]))
@@ -146,15 +162,31 @@ class GrammarChartParser:
         self.fitted = False
 
     @staticmethod
-    def _binarize(lhs: str, rhs: tuple[str, ...]):
-        if len(rhs) <= 2: return ((lhs, rhs),)
+    def _binarize(lhs: str, rhs: tuple[str, ...], head_position: int):
+        """Binarize while preserving the source tree's lexical-head direction."""
+        if not rhs or not 0 <= head_position < len(rhs):
+            raise ValueError("production head position is outside the RHS")
+        if len(rhs) == 1:
+            return ((lhs, rhs, "left"),)
+        if len(rhs) == 2:
+            return ((lhs, rhs, "left" if head_position == 0 else "right"),)
         result, current = [], rhs[0]
-        for i in range(1, len(rhs)-1):
+        for i in range(1, len(rhs) - 1):
             suffix = rhs[i:]
             intermediate = "@" + lhs + ":" + ident(*suffix)
-            result.append((intermediate, (current, suffix[0])))
+            # If the real lexical head is still in a later suffix, the
+            # intermediate node uses a temporary left head; the final
+            # production will select the branch that actually contains it.
+            if head_position == i:
+                head_side = "right"
+            else:
+                head_side = "left"
+            result.append((intermediate, (current, suffix[0]), head_side))
             current = intermediate
-        result.append((lhs, (current, rhs[-1])))
+        result.append((
+            lhs, (current, rhs[-1]),
+            "left" if head_position < len(rhs) - 1 else "right",
+        ))
         return tuple(result)
 
     def fit(self, sentences: Sequence[object], allowed_split: str = "train"):
@@ -184,21 +216,39 @@ class GrammarChartParser:
                 return memo[node]
             for node in range(len(words)):
                 positions = visit(node)
-                if not positions or positions[-1]-positions[0]+1 != len(positions): continue
+                if not positions or positions[-1]-positions[0]+1 != len(positions):
+                    continue
                 rel = "root" if node in roots else sentence.dependency_relations[node]
                 lhs = category(tags[node], rel, node in roots)
-                parts = [(visit(ch)[0], category(tags[ch], sentence.dependency_relations[ch], False))
-                         for ch in children[node]
-                         if visit(ch)[-1]-visit(ch)[0]+1 == len(visit(ch))]
-                parts.append((node, tags[node]))
-                rhs = tuple(sym for _, sym in sorted(parts))
-                for rule_lhs, rule_rhs in self._binarize(lhs, rhs):
-                    self.counts[(rule_lhs, rule_rhs)] += 1
+                parts = [
+                    (
+                        visit(child)[0],
+                        category(tags[child], sentence.dependency_relations[child], False),
+                        False,
+                    )
+                    for child in children[node]
+                    if visit(child)[-1] - visit(child)[0] + 1 == len(visit(child))
+                ]
+                parts.append((node, tags[node], True))
+                ordered_parts = sorted(parts, key=lambda item: item[0])
+                rhs = tuple(symbol for _start, symbol, _is_head in ordered_parts)
+                head_position = next(
+                    index for index, item in enumerate(ordered_parts) if item[2]
+                )
+                for rule_lhs, rule_rhs, head_side in self._binarize(
+                    lhs, rhs, head_position
+                ):
+                    self.counts[(rule_lhs, rule_rhs, head_side)] += 1
                     self.lhs_counts[rule_lhs] += 1
         built = []
-        for (lhs, rhs), count in self.counts.items():
-            built.append(Rule("r-"+ident(lhs, rhs), lhs, rhs, count, count/self.lhs_counts[lhs]))
-        self.rules = tuple(sorted(built, key=lambda r:(r.lhs,r.rhs)))
+        for (lhs, rhs, head_side), count in self.counts.items():
+            built.append(Rule(
+                "r-" + ident(lhs, rhs, head_side), lhs, rhs, count,
+                count / self.lhs_counts[lhs], head_side,
+            ))
+        self.rules = tuple(sorted(
+            built, key=lambda rule: (rule.lhs, rule.rhs, rule.head_side)
+        ))
         binary, unary = defaultdict(list), defaultdict(list)
         for rule in self.rules:
             if len(rule.rhs) == 2: binary[rule.rhs].append(rule)
@@ -302,7 +352,7 @@ class GrammarChartParser:
                 if prob <= 0 or prob > 1: continue
                 add(Alternative(new_id("l"), tag, i, i + 1,
                     self.lexical_weight * math.log(max(float(prob), 1e-12)),
-                    "LEX", pos_tag=tag))
+                    "LEX", pos_tag=tag, head_index=i))
                 if budget_exhausted:
                     break
             unary_close(i, i + 1)
@@ -344,6 +394,11 @@ class GrammarChartParser:
                                                 rule.rule_id, split,
                                                 left.alternative_id, right.alternative_id,
                                                 left=left, right=right,
+                                                head_index=(
+                                                    right.head_index
+                                                    if rule.head_side == "right"
+                                                    else left.head_index
+                                                ),
                                             )
                                             add(item)
                                             if budget_exhausted:
@@ -426,7 +481,10 @@ def projected_gold_spans(sentence) -> frozenset[tuple[int,int,str]]:
         positions=visit(node)
         if not positions or positions[-1]-positions[0]+1 != len(positions): continue
         rel="root" if node in roots else sentence.dependency_relations[node]
-        spans.add((positions[0],positions[-1]+1,category(upos(sentence.pos[node]),rel,node in roots)))
+        spans.add((
+            positions[0], positions[-1] + 1,
+            base_category(category(upos(sentence.pos[node]), rel, node in roots)),
+        ))
     return frozenset(spans)
 
 
