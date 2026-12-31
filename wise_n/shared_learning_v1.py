@@ -438,6 +438,7 @@ class MASCPropBankRoleLearningAdapter(PredicateRoleLearningAdapter):
                 "coverage": hierarchical_answered / total if total else 0.0,
                 "selective_accuracy": hierarchical_correct / hierarchical_answered if hierarchical_answered else 0.0,
                 "joint_baseline": {
+                    "examples": total,
                     "answered": joint_answered, "correct": joint_correct,
                     "accuracy": joint_correct / total if total else 0.0,
                     "coverage": joint_answered / total if total else 0.0,
