@@ -33,6 +33,3 @@ participant_in(E, M) :- semantic_role(E, M, R).
 recorded_grammatical_role(E, M, R) :- grammatical_role(E, M, R).
 recorded_semantic_role(E, M, R) :- semantic_role(E, M, R).
 
-% A demonstrated category chain can support a conservative inheritable property.
-alive(X) :- is_a(X, living).
-needs(X, water) :- alive(X).
