@@ -1030,6 +1030,33 @@ def _map_event_tokens(meaning, tokens) -> dict[str, tuple[int, int]]:
             if token.start >= 0 and token.end > token.start
             and token.start < mention.end and token.end > mention.start
         ]
+        verbal = [
+            token for token in overlapping
+            if str(getattr(token, "upos", "")).upper() in {"VERB", "AUX"}
+        ]
+        if verbal:
+            overlapping = verbal
+        elif not overlapping:
+            lemma = str(predicate.lemma or "").casefold()
+            candidates = [
+                token for token in tokens
+                if token.start >= 0 and token.end > token.start
+                and str(getattr(token, "upos", "")).upper() in {"VERB", "AUX"}
+                and str(getattr(token, "lemma", "")).casefold() == lemma
+            ]
+            candidates.sort(key=lambda item: (
+                abs(item.start - mention.start),
+                abs(item.end - mention.end),
+                int(getattr(item, "index", 0)),
+            ))
+            if candidates:
+                first_distance = abs(candidates[0].start - mention.start)
+                second_distance = (
+                    abs(candidates[1].start - mention.start)
+                    if len(candidates) > 1 else None
+                )
+                if second_distance is None or second_distance - first_distance >= 2:
+                    overlapping = candidates[:1]
         if overlapping:
             token = min(
                 overlapping,
