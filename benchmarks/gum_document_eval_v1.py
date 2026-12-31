@@ -195,11 +195,21 @@ def document_record(gum_root: Path, document_id: str) -> dict:
         source_index = mention["utterance_index"]
         source_start, source_end = mention["span"]
         source_key = (source_index, source_start, source_end)
-        for antecedent in cluster_mentions[mention["cluster"]]:
+        earlier_mentions = [
+            antecedent for antecedent in cluster_mentions[mention["cluster"]]
+            if (antecedent["utterance_index"], *antecedent["span"]) < source_key
+        ]
+        if earlier_mentions:
+            # Any earlier cluster mention is a valid antecedent in principle,
+            # but direct-link evaluation uses the nearest prior mention so the
+            # gold set does not grow without bound for long entity chains.
+            antecedent = max(
+                earlier_mentions,
+                key=lambda item: (item["utterance_index"], item["span"][0], item["span"][1]),
+            )
             target_index = antecedent["utterance_index"]
             target_start, target_end = antecedent["span"]
-            if (target_index, target_start, target_end) < source_key:
-                gold_by_source[source_key].add((target_index, target_start, target_end))
+            gold_by_source[source_key].add((target_index, target_start, target_end))
 
     for (source_index, source_start, source_end), antecedents in sorted(gold_by_source.items()):
         if not antecedents:
