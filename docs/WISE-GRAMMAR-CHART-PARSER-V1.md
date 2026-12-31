@@ -13,9 +13,15 @@
 - Variable-length productions are binarized and parsed with a CKY chart.
 - Lexical POS alternatives are retained; unseen forms receive bounded
   corpus-prior POS alternatives instead of a forced single tag.
-- Each chart cell retains up to K alternatives per nonterminal. The result
-  exposes both the best derivation and the union of spans across the packed
-  forest, with an explicit truncation flag.
+- Each chart cell retains up to K alternatives per nonterminal, and a global
+  `max_chart_items` budget (default 250,000) caps every admitted packed node,
+  including nodes later evicted from a cell but still referenced by a parent.
+  Structural duplicate checks avoid repeated recursive-repr hashing; parse-local
+  compact IDs replace SHA-256 construction for every alternative. Direct child
+  references preserve derivations after cell pruning. Complete forests expose
+  only nodes reachable from retained roots; when no complete root exists,
+  partial chart evidence remains available for high-recall candidate generation.
+  The truncation flag reports either per-cell pruning or global-budget exhaustion.
 - Transfer-analysis POS hypotheses can be combined with grammar lexical
   alternatives through `parse_transfer`.
 - A separate coreference candidate generator uses chart-derived NP spans and
@@ -54,8 +60,10 @@ annotations must be acquired, split by document, and evaluated independently.
   annotation limitations.
 - The parser currently scores phrase-span recovery. Predicate/argument
   attachment and coreference need their own metrics and source-aligned gold.
-- Top-K pruning is explicit; oracle coverage must always be reported alongside
-  best-parse metrics so a narrow beam cannot hide alternatives.
+- Per-cell top-K pruning and the global packed-node budget are explicit. Oracle
+  coverage must always be reported alongside best-parse metrics so a narrow
+  beam or exhausted budget cannot hide lost alternatives. The parser summary
+  records the configured global node budget; every result marks truncation.
 - No test-set errors may be used to update grammar rules or thresholds. Rule
   changes must be justified using training/development documents, followed by
   one independent test evaluation.
