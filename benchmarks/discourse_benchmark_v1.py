@@ -1199,8 +1199,60 @@ def _evaluate_clause_links(
             event_id: gold_spans.get(span)
             for event_id, span in event_spans.items()
         }
+        sentence_meaning = meaning_by_sentence[sentence.sentence_id][0]
+        mention_by_id = {
+            item.mention_id: item for item in sentence_meaning.mentions
+        }
+
+        def nominal_head_token_id(mention_id: str) -> int | None:
+            mention = mention_by_id.get(mention_id)
+            if mention is None:
+                return None
+            head_start = (
+                mention.head_start
+                if getattr(mention, "head_start", None) is not None
+                else mention.start
+            )
+            head_end = (
+                mention.head_end
+                if getattr(mention, "head_end", None) is not None
+                else mention.end
+            )
+            exact = gold_spans.get((int(head_start), int(head_end)))
+            if exact is not None:
+                return exact
+            overlapping = [
+                item for item in sentence.tokens
+                if int(item.start) < int(head_end)
+                and int(item.end) > int(head_start)
+                and item.upos in {"NOUN", "PROPN", "PRON"}
+            ]
+            if overlapping:
+                return max(overlapping, key=lambda item: (
+                    int(item.start), int(item.end), int(item.token_id)
+                )).token_id
+            contained_nominals = [
+                item for item in sentence.tokens
+                if int(mention.start) <= int(item.start)
+                and int(item.end) <= int(mention.end)
+                and item.upos in {"NOUN", "PROPN", "PRON"}
+            ]
+            if contained_nominals:
+                return max(contained_nominals, key=lambda item: (
+                    int(item.start), int(item.end), int(item.token_id)
+                )).token_id
+            return None
+
+        nominal_head_by_link = {
+            link.link_id: nominal_head_token_id(link.source_mention_id)
+            for link in document_clause_links
+            if getattr(link, "source_mention_id", None) is not None
+        }
         aligned_event_token_ids = {
             token_id for token_id in pred_event_tokens.values()
+            if token_id is not None
+        } | {
+            token_id for token_id in nominal_head_by_link.values()
             if token_id is not None
         }
         for edge in gold_edges:
@@ -1232,13 +1284,15 @@ def _evaluate_clause_links(
         predicted_marker_by_edge: dict[tuple[int, int, str], str] = {}
         predicted_link_by_edge: dict[tuple[int, int, str], object] = {}
         for link in document_clause_links:
-            if (
-                link.source_event_id not in pred_event_tokens
-                or link.target_event_id not in pred_event_tokens
-            ):
+            if link.target_event_id not in pred_event_tokens:
                 continue
-            head_id = pred_event_tokens.get(link.source_event_id)
             child_id = pred_event_tokens.get(link.target_event_id)
+            if getattr(link, "source_mention_id", None) is not None:
+                head_id = nominal_head_by_link.get(link.link_id)
+            else:
+                if link.source_event_id not in pred_event_tokens:
+                    continue
+                head_id = pred_event_tokens.get(link.source_event_id)
             relation = {
                 "conditional_clause_candidate": "advcl",
                 "causal_clause_candidate": "advcl",
@@ -1253,6 +1307,7 @@ def _evaluate_clause_links(
                 "controlled_adverbial_participle_candidate": "advcl",
                 "coordinate_clause_candidate": "conj",
                 "relative_clause_candidate": "acl",
+                "nominal_acl_candidate": "acl",
                 "paratactic_clause_candidate": "parataxis",
                 "clausal_subject_candidate": "csubj",
             }.get(link.relation)
