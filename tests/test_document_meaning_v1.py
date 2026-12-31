@@ -221,3 +221,58 @@ def test_document_preserves_salient_cross_paragraph_focus_candidates():
     ruth_link = next(item for item in links if item.target_mention_id == "m-ruth")
     assert "focus=paragraph_memory" in evidence[ruth_link.evidence_ids[0]]
     assert all(item.status == "candidate" for item in links)
+
+
+def test_document_adds_candidate_only_cataphora_across_an_overt_clause_boundary():
+    text = "Before she spoke, Mary left."
+    mentions = (
+        _mention("m-she", "she", 7, 10),
+        _mention("m-spoke", "spoke", 11, 16, "predicate"),
+        _mention("m-mary", "Mary", 18, 22),
+        _mention("m-left", "left", 23, 27, "predicate"),
+    )
+    predicates = (
+        PredicateNode("p-speak", "speak", mention_id="m-spoke"),
+        PredicateNode("p-leave", "leave", mention_id="m-left"),
+    )
+    events = (
+        EventFrame("e-speak", "p-speak", (
+            RoleAssignment("m-she", "Agent", "nsubj"),
+        )),
+        EventFrame("e-leave", "p-leave", (
+            RoleAssignment("m-mary", "Agent", "nsubj"),
+        )),
+    )
+    meaning = _utterance("u1", text, mentions, predicates, events)
+    document = compose_document((meaning,))
+
+    links = [
+        item for item in document.discourse_references
+        if item.source_mention_id == "m-she"
+    ]
+    assert len(links) == 1
+    assert links[0].target_mention_id == "m-mary"
+    assert links[0].relation == "cataphora_candidate"
+    assert links[0].status == "candidate"
+    evidence = {item.evidence_id: item.value for item in document.evidence}
+    assert "direction=future" in evidence[links[0].evidence_ids[0]]
+    assert not document.executable
+
+
+def test_document_does_not_guess_cataphora_without_clause_boundary_and_subject_evidence():
+    text = "She met Mary."
+    mentions = (
+        _mention("m-she", "She", 0, 3),
+        _mention("m-met", "met", 4, 7, "predicate"),
+        _mention("m-mary", "Mary", 8, 12),
+    )
+    predicates = (PredicateNode("p-meet", "meet", mention_id="m-met"),)
+    events = (EventFrame("e-meet", "p-meet", (
+        RoleAssignment("m-she", "Agent", "nsubj"),
+        RoleAssignment("m-mary", "Patient", "obj"),
+    )),)
+    meaning = _utterance("u1", text, mentions, predicates, events)
+    document = compose_document((meaning,))
+
+    assert document.discourse_references == ()
+    assert any(item.kind == "unresolved_anaphora" for item in document.evidence)
