@@ -7,6 +7,7 @@ callers supply a WISE PreparedSentence or a validated UtteranceMeaning.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from math import isfinite
 from typing import Iterable
 
 from .utterance_meaning_adapter_v1 import (
@@ -52,13 +53,18 @@ class CompactSymbolicReasoner:
         max_rule_matches: int = 20_000,
         minimum_argument_confidence: float = DEFAULT_ARGUMENT_CONFIDENCE,
     ) -> None:
+        if (
+            isinstance(minimum_argument_confidence, bool)
+            or not isinstance(minimum_argument_confidence, (int, float))
+            or not isfinite(float(minimum_argument_confidence))
+            or not 0.0 <= float(minimum_argument_confidence) <= 1.0
+        ):
+            raise ValueError("minimum_argument_confidence must be a finite number between 0 and 1")
         self.reasoner = UtteranceRuleReasoner(
             max_facts=max_facts,
             max_rule_matches=max_rule_matches,
         )
         self.minimum_argument_confidence = float(minimum_argument_confidence)
-        if not 0.0 <= self.minimum_argument_confidence <= 1.0:
-            raise ValueError("minimum_argument_confidence must be between 0 and 1")
 
     def reason_meaning(self, meaning: UtteranceMeaning) -> CompactSymbolicAnalysis:
         """Reason over a validated meaning graph without mutating it."""
