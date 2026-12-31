@@ -1,0 +1,366 @@
+from dataclasses import dataclass
+from typing import Tuple
+
+import pytest
+
+from wise_n.connection_learning_v18 import ConceptProfile
+from wise_n.linguistic_connection_v18 import (
+    AlignedMention,
+    PreparedMention,
+    PreparedSentence,
+    SciERMention,
+    SciERRecord,
+)
+from wise_n.linguistic_transfer_v17 import (
+    ArgumentHypothesis,
+    LinguisticTransferAnalysis,
+    TransferToken,
+)
+from wise_n.utterance_meaning_adapter_v1 import (
+    adapt_prepared_sentence,
+    adapt_prepared_sentences,
+)
+
+
+@dataclass(frozen=True)
+class EvidenceAtom:
+    kind: str
+    value: str
+    source: str
+    confidence: float
+    document_id: str
+
+
+@dataclass(frozen=True)
+class ParticipantAnchor:
+    participant_id: str
+    label: str
+    categories: frozenset[str]
+
+
+@dataclass(frozen=True)
+class InterpretationView:
+    view_id: str
+    predicate_id: str
+    predicate_lemma: str
+    participant_ids: Tuple[str, str]
+    roles: Tuple[str, str]
+    evidence: tuple[EvidenceAtom, ...]
+
+
+@dataclass(frozen=True)
+class LenticularCase:
+    case_id: str
+    document_id: str
+    participants: Tuple[ParticipantAnchor, ParticipantAnchor]
+    views: tuple[InterpretationView, ...]
+
+
+def _prepared(sentence, mention_specs, arguments, *, doc="doc-1", sid="s-1"):
+    raw_tokens = []
+    cursor = 0
+    for index, word in enumerate(sentence.split()):
+        start = sentence.index(word, cursor)
+        end = start + len(word)
+        cursor = end
+        low = word.casefold().strip(".,!?")
+        pos = (
+            "VERB" if low in {
+                "gave", "given", "study", "publish", "improve", "evaluate",
+                "reviewed", "is", "was",
+            } else "AUX" if low in {"is", "was", "were", "be"} else
+            "CCONJ" if low in {"and", "while"} else
+            "ADP" if low in {"by", "to", "for", "with"} else
+            "DET" if low in {"a", "an", "the"} else
+            "PROPN" if word[:1].isupper() else "NOUN"
+        )
+        lemma = {
+            "gave": "give", "given": "give", "was": "be",
+            "study": "study", "publish": "publish", "improve": "improve",
+            "evaluate": "evaluate", "reviewed": "review",
+        }.get(low, low)
+        raw_tokens.append(TransferToken(
+            index, word, lemma, pos, start, end, "unspecified", 0.96, 0.96
+        ))
+
+    raw_mentions = []
+    prepared_mentions = []
+    for index, (surface, entity_type, token_index) in enumerate(mention_specs):
+        token = raw_tokens[token_index]
+        mention = SciERMention(surface, entity_type, f"m{index}")
+        profile = ConceptProfile(
+            f"{doc}:{sid}:{mention.mention_id}",
+            surface,
+            frozenset({f"entity_type:{entity_type.casefold()}"}),
+            ("test_entity_type_evidence",),
+        )
+        aligned = AlignedMention(
+            mention, (token_index,), token.start, token.end, token_index
+        )
+        raw_mentions.append(mention)
+        prepared_mentions.append(PreparedMention(aligned, profile))
+
+    record = SciERRecord(doc, sid, sentence, tuple(raw_mentions), ())
+    analysis = LinguisticTransferAnalysis(
+        schema="WISE.LinguisticTransfer.v1",
+        text=sentence,
+        tokens=tuple(raw_tokens),
+        arguments=tuple(arguments),
+        features=(),
+        morphology_coverage=1.0,
+        pos_coverage=1.0,
+        semantic_grounding_coverage=0.0,
+    )
+    prepared = PreparedSentence(
+        record, analysis, tuple(prepared_mentions), (), {}
+    )
+    return prepared, raw_tokens, prepared_mentions
+
+
+def _argument(head, child, relation, confidence=0.91, source="test_ud", marker=None):
+    return ArgumentHypothesis(head, child, relation, confidence, source, marker)
+
+
+def _lse_case(prepared, left_profile, right_profile, predicate_head, views, *, name="pair"):
+    record = prepared.record
+    participants = (
+        ParticipantAnchor(left_profile.concept_id, left_profile.label, frozenset({"entity_type:person"})),
+        ParticipantAnchor(right_profile.concept_id, right_profile.label, frozenset({"entity_type:person"})),
+    )
+    raw_predicate_id = (
+        f"{record.document_id}:{record.sentence_id}:predicate:{predicate_head}"
+    )
+    fixed_views = tuple(
+        InterpretationView(
+            view_id=view_id,
+            predicate_id=raw_predicate_id,
+            predicate_lemma="give",
+            participant_ids=(participants[0].participant_id, participants[1].participant_id),
+            roles=roles,
+            evidence=(EvidenceAtom(
+                "test_view", view_id, "test_lse", 0.8, record.document_id
+            ),),
+        )
+        for view_id, roles in views
+    )
+    return LenticularCase(
+        f"{record.document_id}:{record.sentence_id}:{name}",
+        record.document_id,
+        participants,
+        fixed_views,
+    )
+
+
+def test_active_sentence_preserves_exact_spans_and_grammatical_roles():
+    sentence = "Ruth gave Ben a book."
+    prepared, _, _ = _prepared(
+        sentence,
+        [("Ruth", "Person", 0), ("Ben", "Person", 2), ("book", "Object", 4)],
+        [
+            _argument(1, 0, "nsubj"),
+            _argument(1, 2, "iobj"),
+            _argument(1, 4, "obj"),
+        ],
+    )
+
+    meaning = adapt_prepared_sentence(prepared)
+    mention_lookup = {item.mention_id: item for item in meaning.mentions}
+
+    assert meaning.text == sentence
+    assert len(meaning.predicates) == 1
+    assert meaning.predicates[0].lemma == "give"
+    event = meaning.events[0]
+    assert {
+        (item.grammatical_role, mention_lookup[item.mention_id].surface)
+        for item in event.participants
+    } == {("nsubj", "Ruth"), ("iobj", "Ben"), ("obj", "book")}
+    assert {item.semantic_role for item in event.participants} == {"unresolved"}
+    for mention in meaning.mentions:
+        assert sentence[mention.start:mention.end] == mention.surface
+    assert meaning.executable is False
+
+
+def test_passive_alternation_keeps_passive_grammar_unconverted_to_semantics():
+    sentence = "Book was given by Ruth to Ben."
+    prepared, _, _ = _prepared(
+        sentence,
+        [("Book", "Object", 0), ("Ruth", "Person", 4), ("Ben", "Person", 6)],
+        [
+            _argument(2, 0, "nsubj:pass"),
+            _argument(2, 4, "obl:agent", marker="by"),
+            _argument(2, 6, "obl", marker="to"),
+        ],
+    )
+
+    meaning = adapt_prepared_sentence(prepared)
+    event = meaning.events[0]
+    assert {item.grammatical_role for item in event.participants} == {
+        "nsubj:pass", "obl:agent", "obl"
+    }
+    assert all(item.semantic_role == "unresolved" for item in event.participants)
+    assert meaning.predicates[0].lemma == "give"
+
+
+def test_two_predicates_are_coexisting_events_not_interpretation_alternatives():
+    sentence = "Methods improve accuracy while researchers evaluate datasets."
+    prepared, _, _ = _prepared(
+        sentence,
+        [
+            ("Methods", "Method", 0),
+            ("accuracy", "Metric", 2),
+            ("researchers", "Person", 4),
+            ("datasets", "Dataset", 6),
+        ],
+        [
+            _argument(1, 0, "nsubj"),
+            _argument(1, 2, "obj"),
+            _argument(5, 4, "nsubj"),
+            _argument(5, 6, "obj"),
+        ],
+    )
+
+    meaning = adapt_prepared_sentence(prepared)
+    mention_lookup = {item.mention_id: item for item in meaning.mentions}
+    event_surfaces = [
+        {mention_lookup[item.mention_id].surface for item in event.participants}
+        for event in meaning.events
+    ]
+
+    assert {item.lemma for item in meaning.predicates} == {"improve", "evaluate"}
+    assert len(meaning.events) == 2
+    assert meaning.interpretation_groups == ()
+    assert {"Methods", "accuracy"} in event_surfaces
+    assert {"researchers", "datasets"} in event_surfaces
+    assert not any({"Methods", "datasets"}.issubset(surfaces) for surfaces in event_surfaces)
+
+
+def test_lse_alternatives_are_pair_scoped_and_keep_other_event_participants():
+    sentence = "Ruth gave Ben a book."
+    prepared, _, prepared_mentions = _prepared(
+        sentence,
+        [("Ruth", "Person", 0), ("Ben", "Person", 2), ("book", "Object", 4)],
+        [
+            _argument(1, 0, "nsubj"),
+            _argument(1, 2, "iobj"),
+            _argument(1, 4, "obj"),
+        ],
+    )
+    ruth_profile, ben_profile = (
+        prepared_mentions[0].profile, prepared_mentions[1].profile
+    )
+    forward = _lse_case(
+        prepared, ruth_profile, ben_profile, 1,
+        [("view-forward", ("nsubj", "iobj")), ("view-reversed", ("obj", "nsubj"))],
+        name="forward",
+    )
+    reverse = _lse_case(
+        prepared, ben_profile, ruth_profile, 1,
+        [("view-mirror", ("iobj", "nsubj"))],
+        name="reverse",
+    )
+
+    meaning = adapt_prepared_sentence(
+        prepared, lenticular_cases=(forward, reverse)
+    )
+    group = meaning.interpretation_groups[0]
+    alternatives = [
+        event for event in meaning.events if event.event_id in group.event_ids
+    ]
+    mention_lookup = {item.mention_id: item for item in meaning.mentions}
+
+    assert len(meaning.interpretation_groups) == 1
+    assert group.status == "ambiguous"
+    assert len(alternatives) == 2
+    for event in alternatives:
+        assert {
+            mention_lookup[item.mention_id].surface for item in event.participants
+        } == {"Ruth", "Ben", "book"}
+        assert all(item.semantic_role == "unresolved" for item in event.participants)
+
+
+def test_single_lse_view_adds_evidence_without_selecting_semantic_roles():
+    sentence = "Ruth gave Ben a book."
+    prepared, _, prepared_mentions = _prepared(
+        sentence,
+        [("Ruth", "Person", 0), ("Ben", "Person", 2), ("book", "Object", 4)],
+        [_argument(1, 0, "nsubj"), _argument(1, 2, "iobj"), _argument(1, 4, "obj")],
+    )
+    case = _lse_case(
+        prepared, prepared_mentions[0].profile, prepared_mentions[1].profile, 1,
+        [("one-view", ("nsubj", "iobj"))],
+    )
+
+    meaning = adapt_prepared_sentence(prepared, lenticular_cases=(case,))
+
+    assert meaning.interpretation_groups == ()
+    assert any(item.source == "test_lse" for item in meaning.evidence)
+    assert all(item.semantic_role == "unresolved" for event in meaning.events for item in event.participants)
+
+
+def test_unaligned_dependency_argument_is_retained_as_unresolved_mention():
+    sentence = "The team reviewed report."
+    prepared, _, _ = _prepared(
+        sentence,
+        [("team", "Organisation", 1)],
+        [_argument(2, 1, "nsubj"), _argument(2, 3, "obj")],
+    )
+
+    meaning = adapt_prepared_sentence(prepared)
+    report = next(item for item in meaning.mentions if item.surface == "report")
+
+    assert report.grounding_status == "unresolved"
+    assert report.entity_id is None
+    assert any(
+        participant.mention_id == report.mention_id
+        for participant in meaning.events[0].participants
+    )
+
+
+def test_lse_case_from_another_document_is_rejected():
+    sentence = "Ruth gave Ben a book."
+    prepared, _, prepared_mentions = _prepared(
+        sentence,
+        [("Ruth", "Person", 0), ("Ben", "Person", 2), ("book", "Object", 4)],
+        [_argument(1, 0, "nsubj"), _argument(1, 2, "iobj"), _argument(1, 4, "obj")],
+    )
+    good_case = _lse_case(
+        prepared, prepared_mentions[0].profile, prepared_mentions[1].profile, 1,
+        [("one-view", ("nsubj", "iobj"))],
+    )
+    bad_case = LenticularCase(
+        good_case.case_id, "different-document", good_case.participants, good_case.views
+    )
+
+    with pytest.raises(ValueError, match="document_id"):
+        adapt_prepared_sentence(prepared, lenticular_cases=(bad_case,))
+
+
+def test_batch_adapter_associates_lse_cases_by_exact_document_and_sentence():
+    prepared_a, _, _ = _prepared(
+        "Ruth gave Ben a book.",
+        [("Ruth", "Person", 0), ("Ben", "Person", 2), ("book", "Object", 4)],
+        [_argument(1, 0, "nsubj"), _argument(1, 2, "iobj"), _argument(1, 4, "obj")],
+        doc="doc-a", sid="s-a",
+    )
+    prepared_b, _, _ = _prepared(
+        "Researchers study methods.",
+        [("Researchers", "Person", 0), ("methods", "Method", 2)],
+        [_argument(1, 0, "nsubj"), _argument(1, 2, "obj")],
+        doc="doc-b", sid="s-b",
+    )
+    case = _lse_case(
+        prepared_a,
+        prepared_a.mentions[0].profile,
+        prepared_a.mentions[1].profile,
+        1,
+        [("a-view", ("nsubj", "iobj"))],
+    )
+
+    meanings = adapt_prepared_sentences(
+        (prepared_a, prepared_b), lenticular_cases=(case,)
+    )
+
+    assert len(meanings) == 2
+    assert meanings[0].text == "Ruth gave Ben a book."
+    assert meanings[1].text == "Researchers study methods."
+    assert meanings[0].evidence
