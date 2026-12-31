@@ -966,20 +966,31 @@ class EnglishLinguisticTransfer:
             if head_index is None:
                 continue
             between = rows[head_index + 1:child_index]
+            allowed_nominal_markers = {"in", "of", "by", "to", "with", "for", "from"}
             if any(
-                item.upos in {"VERB", "CCONJ", "SCONJ", "PUNCT"}
+                item.upos in {"VERB", "CCONJ", "PUNCT"}
+                or (
+                    item.upos == "SCONJ"
+                    and item.surface.casefold() not in allowed_nominal_markers
+                )
                 or (
                     item.upos == "AUX"
                     and index not in passive_auxiliary_positions
                 )
-                for index, item in enumerate(rows[head_index + 1:child_index], start=head_index + 1)
+                for index, item in enumerate(
+                    rows[head_index + 1:child_index],
+                    start=head_index + 1,
+                )
             ):
                 continue
-            markers = [item.surface.casefold() for item in between if item.upos == "ADP"]
-            if len(markers) > 1 or any(
-                marker not in {"in", "of", "by", "to", "with", "for", "from"}
-                for marker in markers
-            ):
+            # Some treebank-derived POS counts misclassify the preposition
+            # "in" as SCONJ in gerund phrases such as "in acquiring grammar".
+            # Preserve this local nominal-modifier pattern by surface form.
+            markers = [
+                item.surface.casefold() for item in between
+                if item.surface.casefold() in allowed_nominal_markers
+            ]
+            if len(markers) > 1:
                 continue
             add(head_index, child_index, "acl", markers[-1] if markers else None,
                 "reduced_relative_nominal_modifier", 0.52)
@@ -1018,6 +1029,15 @@ class EnglishLinguisticTransfer:
                     continue
             child_index = next_verb(marker_index + 1, stop_at_clause_marker=True)
             if child_index is None:
+                continue
+            # Do not select a verb beyond the closing comma as the subordinate
+            # predicate. This avoids attaching an "after/although/when" marker
+            # to a later matrix participle when its own clause has no recovered
+            # predicate ("after ... exposure, mainly on paradigms meant ...").
+            if any(
+                rows[index].upos == "PUNCT" and rows[index].surface == ","
+                for index in range(marker_index + 1, child_index)
+            ):
                 continue
             child_subject = any(
                 argument.relation in {"nsubj", "csubj"}
