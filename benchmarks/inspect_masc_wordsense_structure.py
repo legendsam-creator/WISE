@@ -516,7 +516,7 @@ def inspect_archive(path: str) -> dict:
         docs = [
             item for item in files
             if PurePosixPath(item.filename).name.casefold() in {
-                "readme.txt", "readme.data.round1", "readme.data.round2",
+                "readme.txt", "readme.round1", "readme.data.round1", "readme.data.round2",
                 "readme.data.round2.2", "readme.data.round3",
                 "readme.data.round4", "readme.data.round5",
             }
