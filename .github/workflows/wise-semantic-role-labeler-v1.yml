@@ -1,0 +1,75 @@
+name: WISE semantic role labeler v1
+
+on:
+  push:
+    branches:
+      - research/grammar-chart-parser-v1
+    paths:
+      - ".github/workflows/wise-semantic-role-labeler-v1.yml"
+      - "wise_n/semantic_role_labeler_v1.py"
+      - "benchmarks/evaluate_semantic_role_labeler_v1.py"
+      - "benchmarks/evaluate_grammar_chart_parser_v1.py"
+      - "benchmarks/human_authored_meaning_eval_v1.py"
+      - "tests/test_semantic_role_labeler_v1.py"
+      - "requirements.txt"
+  pull_request:
+    branches:
+      - research/compositional-parser-v1
+    paths:
+      - ".github/workflows/wise-semantic-role-labeler-v1.yml"
+      - "wise_n/semantic_role_labeler_v1.py"
+      - "benchmarks/evaluate_semantic_role_labeler_v1.py"
+      - "benchmarks/evaluate_grammar_chart_parser_v1.py"
+      - "benchmarks/human_authored_meaning_eval_v1.py"
+      - "tests/test_semantic_role_labeler_v1.py"
+      - "requirements.txt"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wise-semantic-role-labeler-v1-${{ github.ref }}-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  semantic-role:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      PYTHONHASHSEED: "0"
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: requirements.txt
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Run focused semantic-role tests
+        run: python -m pytest -q tests/test_semantic_role_labeler_v1.py
+      - name: Acquire MASC-CONLL source only
+        run: |
+          mkdir -p "$RUNNER_TEMP/wise-role" results
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          from benchmarks.fetch_human_authored_eval_sources import _masc_links, _download
+          url = _masc_links()["masc-conll.zip"]
+          _download(url, Path(os.environ["RUNNER_TEMP"]) / "wise-role" / "masc-conll.zip")
+          PY
+      - name: Evaluate roles on MASC validation documents only
+        run: |
+          python -m benchmarks.evaluate_semantic_role_labeler_v1 \
+            --archive "$RUNNER_TEMP/wise-role/masc-conll.zip" \
+            --report results/semantic-role-validation.json
+      - name: Run complete regression suite
+        run: python -m pytest -q
+      - name: Upload aggregate validation diagnostics
+        uses: actions/upload-artifact@v4
+        with:
+          name: wise-semantic-role-validation-diagnostics
+          path: results/semantic-role-validation.json
+          if-no-files-found: error
+          retention-days: 14
