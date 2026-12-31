@@ -1,0 +1,61 @@
+name: WISE MRS and DRS projection tests
+
+on:
+  push:
+    branches:
+      - research/rulebook-meaning-integration-v1
+    paths:
+      - "wise_n/mrs_drs_v1.py"
+      - "wise_n/utterance_meaning_v1.py"
+      - "wise_n/document_meaning_v1.py"
+      - "wise_n/__init__.py"
+      - "tests/test_mrs_drs_v1.py"
+      - "tests/test_utterance_meaning_v1.py"
+      - "tests/test_document_meaning_v1.py"
+      - ".github/workflows/wise-n-mrs-drs-v1.yml"
+  pull_request:
+    branches:
+      - research/utterance-meaning-adapter-v1
+    paths:
+      - "wise_n/mrs_drs_v1.py"
+      - "wise_n/utterance_meaning_v1.py"
+      - "wise_n/document_meaning_v1.py"
+      - "wise_n/__init__.py"
+      - "tests/test_mrs_drs_v1.py"
+      - "tests/test_utterance_meaning_v1.py"
+      - "tests/test_document_meaning_v1.py"
+      - ".github/workflows/wise-n-mrs-drs-v1.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wise-mrs-drs-v1-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  focused-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      PYTHONHASHSEED: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: requirements.txt
+      - name: Install test dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Run MRS/DRS and shared-graph regression tests
+        run: |
+          python -m pytest -q \
+            tests/test_mrs_drs_v1.py \
+            tests/test_utterance_meaning_v1.py \
+            tests/test_document_meaning_v1.py \
+            tests/test_utterance_rulebook_v1.py
