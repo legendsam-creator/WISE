@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 from wise_n.grammar_chart_parser_v1 import (
     Alternative, GrammarChartParser, PackedForest,
 )
@@ -277,9 +279,14 @@ def test_chart_attachments_remain_ambiguous_and_evidence_backed():
     subordinate = _alt("sub", "S|ccomp", 2, 5, 4)
     alt_a = _alt("root-a", "S", 0, 6, 1, _alt("ruth-a", "NP|nsubj", 0, 1, 0), subordinate)
     alt_b = _alt("root-b", "S", 0, 6, 1, _alt("ruth-b", "NP|obj", 0, 1, 0), subordinate)
-    forest = _forest([word[0] for word in words], alt_a, [
-        subordinate, alt_b, alt_a.left, alt_b.left,
-    ])
+    forest = PackedForest(
+        schema="WISE.GrammarChartParser.v1",
+        tokens=tuple(word[0] for word in words),
+        alternatives=(alt_a, alt_b, subordinate, alt_a.left, alt_b.left),
+        roots=("root-a", "root-b"),
+        complete=True,
+        truncated=False,
+    )
     result = compose_grammar_meaning(meaning, analysis, forest)
 
     assert any(item.reason.startswith("multiple_chart_attachment_candidates")
@@ -306,17 +313,19 @@ def test_controller_candidates_must_share_the_same_complete_parse_path():
     mark_a = _alt("to-a", "PARTP|mark", 2, 3, 2)
     leave_a = _alt("leave-a", "VERB", 3, 4, 3)
     xcomp_a = _alt("xcomp-a", "S|xcomp", 2, 4, 3, mark_a, leave_a)
-    root_a = _alt("root-a", "START", 0, 5, 1, plan_a, xcomp_a)
+    sentence_a = _alt("sentence-a", "S", 0, 5, 1, plan_a, xcomp_a)
+    root_a = _alt("root-a", "START", 0, 5, 1, sentence_a)
 
     subject_b = _alt("subject-b", "NP|nsubj", 0, 1, 0)
     plan_b = _alt("plan-b", "VERB", 1, 2, 1)
-    root_b = _alt("root-b", "START", 0, 5, 1, subject_b, plan_b)
+    sentence_b = _alt("sentence-b", "S", 0, 5, 1, subject_b, plan_b)
+    root_b = _alt("root-b", "START", 0, 5, 1, sentence_b)
     forest = PackedForest(
         schema="WISE.GrammarChartParser.v1",
         tokens=tuple(word[0] for word in words),
         alternatives=(
-            root_a, plan_a, mark_a, leave_a, xcomp_a,
-            root_b, subject_b, plan_b,
+            root_a, sentence_a, plan_a, mark_a, leave_a, xcomp_a,
+            root_b, sentence_b, subject_b, plan_b,
         ),
         roots=("root-a", "root-b"),
         complete=True,
