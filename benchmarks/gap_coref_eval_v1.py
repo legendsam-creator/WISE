@@ -116,6 +116,7 @@ def _model_candidate_links(text: str, analyzer: EnglishLinguisticTransfer,
     document = compose_document(
         (meaning,), document_id=f"gap-{identifier}",
         candidate_budget=candidate_budget, candidate_ranker=candidate_ranker,
+        offline_diagnostics=candidate_budget > 7,
     )
     mentions = {item.mention_id: item for item in meaning.mentions}
     evidence_by_id = {item.evidence_id: item.value for item in document.evidence}
