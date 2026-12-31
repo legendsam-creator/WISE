@@ -177,16 +177,22 @@ def evaluate(records: Iterable[dict], analyzer: EnglishLinguisticTransfer) -> di
     ambiguous_precision = ambiguous_tp / len(ambiguous_pred) if ambiguous_pred else 0.0
     ambiguous_recall = ambiguous_tp / len(ambiguous_gold) if ambiguous_gold else 0.0
 
+    generalisation = {
+        "clause_attachment": _prf(clause_pred, clause_gold),
+        "seen_predicate_clause_attachment": _prf(seen_clause_pred, seen_clause_gold),
+        "unseen_predicate_clause_attachment": _prf(unseen_clause_pred, unseen_clause_gold),
+    } if clause_gold else {
+        "clause_attachment": None,
+        "seen_predicate_clause_attachment": None,
+        "unseen_predicate_clause_attachment": None,
+        "reason": "no human clause gold labels supplied for this corpus",
+    }
     return {
         "schema": SCHEMA,
         "documents": document_count,
         "utterances": utterance_count,
         "paragraphs": paragraph_count,
-        "generalisation": {
-            "clause_attachment": _prf(clause_pred, clause_gold),
-            "seen_predicate_clause_attachment": _prf(seen_clause_pred, seen_clause_gold),
-            "unseen_predicate_clause_attachment": _prf(unseen_clause_pred, unseen_clause_gold),
-        },
+        "generalisation": generalisation,
         "ambiguity": {
             "multi_antecedent_gold_edges": len(ambiguous_gold),
             "candidate_edges": len(ambiguous_pred),
