@@ -1881,6 +1881,80 @@ def _clause_links(
             evidence_ids=(evidence,),
         ))
 
+    # Explicit "that is," reformulations: the discourse marker follows a
+    # colon, is followed by a comma, and introduces a clause with its own
+    # overt subject. Handle this as a narrowly scoped parataxis pattern.
+    for position, token in enumerate(rows):
+        if _surface(token, meaning.text) != ":":
+            continue
+        if position + 3 >= len(rows):
+            continue
+        that_token, is_token, comma_token = rows[position + 1:position + 4]
+        if not (
+            _surface(that_token, meaning.text).casefold() == "that"
+            and _surface(is_token, meaning.text).casefold() == "is"
+            and _surface(comma_token, meaning.text) == ","
+        ):
+            continue
+        left_events = [
+            (event_id, event_token) for event_id, event_token in event_tokens.items()
+            if int(event_token.end) <= int(token.start)
+        ]
+        right_events = [
+            (event_id, event_token) for event_id, event_token in event_tokens.items()
+            if int(event_token.start) >= int(comma_token.end)
+        ]
+        if not left_events or not right_events:
+            continue
+        left_id, left_token = max(left_events, key=lambda item: int(item[1].index))
+        right_id, right_token = min(right_events, key=lambda item: int(item[1].index))
+        if left_id == right_id:
+            continue
+        left_subjects = event_subject_mentions(left_id)
+        right_subjects = event_subject_mentions(right_id)
+        overt_left = any(
+            mention.end <= int(left_token.start)
+            for mention in left_subjects.values()
+        )
+        overt_right = any(
+            int(comma_token.end) <= mention.start < int(right_token.start)
+            for mention in right_subjects.values()
+        )
+        if not (overt_left and overt_right):
+            continue
+        evidence_id = add_evidence(MeaningEvidence(
+            evidence_id=_stable_id(
+                "evidence-that-is-parataxis",
+                meaning.utterance_id, left_id, right_id, int(that_token.start),
+            ),
+            kind="colon_led_that_is_reformulation",
+            value="that is,",
+            source="wise_document_clause_composer",
+            confidence=0.62,
+            start=int(token.start),
+            end=int(comma_token.end),
+            source_ref=f"utterance:{meaning.utterance_id}",
+        ))
+        if any(
+            item.source_event_id == left_id
+            and item.target_event_id == right_id
+            and item.relation == "paratactic_clause_candidate"
+            for item in links
+        ):
+            continue
+        links.append(ClauseLink(
+            link_id=_stable_id(
+                "clause-link-that-is-parataxis",
+                meaning.utterance_id, left_id, right_id, int(that_token.start),
+            ),
+            source_event_id=left_id,
+            target_event_id=right_id,
+            relation="paratactic_clause_candidate",
+            marker="that",
+            confidence=0.62,
+            evidence_ids=(evidence_id,),
+        ))
+
     return links
 
 
