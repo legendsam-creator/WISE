@@ -347,7 +347,7 @@ def test_gold_masc_role_evidence_enters_shared_reasoning_projection():
     assert reasoned.executable is False
     assert len(reasoned.semantic_roles) == 2
     assert sum(
-        item.predicate == "semantic_role" for item in reasoned.derived_facts
+        item.predicate == "recorded_semantic_role" for item in reasoned.derived_facts
     ) == 2
     assert reasoned.evidence_audit.orphan_evidence_ids == ()
     assert all(item.source_relations == () for item in reasoned.derived_facts
