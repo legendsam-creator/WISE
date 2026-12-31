@@ -3,12 +3,13 @@
 ## Scope
 
 The 2 GiB target applies **only to the final on-device WISE inference
-runtime**. It is not a training or research-pipeline limit. MASC, SemCor, UD,
-and Open English WordNet fitting/evaluation run in the cloud/CI training
-environment without an artificial per-process memory cap. Their measured peak
-RSS is reported for capacity planning; it is not used to constrain training.
-Training may use more RAM, additional corpora, or larger intermediate models
-when that improves the final exported model.
+runtime**. It is not a training, corpus-ingestion, development, or research-pipeline
+limit. These stages may use all available CPU, RAM, GPU/TPU, storage, and
+parallelism in the chosen environment. MASC, SemCor, UD, GAP development,
+GUM development, and Open English WordNet fitting/evaluation run without an
+artificial WISE per-process memory cap. Their measured peak RSS is reported
+for capacity planning, not used to constrain training. Larger corpora and
+intermediate models are allowed when they improve the final exported assets.
 
 ## Constrained inference path
 
@@ -38,7 +39,12 @@ both exported training assets, checks coordinated argument hypotheses,
 evidence integrity, compact-model round-tripping, zero accepted semantic
 roles, and zero executable results.
 
-This verifies the lightweight meaning-graph path, not the complete WISE
-application or all Windows background services. Actual acceptance still
-requires running the smoke test on the 2 GiB Windows device under its normal
-workload. The full research corpus benchmark remains cloud-only.
+The 2 GiB requirement applies to the complete finished WISE operational
+process and its loaded assets, including document composition, the compact
+candidate ranker, lexical/syntactic inference state, request buffers, and
+background components that ship in the same process. The current 512 MiB smoke
+verifies only the lightweight meaning-graph path; it does not yet prove the
+complete WISE application or all Windows background services fit under 2 GiB.
+Actual acceptance requires an integrated cold-start and sustained-workload
+smoke on the 2 GiB Windows device. Training and development remain unrestricted
+by this device budget. The full research corpus benchmark remains cloud-only.
