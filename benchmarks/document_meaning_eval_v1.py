@@ -68,10 +68,11 @@ def evaluate(records: Iterable[dict], analyzer: EnglishLinguisticTransfer) -> di
     ambiguous_gold: set[tuple] = set()
     ambiguous_sources: set[tuple] = set()
     pronoun_total = pronoun_covered = 0
-    document_count = utterance_count = 0
+    document_count = utterance_count = paragraph_count = 0
 
     for record in records:
         document_count += 1
+        paragraph_count += len(record.get("paragraph_breaks", ())) + 1
         texts = [str(item["text"]) for item in record["utterances"]]
         meanings = [
             build_utterance_meaning_v2(
@@ -180,7 +181,7 @@ def evaluate(records: Iterable[dict], analyzer: EnglishLinguisticTransfer) -> di
         "schema": SCHEMA,
         "documents": document_count,
         "utterances": utterance_count,
-        "paragraphs": sum(len(record.get("paragraph_breaks", ())) + 1 for record in records),
+        "paragraphs": paragraph_count,
         "generalisation": {
             "clause_attachment": _prf(clause_pred, clause_gold),
             "seen_predicate_clause_attachment": _prf(seen_clause_pred, seen_clause_gold),
