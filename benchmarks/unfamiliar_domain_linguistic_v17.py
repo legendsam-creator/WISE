@@ -291,6 +291,7 @@ def _linguistic_quality_metrics(analyzer: EnglishLinguisticTransfer, sentences) 
     gold_edges_with_unknown_predicate_pos = 0
     gold_edges_with_non_nominal_participant_pos = 0
     inferred_coordination_arguments = 0
+    clause_dependency_hypotheses_excluded = 0
 
     def distance_bucket(distance: int) -> str:
         if distance <= 2:
@@ -334,12 +335,20 @@ def _linguistic_quality_metrics(analyzer: EnglishLinguisticTransfer, sentences) 
                 analysis.tokens[child_index].upos not in {"NOUN", "PROPN", "PRON"}
             )
         for item in analysis.arguments:
-            if item.source == "clause_coordination_inheritance":
+            relation = item.relation.split(":", 1)[0]
+            if item.source in {
+                "clause_coordination_inheritance",
+                "nominal_coordination_shared_argument",
+            }:
                 inferred_coordination_arguments += 1
                 continue
+            if relation not in {"nsubj", "obj", "obl"}:
+                # Clause links (conj, ccomp, advcl, xcomp, csubj, acl,
+                # parataxis, etc.) are not basic predicate-argument arcs.
+                clause_dependency_hypotheses_excluded += 1
+                continue
             predicted_arguments.add((
-                sentence_index, item.head_index, item.child_index,
-                item.relation.split(":", 1)[0],
+                sentence_index, item.head_index, item.child_index, relation,
             ))
 
     tp = len(gold_arguments & predicted_arguments)
@@ -386,6 +395,7 @@ def _linguistic_quality_metrics(analyzer: EnglishLinguisticTransfer, sentences) 
             "gold_edges_with_unrecognized_predicate_POS": gold_edges_with_unknown_predicate_pos,
             "gold_edges_with_non_nominal_participant_POS": gold_edges_with_non_nominal_participant_pos,
             "inferred_coordination_arguments_excluded_from_basic_ud_f1": inferred_coordination_arguments,
+            "clause_dependency_hypotheses_excluded_from_basic_ud_f1": clause_dependency_hypotheses_excluded,
         },
     }
 
