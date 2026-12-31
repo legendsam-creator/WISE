@@ -1857,3 +1857,78 @@ def test_passive_that_clause_can_be_clausal_subject():
         and item.marker == "that"
         for item in document.clause_links
     )
+
+
+
+def test_nominal_acl_link_keeps_the_noun_head_separate_from_matrix_event():
+    text = "The difficulties in acquiring grammar remain."
+    meaning = _meaning(
+        "u-nominal-acl-head",
+        text,
+        unresolved_mentions=(("m-difficulties-acl", "difficulties"),
+                             ("m-grammar-acl", "grammar")),
+        event_specs=(
+            ("e-remain-acl", "remain", "remain",
+             (("m-difficulties-acl", "nsubj"),), "asserted"),
+            ("e-acquire-acl", "acquire", "acquiring",
+             (("m-grammar-acl", "obj"),), "asserted"),
+        ),
+    )
+    difficulty_mention = next(
+        item for item in meaning.mentions
+        if item.mention_id == "m-difficulties-acl"
+    )
+    head_start = text.index("difficulties")
+    head_end = head_start + len("difficulties")
+    meaning = replace(
+        meaning,
+        mentions=tuple(
+            replace(item, head_start=head_start, head_end=head_end)
+            if item.mention_id == difficulty_mention.mention_id else item
+            for item in meaning.mentions
+        ),
+    )
+    tokens = tuple(
+        replace(token, upos="VERB", morphology="VerbForm=Ger")
+        if token.surface == "acquiring"
+        else replace(token, upos="VERB", morphology="VerbForm=Fin")
+        if token.surface == "remain" else token
+        for token in _tokens(text)
+    )
+
+    document = compose_document([meaning], token_sequences=[tokens])
+
+    link = next(
+        item for item in document.clause_links
+        if item.relation == "nominal_acl_candidate"
+    )
+    assert link.source_event_id == "e-remain-acl"
+    assert link.target_event_id == "e-acquire-acl"
+    assert link.source_mention_id == "m-difficulties-acl"
+    assert link.marker == "in"
+    assert link.confidence >= 0.50
+
+
+def test_reduced_relative_link_preserves_nominal_head_mention():
+    text = "The students arriving early were admitted."
+    meaning = _meaning(
+        "u-reduced-relative-nominal-head",
+        text,
+        unresolved_mentions=(("m-students-relative-head", "students"),),
+        event_specs=(
+            ("e-arrive-relative-head", "arrive", "arriving",
+             (("m-students-relative-head", "nsubj"),), "asserted"),
+            ("e-admit-relative-head", "admit", "admitted",
+             (("m-students-relative-head", "nsubj"),), "asserted"),
+        ),
+    )
+
+    document = compose_document([meaning], token_sequences=[_tokens(text)])
+
+    link = next(
+        item for item in document.clause_links
+        if item.relation == "relative_clause_candidate"
+        and item.source_event_id == "e-admit-relative-head"
+        and item.target_event_id == "e-arrive-relative-head"
+    )
+    assert link.source_mention_id == "m-students-relative-head"
