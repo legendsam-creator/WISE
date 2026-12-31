@@ -626,7 +626,7 @@ class Rulebook:
         while changed:
             changed = False
             for body, tests, effects, price in positive:
-                        for env, used in relaxed.solve(body + tests):
+                for env, used in relaxed.solve(body + tests):
                     total = price + sum(cost.get(f, 0) for f in used)
                     for effect in effects:
                         fact = _ground(effect, env)
