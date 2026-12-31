@@ -57,6 +57,7 @@ def _read_test_jsonl(path: Path) -> tuple[dict, ...]:
 def evaluate(records: Iterable[dict], analyzer: EnglishLinguisticTransfer) -> dict:
     coref_pred: set[tuple] = set()
     coref_gold: set[tuple] = set()
+    pronominal_gold: set[tuple] = set()
     clause_pred: set[tuple] = set()
     clause_gold: set[tuple] = set()
     unseen_clause_pred: set[tuple] = set()
@@ -64,15 +65,18 @@ def evaluate(records: Iterable[dict], analyzer: EnglishLinguisticTransfer) -> di
     seen_clause_pred: set[tuple] = set()
     seen_clause_gold: set[tuple] = set()
     speech_correct = speech_total = 0
-    ambiguous_pred: set[tuple] = set()
     ambiguous_gold: set[tuple] = set()
     ambiguous_sources: set[tuple] = set()
-    pronoun_total = pronoun_covered = 0
+    gold_sources: set[tuple] = set()
+    pronominal_sources: set[tuple] = set()
+    covered_sources: set[tuple] = set()
+    bridge_edge_count = 0
     document_count = utterance_count = paragraph_count = 0
 
     for record in records:
         document_count += 1
-        paragraph_count += len(record.get("paragraph_breaks", ())) + 1
+        paragraph_breaks = tuple(record.get("paragraph_breaks", ()))
+        paragraph_count += len(paragraph_breaks) + 1
         texts = [str(item["text"]) for item in record["utterances"]]
         meanings = [
             build_utterance_meaning_v2(
@@ -84,56 +88,62 @@ def evaluate(records: Iterable[dict], analyzer: EnglishLinguisticTransfer) -> di
         utterance_count += len(meanings)
         document = compose_document(
             meanings, document_id="heldout",
-            paragraph_breaks=tuple(record.get("paragraph_breaks", ())),
+            paragraph_breaks=paragraph_breaks,
         )
-        mention_maps = []
-        for meaning in meanings:
-            mention_maps.append({
-                mention.mention_id: (mention.start, mention.end, mention.surface)
-                for mention in meaning.mentions
-            })
-        for link in document.discourse_references:
-            source = mention_maps[next(
-                i for i, item in enumerate(meanings)
-                if item.utterance_id == link.source_utterance_id
-            )][link.source_mention_id]
-            target = mention_maps[next(
-                i for i, item in enumerate(meanings)
-                if item.utterance_id == link.target_utterance_id
-            )][link.target_mention_id]
-            key = (link.source_utterance_id, source[0], source[1],
-                   link.target_utterance_id, target[0], target[1])
-            coref_pred.add(key)
+        utterance_index = {
+            meaning.utterance_id: index for index, meaning in enumerate(meanings)
+        }
+        paragraph_index = []
+        current_paragraph = 0
+        break_set = set(paragraph_breaks)
+        for index in range(len(meanings)):
+            if index in break_set:
+                current_paragraph += 1
+            paragraph_index.append(current_paragraph)
 
-        for utterance_index, item in enumerate(record["utterances"]):
-            uid = meanings[utterance_index].utterance_id
+        for link in document.discourse_references:
+            source_index = utterance_index[link.source_utterance_id]
+            target_index = utterance_index[link.target_utterance_id]
+            source = next(
+                item for item in meanings[source_index].mentions
+                if item.mention_id == link.source_mention_id
+            )
+            target = next(
+                item for item in meanings[target_index].mentions
+                if item.mention_id == link.target_mention_id
+            )
+            coref_pred.add((
+                link.source_utterance_id, source.start, source.end,
+                link.target_utterance_id, target.start, target.end,
+            ))
+
+        for index, item in enumerate(record["utterances"]):
+            uid = meanings[index].utterance_id
             for gold_link in item.get("gold_coreference", ()):
                 src = tuple(gold_link["source"])
+                source_key = (uid, src[0], src[1])
+                gold_sources.add(source_key)
+                source_text = texts[index][src[0]:src[1]].strip().casefold()
+                if source_text in PRONOUNS:
+                    pronominal_sources.add(source_key)
+                targets_for_source = set()
                 for antecedent in gold_link.get("antecedents", ()):
                     target_index = int(antecedent["utterance_index"])
                     target_span = tuple(antecedent["span"])
                     if not (0 <= target_index < len(meanings)):
                         raise ValueError("gold antecedent utterance index is out of range")
-                    coref_gold.add((
+                    edge = (
                         uid, src[0], src[1], meanings[target_index].utterance_id,
                         target_span[0], target_span[1],
-                    ))
-                if gold_link.get("antecedents"):
-                    pronoun_total += 1
-                    if any(
-                        edge[0] == uid and edge[1:3] == src
-                        for edge in coref_pred
-                    ):
-                        pronoun_covered += 1
-                    if len(gold_link["antecedents"]) > 1:
-                        ambiguous_sources.add((uid, src[0], src[1]))
-                        for antecedent in gold_link["antecedents"]:
-                            target_index = int(antecedent["utterance_index"])
-                            target_span = tuple(antecedent["span"])
-                            ambiguous_gold.add((
-                                uid, src[0], src[1], meanings[target_index].utterance_id,
-                                target_span[0], target_span[1],
-                            ))
+                    )
+                    coref_gold.add(edge)
+                    targets_for_source.add(edge)
+                    if source_text in PRONOUNS:
+                        pronominal_gold.add(edge)
+                if targets_for_source and len(targets_for_source) > 1:
+                    ambiguous_sources.add(source_key)
+                    ambiguous_gold.update(targets_for_source)
+
             gold_act = item.get("speech_act")
             if gold_act:
                 speech_total += 1
@@ -143,16 +153,16 @@ def evaluate(records: Iterable[dict], analyzer: EnglishLinguisticTransfer) -> di
                 )
                 speech_correct += predicted_act == gold_act
 
-            base = sum(len(texts[i]) + 1 for i in range(utterance_index))
+            base = sum(len(texts[i]) + 1 for i in range(index))
             for clause in document.clauses:
                 if clause.utterance_id != uid or clause.relation == "root_or_unattached":
                     continue
                 local_span = (clause.start - base, clause.end - base)
                 key = (uid, local_span[0], local_span[1], clause.relation)
                 clause_pred.add(key)
-                mention = next((m for m in meanings[utterance_index].mentions
+                mention = next((m for m in meanings[index].mentions
                                 if (m.start, m.end) == local_span), None)
-                pred = next((p for p in meanings[utterance_index].predicates
+                pred = next((p for p in meanings[index].predicates
                              if mention is not None and p.mention_id == mention.mention_id), None)
                 is_unseen = pred is not None and pred.lemma.casefold() not in analyzer.lemma_pos
                 (unseen_clause_pred if is_unseen else seen_clause_pred).add(key)
@@ -162,12 +172,18 @@ def evaluate(records: Iterable[dict], analyzer: EnglishLinguisticTransfer) -> di
                 relation = str(gold_clause["relation"])
                 key = (uid, span[0], span[1], relation)
                 clause_gold.add(key)
-                mention = next((m for m in meanings[utterance_index].mentions
+                mention = next((m for m in meanings[index].mentions
                                 if (m.start, m.end) == span), None)
-                pred = next((p for p in meanings[utterance_index].predicates
+                pred = next((p for p in meanings[index].predicates
                              if mention is not None and p.mention_id == mention.mention_id), None)
                 is_unseen = pred is not None and pred.lemma.casefold() not in analyzer.lemma_pos
                 (unseen_clause_gold if is_unseen else seen_clause_gold).add(key)
+
+        bridge_edge_count += int(record.get("gold_bridging_edges", 0))
+
+    predicted_sources = {(edge[0], edge[1], edge[2]) for edge in coref_pred}
+    covered_sources = predicted_sources & gold_sources
+    pronominal_covered = predicted_sources & pronominal_sources
 
     ambiguous_pred = {
         edge for edge in coref_pred
@@ -176,6 +192,43 @@ def evaluate(records: Iterable[dict], analyzer: EnglishLinguisticTransfer) -> di
     ambiguous_tp = len(ambiguous_pred & ambiguous_gold)
     ambiguous_precision = ambiguous_tp / len(ambiguous_pred) if ambiguous_pred else 0.0
     ambiguous_recall = ambiguous_tp / len(ambiguous_gold) if ambiguous_gold else 0.0
+
+    def edge_direction(edge: tuple) -> str:
+        source_index = utterance_index[edge[0]]
+        target_index = utterance_index[edge[3]]
+        if target_index < source_index:
+            return "prior_sentence"
+        if target_index > source_index:
+            return "future_sentence"
+        return "same_sentence"
+
+    def direction_counts(edges: set[tuple]) -> dict:
+        return {
+            direction: sum(edge_direction(edge) == direction for edge in edges)
+            for direction in ("prior_sentence", "same_sentence", "future_sentence")
+        }
+
+    def cross_paragraph(edges: set[tuple]) -> set[tuple]:
+        return {
+            edge for edge in edges
+            if paragraph_index[utterance_index[edge[0]]] !=
+               paragraph_index[utterance_index[edge[3]]]
+        }
+
+    # Direction and paragraph breakdowns are aggregated over all documents;
+    # utterance IDs are unique within each evaluation call.
+    direction_tp = {
+        direction: len({
+            edge for edge in (coref_pred & coref_gold)
+            if edge_direction(edge) == direction
+        })
+        for direction in ("prior_sentence", "same_sentence", "future_sentence")
+    }
+    direction_gold = direction_counts(coref_gold)
+    direction_pred = direction_counts(coref_pred)
+    cross_gold = cross_paragraph(coref_gold)
+    cross_pred = cross_paragraph(coref_pred)
+    cross_tp = cross_gold & cross_pred
 
     generalisation = {
         "clause_attachment": _prf(clause_pred, clause_gold),
@@ -206,11 +259,34 @@ def evaluate(records: Iterable[dict], analyzer: EnglishLinguisticTransfer) -> di
             ),
         },
         "coreference": _prf(coref_pred, coref_gold),
+        "pronominal_coreference": _prf(
+            {edge for edge in coref_pred if edge[0:3] in pronominal_sources},
+            pronominal_gold,
+        ),
+        "coreference_error_categories": {
+            "gold_source_mentions": len(gold_sources),
+            "predicted_source_mentions": len(predicted_sources),
+            "gold_pronominal_source_mentions": len(pronominal_sources),
+            "pronominal_sources_with_candidates": len(pronominal_covered),
+            "non_pronominal_gold_edges": len(coref_gold - pronominal_gold),
+            "gold_edges_by_target_position": direction_gold,
+            "candidate_edges_by_target_position": direction_pred,
+            "true_positive_edges_by_target_position": direction_tp,
+            "gold_cross_paragraph_edges": len(cross_gold),
+            "candidate_cross_paragraph_edges": len(cross_pred),
+            "true_positive_cross_paragraph_edges": len(cross_tp),
+            "false_positive_edges": len(coref_pred - coref_gold),
+            "false_negative_edges": len(coref_gold - coref_pred),
+            "bridge_edges_excluded_from_coreference": bridge_edge_count,
+        },
         "abstention": {
-            "gold_anaphors": pronoun_total,
-            "anaphors_with_any_candidate": pronoun_covered,
-            "abstained_anaphors": pronoun_total - pronoun_covered,
-            "candidate_coverage": pronoun_covered / pronoun_total if pronoun_total else 0.0,
+            "gold_pronominal_sources": len(pronominal_sources),
+            "pronominal_sources_with_any_candidate": len(pronominal_covered),
+            "abstained_pronominal_sources": len(pronominal_sources - pronominal_covered),
+            "pronominal_candidate_coverage": (
+                len(pronominal_covered) / len(pronominal_sources)
+                if pronominal_sources else 0.0
+            ),
             "automatic_selections": 0,
         },
         "speech_act": {
