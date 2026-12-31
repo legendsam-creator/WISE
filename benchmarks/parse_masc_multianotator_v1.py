@@ -552,7 +552,11 @@ def _parse_iaa(files: dict[str, bytes]) -> dict:
 
 
 def load_archive(path: str) -> dict:
-    """Return all individual judgments for in-process WISE experiments."""
+    """Return individual judgments for in-process evaluation.
+
+    Structured per-file diagnostics are kept separate from numeric counters;
+    annotation-slot maps must never be passed to Counter.update().
+    """
     with zipfile.ZipFile(path) as archive:
         files = {
             item.filename: archive.read(item)
@@ -560,7 +564,11 @@ def load_archive(path: str) -> dict:
             if not item.is_dir() and "__MACOSX/" not in item.filename
             and not PurePosixPath(item.filename).name.startswith("._")
         }
-    xml_votes, xml_diag, failures = [], Counter(), []
+    xml_votes = []
+    xml_diag: Counter[str] = Counter()
+    xml_slot_counts: Counter[str] = Counter()
+    xml_file_summaries = []
+    failures = []
     xml_files = [
         (name, raw) for name, raw in files.items()
         if name.casefold().endswith("-wn.xml")
@@ -569,8 +577,31 @@ def load_archive(path: str) -> dict:
     for name, raw in xml_files:
         try:
             result = parse_graf_wordnet_xml(raw, source_path=name)
-            xml_votes.extend(result["judgments"])
-            xml_diag.update(result["diagnostics"])
+            votes = result["judgments"]
+            xml_votes.extend(votes)
+            numeric_diagnostics = {}
+            structured_diagnostics = {}
+            for key, value in result["diagnostics"].items():
+                if isinstance(value, bool):
+                    numeric_diagnostics[key] = int(value)
+                elif isinstance(value, int):
+                    numeric_diagnostics[key] = value
+                    xml_diag[key] += value
+                elif key == "annotation_slot_counts" and isinstance(value, dict):
+                    xml_slot_counts.update({
+                        str(slot): int(count)
+                        for slot, count in value.items()
+                        if isinstance(count, int) and not isinstance(count, bool)
+                    })
+                    structured_diagnostics[key] = value
+                else:
+                    structured_diagnostics[key] = value
+            xml_file_summaries.append({
+                "path": name,
+                "judgment_count": len(votes),
+                "numeric_diagnostics": numeric_diagnostics,
+                "structured_diagnostics": structured_diagnostics,
+            })
         except (ET.ParseError, ValueError, UnicodeError) as exc:
             failures.append({"path": name, "error_type": type(exc).__name__})
     iaa = _parse_iaa(files)
@@ -579,6 +610,8 @@ def load_archive(path: str) -> dict:
         "agreement_metrics": iaa["agreement_metrics"], "iaa": iaa,
         "xml_files_seen": len(xml_files), "xml_files_failed": failures,
         "xml_diagnostics": dict(xml_diag),
+        "xml_annotation_slot_counts": dict(xml_slot_counts),
+        "xml_file_summaries": xml_file_summaries,
     }
 
 
@@ -616,6 +649,10 @@ def parse_archive(path: str) -> dict:
             **_vote_summary(loaded["xml_judgments"]),
             "files_seen": loaded["xml_files_seen"], "files_failed": loaded["xml_files_failed"],
             "diagnostics": loaded["xml_diagnostics"],
+            "annotation_slot_counts": loaded["xml_annotation_slot_counts"],
+            "file_summary_count": len(loaded["xml_file_summaries"]),
+            "files_with_judgments": sum(1 for x in loaded["xml_file_summaries"] if x["judgment_count"]),
+            "files_without_judgments": sum(1 for x in loaded["xml_file_summaries"] if not x["judgment_count"]),
         },
         "iaa": {k: v for k, v in iaa.items() if k not in {"judgments"}},
         "agreement_metric_note": (
