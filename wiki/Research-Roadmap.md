@@ -40,11 +40,15 @@ It also provides scope operators, discourse links, and unresolved spans.
 
 ### 2. Predicate and participant grounding
 
-Connect the v1.8 prepared sentence representation and predicate-scoped LSE views to the shared meaning graph. Each participant must be linked to the correct predicate and semantic role. Multiple candidate attachments must remain visible until independently supported evidence distinguishes them.
+**Adapter implemented on research/utterance-meaning-adapter-v1; evaluation gate still open.**
 
-Test active/passive alternations, argument swaps, multiple predicates, embedded clauses, coordination, PP attachment and misleading nearby words.
+The adapter connects v1.8 prepared sentences and predicate-scoped LSE views to the shared meaning graph. It preserves exact spans, creates distinct events for distinct dependency heads, retains unresolved participant mentions, and records dependency edges as grammatical rather than confirmed semantic roles. Competing LSE role mappings remain alternatives for one predicate and one participant pair; mirrored views are de-duplicated, and other coexisting participants are retained.
 
-**Exit gate:** document-separated, independently annotated predicate/argument evaluation with preregistered precision and coverage targets. Structural recurrence alone cannot certify a correct interpretation.
+Active/passive, multiple-predicate, shared-participant, LSE ambiguity, unresolved-argument and provenance tests are included. No interpretation is auto-selected and the graph remains non-executable.
+
+**Exit gate:** document-separated human annotations of predicate anchors, argument attachment and semantic roles are required before accuracy can be claimed. Current SciER labels cannot certify LSE view-selection correctness.
+
+Implementation details: docs/WISE-N-utterance-meaning-adapter-v1.md.
 
 ### 3. Compositional semantics
 
@@ -86,7 +90,7 @@ Measure exact meaning-graph accuracy, predicate detection, semantic-role F1, sco
 ## Implementation status
 
 - Stage 1 contract: implemented on research/utterance-meaning-v1; regression validation pending.
-- Stage 2 predicate/participant grounding: next integration milestone.
+- Stage 2 predicate/participant adapter: implemented on research/utterance-meaning-adapter-v1; independent evaluation gate remains open.
 - Stages 3–6: planned research gates.
 
 Detailed design and implementation notes: docs/WISE-N-utterance-meaning-v1.md and docs/WISE-N-research-roadmap.md.
