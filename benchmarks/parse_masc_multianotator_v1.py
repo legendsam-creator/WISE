@@ -887,7 +887,8 @@ def main() -> int:
         "schema": report["schema"],
         "xml_wordnet": {k: report["xml_wordnet"][k] for k in (
             "judgment_count", "unique_occurrence_count", "annotator_count",
-            "occurrence_outcomes", "files_seen", "files_failed", "diagnostics"
+            "occurrence_outcomes", "files_seen", "files_failed", "diagnostics",
+            "sense_mapping_status_counts"
         )},
         "iaa": {k: report["iaa"].get(k) for k in (
             "unique_occurrences", "multi_judged_occurrences", "occurrence_outcomes",
