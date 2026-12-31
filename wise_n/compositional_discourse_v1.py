@@ -608,7 +608,16 @@ def _clause_links(
                 continue
             visited.add(current_index)
             for event_id in sorted(verbal_events_by_token_index.get(current_index, ())):
-                if event_id != target_event_id:
+                if event_id == target_event_id:
+                    continue
+                event_token = event_tokens.get(event_id)
+                # Nominal ACLs are canonicalized to an event only when the
+                # nominal governor reaches a lexical predicate. An auxiliary
+                # without a lexical predicate (e.g. copular "are aware") is
+                # not sufficient evidence for an event-to-event edge.
+                if event_token is not None and str(
+                    getattr(event_token, "upos", "")
+                ).upper() == "VERB":
                     return event_id, path, path_confidence
             parents = sorted(
                 incoming_dependencies.get(current_index, ()),
@@ -751,6 +760,53 @@ def _clause_links(
             if candidates:
                 return sorted(candidates)[0], token_by_index[parent_index]
         return event_id, token
+
+    def event_has_finite_support(event_token: object) -> bool:
+        morphology = str(
+            getattr(event_token, "morphology", "")
+        ).casefold()
+        if (
+            "verbform=fin" in morphology
+            or morphology in {"finite", "present", "past", "third_person_singular"}
+        ):
+            return True
+        # A nonfinite lexical verb can still head a finite predicate phrase
+        # when it is governed by a nearby auxiliary/modal ("could spend").
+        # Do not cross another lexical verb, a clause marker, or punctuation.
+        preceding = [
+            item for item in rows
+            if 0 < int(event_token.index) - int(item.index) <= 3
+        ]
+        for auxiliary in reversed(preceding):
+            if str(getattr(auxiliary, "upos", "")).upper() == "VERB":
+                break
+            if str(getattr(auxiliary, "upos", "")).upper() == "AUX":
+                auxiliary_morphology = str(
+                    getattr(auxiliary, "morphology", "")
+                ).casefold()
+                auxiliary_lemma = str(
+                    getattr(auxiliary, "lemma", "")
+                ).casefold()
+                # A modal auxiliary licenses a finite clause even when its
+                # lexical complement is VerbForm=Inf. Other auxiliaries count
+                # only when their morphology is finite or unspecified; an
+                # explicitly infinitival AUX does not by itself prove finiteness.
+                return (
+                    auxiliary_lemma in {
+                        "can", "could", "may", "might", "must", "shall",
+                        "should", "will", "would",
+                    }
+                    or "verbform=fin" in auxiliary_morphology
+                    or auxiliary_morphology in {
+                        "unspecified", "present", "past",
+                        "third_person_singular",
+                    }
+                )
+            if str(getattr(auxiliary, "upos", "")).upper() in {
+                "PUNCT", "CCONJ", "SCONJ",
+            }:
+                break
+        return False
 
     def event_has_subject_after(event_id: str, cue_token: object) -> bool | None:
         event = event_by_id.get(event_id)
@@ -958,6 +1014,7 @@ def _clause_links(
             "adverbial_clause_candidate",
             "adverbial_infinitive_candidate",
             "infinitival_complement_candidate",
+            "complement_clause_candidate",
         }:
             target_attachment_relations = {
                 dependency_relation.split(":", 1)[0]
@@ -972,6 +1029,7 @@ def _clause_links(
                 "adverbial_clause_candidate": "advcl",
                 "adverbial_infinitive_candidate": "advcl",
                 "infinitival_complement_candidate": "xcomp",
+                "complement_clause_candidate": "ccomp",
             }[relation]
             conflicting_clause_relations = {
                 "acl", "advcl", "ccomp", "csubj", "parataxis", "xcomp",
@@ -1396,6 +1454,14 @@ def _clause_links(
 
         # Coordination markers also link clauses, not just objects. Require
         # explicit subjects or a documented shared-subject inheritance.
+        if relation == "complement_clause_candidate":
+            # A finite complement needs its own recoverable subject. This
+            # prevents "suggest that, despite the difficulties in acquiring…"
+            # from binding the matrix verb to an ACL participle inside the
+            # intervening prepositional phrase.
+            if event_has_subject_after(right[0], token) is not True:
+                continue
+
         if relation == "coordinate_clause_candidate":
             # Both endpoints must be event predicates with at least one
             # clause-level argument. Keep the gate permissive enough to cover
@@ -1504,17 +1570,23 @@ def _clause_links(
                     in {"nsubj", "csubj", "obj"}
                     for participant in event.participants
                 ))
+            # A clause-level conjunction needs actual clause evidence,
+            # not merely two event frames with objects. Requiring an aligned
+            # shared subject or distinct overt subjects removes noun-list,
+            # adjunct-preposition and gerund-complement joins.
+            if not (shared_subject_supported or independent_subject_supported):
+                continue
+            if not (
+                event_has_finite_support(left[1])
+                and event_has_finite_support(right[1])
+            ):
+                continue
             if not (has_clause_argument(left[0]) and has_clause_argument(right[0])):
                 continue
-            # Preserve an argument-supported coordination hypothesis when
-            # subject annotations are absent or incomplete. Missing subject
-            # structure lowers confidence; it does not erase a plausible link.
             if shared_subject_supported:
                 confidence = min(0.88, confidence + 0.18)
-            elif independent_subject_supported:
-                confidence = min(0.82, confidence + 0.12)
             else:
-                confidence = min(confidence, 0.42)
+                confidence = min(0.82, confidence + 0.12)
 
         # Do not create an attachment across a hard punctuation boundary.
         lo, hi = sorted((int(left[1].index), int(right[1].index)))
@@ -2079,52 +2151,7 @@ def _clause_links(
             evidence_ids=(evidence,),
         ))
 
-    def event_has_finite_support(event_token: object) -> bool:
-        morphology = str(
-            getattr(event_token, "morphology", "")
-        ).casefold()
-        if (
-            "verbform=fin" in morphology
-            or morphology in {"finite", "present", "past", "third_person_singular"}
-        ):
-            return True
-        # A nonfinite lexical verb can still head a finite predicate phrase
-        # when it is governed by a nearby auxiliary/modal ("could spend").
-        # Do not cross another lexical verb, a clause marker, or punctuation.
-        preceding = [
-            item for item in rows
-            if 0 < int(event_token.index) - int(item.index) <= 3
-        ]
-        for auxiliary in reversed(preceding):
-            if str(getattr(auxiliary, "upos", "")).upper() == "VERB":
-                break
-            if str(getattr(auxiliary, "upos", "")).upper() == "AUX":
-                auxiliary_morphology = str(
-                    getattr(auxiliary, "morphology", "")
-                ).casefold()
-                auxiliary_lemma = str(
-                    getattr(auxiliary, "lemma", "")
-                ).casefold()
-                # A modal auxiliary licenses a finite clause even when its
-                # lexical complement is VerbForm=Inf. Other auxiliaries count
-                # only when their morphology is finite or unspecified; an
-                # explicitly infinitival AUX does not by itself prove finiteness.
-                return (
-                    auxiliary_lemma in {
-                        "can", "could", "may", "might", "must", "shall",
-                        "should", "will", "would",
-                    }
-                    or "verbform=fin" in auxiliary_morphology
-                    or auxiliary_morphology in {
-                        "unspecified", "present", "past",
-                        "third_person_singular",
-                    }
-                )
-            if str(getattr(auxiliary, "upos", "")).upper() in {
-                "PUNCT", "CCONJ", "SCONJ",
-            }:
-                break
-        return False
+
 
     # A fronted infinitival/gerund clause can function as a clausal
     # subject when its object/subject is independently reused as the matrix
