@@ -779,3 +779,35 @@ def test_source_anchor_inspector_reads_path_and_offsets_nested_in_location_fs():
     assert summary["records_missing_orig_start"] == 0
     assert summary["records_missing_orig_end"] == 0
     assert "private/source-b.txt" not in json.dumps(summary)
+
+
+
+def test_round_one_inventory_is_found_beside_full_set_annotations():
+    files = {
+        "masc_wordsense/data/Full_set/round1/README.round1": (
+            b"annotators: 101, 102\n"
+            b"senses, demolish-v:\n"
+            b"masc_sense_id | wn_sensenum | wn_sense\n"
+            b"1 | 2 | destroy or ruin\n"
+        )
+    }
+    path = parser._find_round_readme(
+        files, "masc_wordsense/data/IAA/round1"
+    )
+    assert path == "masc_wordsense/data/Full_set/round1/README.round1"
+    raters, maps = parser._readme_metadata(
+        files, "masc_wordsense/data/IAA/round1"
+    )
+    assert raters == ["101", "102"]
+    assert maps["demolish-v"]["1"]["wordnet_sense_number"] == "2"
+
+
+def test_round_two_point_two_lemma_names_keep_pos_suffix_for_exact_join():
+    assert parser._lemma(
+        "masc_wordsense/data/Full_set/round2.2/fair-j/fair-j-wn.xml"
+    ) == "fair-j"
+    assert parser._select_sense_inventory(
+        {"fair-j": {"1": {"wordnet_sense_number": "3"}}},
+        "fair-j",
+        {"fair-j", "know-v", "land-n"},
+    )[1] == "exact_lemma"
