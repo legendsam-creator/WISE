@@ -57,7 +57,7 @@ def _read_test_jsonl(path: Path) -> tuple[dict, ...]:
 
 def evaluate(records: Iterable[dict], analyzer: EnglishLinguisticTransfer) -> dict:
     coref_pred: set[tuple] = set()
-    ranked_coref_pred: dict[int, set[tuple]] = {1: set(), 3: set(), 5: set()}
+    ranked_coref_pred: dict[int, set[tuple]] = {1: set(), 3: set(), 5: set(), 7: set()}
     coref_gold: set[tuple] = set()
     pronominal_gold: set[tuple] = set()
     clause_pred: set[tuple] = set()
