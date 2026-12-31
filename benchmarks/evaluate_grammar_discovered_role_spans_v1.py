@@ -34,6 +34,21 @@ def _f1(correct, predicted, gold):
     }
 
 
+class ViterbiParserAdapter:
+    """Expose exact best-derivation parsing through the evaluator interface."""
+
+    def __init__(self, parser):
+        self.parser = parser
+
+    def parse(self, tokens):
+        return self.parser.parse_viterbi(tokens)
+
+    def summary(self):
+        result = self.parser.summary()
+        result["evaluation_parse_mode"] = "exact_viterbi_best_derivations"
+        return result
+
+
 def evaluate(model, parser, rows):
     predicate_counts = Counter()
     candidate_counts = Counter()
@@ -194,11 +209,17 @@ def main():
     if overlap:
         raise RuntimeError("document overlap between grammar and role training/validation")
 
-    parser = GrammarChartParser(
-        top_k=args.top_k,
-        max_chart_items=args.max_chart_items,
-        max_tokens=args.max_tokens,
-    ).fit(train)
+    if args.parser_mode == "exact_viterbi":
+        base_parser = GrammarChartParser(
+            top_k=None, max_chart_items=None, max_tokens=args.max_tokens,
+        ).fit(train)
+        parser = ViterbiParserAdapter(base_parser)
+    else:
+        parser = GrammarChartParser(
+            top_k=args.top_k,
+            max_chart_items=args.max_chart_items,
+            max_tokens=args.max_tokens,
+        ).fit(train)
     model = GrammarSpanRoleLabeler().fit(train, parser)
     metrics = evaluate(model, parser, validation)
     report = {
