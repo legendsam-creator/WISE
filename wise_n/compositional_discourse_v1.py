@@ -662,6 +662,18 @@ def _clause_links(
             upos == "SCONJ" or (marker in {"before", "after", "until"} and upos == "ADP")
         ):
             relation = "temporal_clause_candidate"
+        elif (
+            marker == "that"
+            and upos in {"PRON", "DET"}
+            and position + 1 < len(rows)
+            and _surface(rows[position + 1], meaning.text).casefold() == "is"
+            and position > 0
+            and _surface(rows[position - 1], meaning.text) == ":"
+        ):
+            # "That is" after a colon introduces a reformulation rather than
+            # a nominal relative clause. Keep the relation as a hypothesis.
+            relation = "paratactic_clause_candidate"
+            confidence = 0.58
         elif marker == "that" and upos in {"PRON", "DET"}:
             left_for_that = _nearest_event(token, event_tokens, left=True)
             left_event_for_that = event_by_id.get(left_for_that[0]) if left_for_that else None
