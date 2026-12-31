@@ -126,7 +126,7 @@ class UtteranceReasoningResult:
     semantic_roles: tuple[RoleEvidence, ...]
     conflicts: tuple[RelationConflict, ...]
     input_fact_count: int
-    total_fact_count
+    total_fact_count: int
 
     @property
     def executable(self) -> bool:
