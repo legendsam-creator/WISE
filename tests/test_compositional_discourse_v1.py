@@ -671,3 +671,44 @@ def test_coordination_allows_short_prepositional_fronted_adjunct():
         and item.target_event_id == "e-leave-pp"
         for item in document.clause_links
     )
+
+
+def test_bare_complement_requires_an_intervening_embedded_subject():
+    text = "She said he left."
+    meaning = _meaning(
+        "u-bare-complement-subject",
+        text,
+        unresolved_mentions=(("m-she-said", "She"), ("m-he-left", "he")),
+        event_specs=(
+            ("e-say-bare", "say", "said", (("m-she-said", "nsubj"),), "asserted"),
+            ("e-leave-bare", "leave", "left", (("m-he-left", "nsubj"),), "asserted"),
+        ),
+    )
+    document = compose_document([meaning], token_sequences=[_tokens(text)])
+
+    assert any(
+        item.relation == "bare_complement_clause_candidate"
+        and item.source_event_id == "e-say-bare"
+        and item.target_event_id == "e-leave-bare"
+        for item in document.clause_links
+    )
+    assert all(item.status == "hypothesized" for item in document.clause_links)
+
+
+def test_bare_complement_abstains_when_target_has_no_embedded_subject():
+    text = "She said quickly."
+    meaning = _meaning(
+        "u-bare-complement-no-subject",
+        text,
+        unresolved_mentions=(("m-she-said-alone", "She"),),
+        event_specs=(
+            ("e-say-no-subject", "say", "said", (("m-she-said-alone", "nsubj"),), "asserted"),
+            ("e-fail-no-subject", "fail", "fail", (), "asserted"),
+        ),
+    )
+    document = compose_document([meaning], token_sequences=[_tokens(text)])
+
+    assert not any(
+        item.relation == "bare_complement_clause_candidate"
+        for item in document.clause_links
+    )
