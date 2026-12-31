@@ -1888,6 +1888,33 @@ def test_nominal_acl_link_keeps_the_noun_head_separate_from_matrix_event():
             for item in meaning.mentions
         ),
     )
+    raw_tokens = _tokens(text)
+    difficulty_token = next(item for item in raw_tokens if item.surface == "difficulties")
+    acquiring_token = next(item for item in raw_tokens if item.surface == "acquiring")
+    remain_token = next(item for item in raw_tokens if item.surface == "remain")
+    dependency_evidence = (
+        MeaningEvidence(
+            evidence_id="ev-difficulties-governed-by-remain",
+            kind="grammatical_argument",
+            value="nsubj;test;no_marker",
+            source="wise_v18_dependency_hypothesis",
+            confidence=0.95,
+            start=difficulty_token.start,
+            end=difficulty_token.end,
+            source_ref=f"doc:sentence:head:{remain_token.index}",
+        ),
+        MeaningEvidence(
+            evidence_id="ev-acquiring-acl-of-difficulties",
+            kind="grammatical_argument",
+            value="acl;test;no_marker",
+            source="wise_v18_dependency_hypothesis",
+            confidence=0.95,
+            start=acquiring_token.start,
+            end=acquiring_token.end,
+            source_ref=f"doc:sentence:head:{difficulty_token.index}",
+        ),
+    )
+    meaning = replace(meaning, evidence=dependency_evidence)
     tokens = tuple(
         replace(token, upos="VERB", morphology="VerbForm=Ger")
         if token.surface == "acquiring"
@@ -1905,7 +1932,7 @@ def test_nominal_acl_link_keeps_the_noun_head_separate_from_matrix_event():
     assert link.source_event_id == "e-remain-acl"
     assert link.target_event_id == "e-acquire-acl"
     assert link.source_mention_id == "m-difficulties-acl"
-    assert link.marker == "in"
+    assert link.marker == ""
     assert link.confidence >= 0.50
 
 
