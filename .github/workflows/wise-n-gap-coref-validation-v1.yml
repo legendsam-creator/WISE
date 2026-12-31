@@ -7,6 +7,7 @@ on:
     paths:
       - "benchmarks/gap_coref_eval_v1.py"
       - "benchmarks/gap_candidate_ranker_v1.py"
+      - "benchmarks/english_2gib_runtime_smoke_v1.py"
       - "tests/test_gap_coref_eval_v1.py"
       - "tests/test_gap_candidate_ranker_v1.py"
       - "wise_n/document_meaning_v1.py"
@@ -161,6 +162,15 @@ jobs:
             --compact-model results/wise_linguistic_transfer_gap_validation.json \
             --output results/wise_document_candidate_ranker_v1.json
 
+      - name: Verify compact candidate ranker under inference memory caps
+        run: |
+          ulimit -v 1572864
+          python -m benchmarks.english_2gib_runtime_smoke_v1 \
+            --iterations 250 \
+            --max-rss-mib 512 \
+            --candidate-ranker-model results/wise_document_candidate_ranker_v1.json \
+            > results/wise_document_candidate_ranker_2gib_smoke_v1.json
+
       - name: Evaluate trained candidate ranker on untouched GAP validation
         run: |
           python -m benchmarks.gap_coref_eval_v1 \
@@ -170,7 +180,7 @@ jobs:
             --candidate-ranker results/wise_document_candidate_ranker_v1.json \
             --output results/wise_gap_coreference_validation_ranked_v1.json
 
-      - name: Upload aggregate metrics and compact ranker only
+      - name: Upload aggregate metrics, smoke report and compact ranker only
         uses: actions/upload-artifact@v4
         with:
           name: wise-gap-coreference-development-validation-ranker
@@ -178,6 +188,7 @@ jobs:
             results/wise_gap_coreference_development_v1.json
             results/wise_gap_coreference_validation_v1.json
             results/wise_gap_coreference_validation_ranked_v1.json
+            results/wise_document_candidate_ranker_2gib_smoke_v1.json
             results/wise_document_candidate_ranker_v1.json
           if-no-files-found: error
 
