@@ -6,6 +6,7 @@ frozen evaluation documents.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from math import sqrt
 from statistics import mean, stdev
 from typing import Iterable, Sequence
@@ -56,7 +57,11 @@ def _rank_contextual_test_predictions(
         if item.example_id in seen_ids:
             raise ValueError("test example IDs must be unique")
         seen_ids.add(item.example_id)
-        prediction = model.predict(example, graph, method="contextual_nb")
+        prediction = model.predict(
+            replace(example, gold_synset_id=""),
+            graph,
+            method="contextual_nb",
+        )
         if prediction.top_synset_id is None or prediction.confidence is None:
             continue
         ranked.append((
