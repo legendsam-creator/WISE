@@ -1,0 +1,460 @@
+"""Document-separated raw-English graph evaluation on human-authored corpora.
+
+MASC-CONLL supplies syntax and predicate-specific PropBank/NomBank arguments.
+SemCor supplies lexical-sense labels only. Corpus text is read transiently and
+never written to reports. Metrics distinguish predicate, attachment, role
+candidate coverage and contextual sense ranking.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import resource
+import time
+import zipfile
+from collections import Counter
+from pathlib import Path, PurePosixPath
+from typing import Iterable
+
+from benchmarks.fetch_human_authored_eval_sources import (
+    AnnotationDecodeError,
+    _decode_annotation_bytes,
+)
+from benchmarks.human_authored_meaning_eval_v1 import (
+    GoldSentence,
+    load_semcor_document,
+    parse_masc_conll08,
+    stable_document_split,
+)
+from wise_n.english_meaning_graph_v2 import (
+    PredicateRoleFrameLearner,
+    build_utterance_meaning_v2,
+)
+from wise_n.linguistic_analysis_v15 import read_conllu
+from wise_n.linguistic_transfer_v17 import EnglishLinguisticTransfer
+from wise_n.wordnet_semantics_v15 import WordNetLexicalGraph, normalize_lemma
+
+SCHEMA = "WISE.EnglishMeaningGraphEvaluation.v1"
+_PENN_POS = {"N": "n", "V": "v", "J": "a", "R": "r"}
+
+
+def _load_masc_archive(path: Path) -> tuple[GoldSentence, ...]:
+    parsed: list[GoldSentence] = []
+    failures: list[tuple[str, str]] = []
+    with zipfile.ZipFile(path) as archive:
+        for item in archive.infolist():
+            if item.is_dir():
+                continue
+            name = PurePosixPath(item.filename).as_posix()
+            if "__MACOSX/" in name or PurePosixPath(name).name.startswith("._"):
+                continue
+            if PurePosixPath(name).suffix.casefold() not in {".conll", ".txt", ".tsv", ".dep"}:
+                continue
+            raw = archive.read(item)
+            try:
+                decoded, _info = _decode_annotation_bytes(raw, name)
+                parsed.extend(parse_masc_conll08(decoded, source_path=name))
+            except (AnnotationDecodeError, ValueError, IndexError) as exc:
+                failures.append((name, f"{type(exc).__name__}: {str(exc)[:180]}"))
+    if not parsed:
+        raise RuntimeError(
+            f"MASC-CONLL archive contained no parseable sentences; "
+            f"candidate_files_with_errors={len(failures)}"
+        )
+    return tuple(parsed)
+
+
+def _load_semcor_archive(path: Path) -> tuple[dict, ...]:
+    rows: list[dict] = []
+    with zipfile.ZipFile(path) as archive:
+        for item in archive.infolist():
+            if item.is_dir() or not item.filename.casefold().endswith((".yaml", ".yml")):
+                continue
+            name = PurePosixPath(item.filename).as_posix()
+            if "/data/" not in f"/{name}/" and not name.startswith("data/"):
+                continue
+            raw = archive.read(item)
+            decoded = raw.decode("utf-8")
+            rows.extend(load_semcor_document(name, decoded))
+    if not rows:
+        raise RuntimeError("SemCor archive contained no lexical-sense examples")
+    return tuple(rows)
+
+
+def _document_split_report(sentences: Iterable[GoldSentence]) -> dict:
+    documents = {name: set() for name in ("train", "validation", "test")}
+    counts = Counter()
+    for sentence in sentences:
+        documents[sentence.split].add(sentence.document_id)
+        counts[(sentence.split, "sentences")] += 1
+        counts[(sentence.split, "predicates")] += len(sentence.predicates)
+        counts[(sentence.split, "arguments")] += sum(
+            len(predicate.arguments) for predicate in sentence.predicates
+        )
+    overlaps = {}
+    names = ("train", "validation", "test")
+    for index, left in enumerate(names):
+        for right in names[index + 1:]:
+            overlap = documents[left] & documents[right]
+            overlaps[f"{left}__{right}"] = len(overlap)
+            if overlap:
+                raise ValueError(f"document leakage between {left} and {right}")
+    return {
+        "policy": "stable SHA-256 document split: 70% train / 15% validation / 15% test",
+        "document_counts": {name: len(documents[name]) for name in names},
+        "example_counts": {
+            name: {
+                "sentences": counts[(name, "sentences")],
+                "predicates": counts[(name, "predicates")],
+                "arguments": counts[(name, "arguments")],
+            }
+            for name in names
+        },
+        "document_overlap_counts": overlaps,
+    }
+
+
+def _token_offsets(sentence: GoldSentence) -> tuple[tuple[int, int], ...]:
+    result = []
+    cursor = 0
+    for token in sentence.tokens:
+        start, end = cursor, cursor + len(token)
+        result.append((start, end))
+        cursor = end + 1
+    return tuple(result)
+
+
+def _gold_argument_head(sentence: GoldSentence, argument: object) -> int | None:
+    start, end = int(argument.start_token), int(argument.end_token)
+    roots = [
+        index for index in range(start, end + 1)
+        if sentence.heads[index] < start or sentence.heads[index] > end
+    ]
+    return roots[0] if len(roots) == 1 else None
+
+
+def _scores(gold: set, predicted: set) -> dict:
+    true_positive = len(gold & predicted)
+    precision = true_positive / len(predicted) if predicted else 0.0
+    recall = true_positive / len(gold) if gold else 0.0
+    f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
+    return {
+        "gold": len(gold),
+        "predicted": len(predicted),
+        "true_positive": true_positive,
+        "precision": precision,
+        "recall": recall,
+        "f1": f1,
+    }
+
+
+def _graph_predictions(sentence: GoldSentence, meaning) -> tuple[set, set, set]:
+    offsets = _token_offsets(sentence)
+    offset_to_index = {span: index for index, span in enumerate(offsets)}
+    mentions = {item.mention_id: item for item in meaning.mentions}
+    predicates = {item.predicate_id: item for item in meaning.predicates}
+    predicate_index: dict[str, int] = {}
+    for predicate in meaning.predicates:
+        mention = mentions.get(predicate.mention_id) if predicate.mention_id else None
+        if mention is not None:
+            predicate_index[predicate.predicate_id] = offset_to_index.get(
+                (mention.start, mention.end), -1
+            )
+
+    predicted_predicates = {
+        (index,)
+        for index in predicate_index.values()
+        if index >= 0
+    }
+    predicted_attachments = set()
+    event_to_predicate = {}
+    for event in meaning.events:
+        pred_index = predicate_index.get(event.predicate_id, -1)
+        event_to_predicate[event.event_id] = pred_index
+        if pred_index < 0:
+            continue
+        for participant in event.participants:
+            mention = mentions.get(participant.mention_id)
+            if mention is None:
+                continue
+            participant_index = offset_to_index.get((mention.start, mention.end))
+            if participant_index is None:
+                continue
+            relation = str(participant.grammatical_role or "").split(":", 1)[0]
+            predicted_attachments.add((pred_index, participant_index, relation))
+
+    predicted_roles = set()
+    for relation in meaning.relations:
+        if relation.relation_type != "predicate_specific_role_candidate":
+            continue
+        predicate_index_value = event_to_predicate.get(relation.source_id, -1)
+        participant = mentions.get(relation.target_id)
+        if predicate_index_value < 0 or participant is None:
+            continue
+        participant_index = offset_to_index.get((participant.start, participant.end))
+        if participant_index is None:
+            continue
+        prefix = "candidate_propbank_role:"
+        if not relation.label.startswith(prefix):
+            continue
+        roleset_and_role = relation.label[len(prefix):]
+        if ":" not in roleset_and_role:
+            continue
+        roleset, role = roleset_and_role.rsplit(":", 1)
+        predicted_roles.add((predicate_index_value, participant_index, roleset, role))
+    return predicted_predicates, predicted_attachments, predicted_roles
+
+
+def evaluate_masc(
+    sentences: tuple[GoldSentence, ...],
+    analyzer: EnglishLinguisticTransfer,
+) -> dict:
+    train = tuple(item for item in sentences if item.split == "train")
+    validation = tuple(item for item in sentences if item.split == "validation")
+    test = tuple(item for item in sentences if item.split == "test")
+    role_frames = PredicateRoleFrameLearner(
+        min_support_documents=2, max_candidates=8
+    ).fit_gold_sentences(train)
+
+    gold_predicates: set = set()
+    predicted_predicates: set = set()
+    gold_attachments: set = set()
+    predicted_attachments: set = set()
+    gold_roles: set = set()
+    predicted_roles: set = set()
+    train_lemmas = {
+        normalize_lemma(predicate.lemma)
+        for sentence in train for predicate in sentence.predicates
+    }
+    test_lemmas = {
+        normalize_lemma(predicate.lemma)
+        for sentence in test for predicate in sentence.predicates
+    }
+    unseen_predicate_lemmas = test_lemmas - train_lemmas
+    unseen_gold_roles = set()
+    unseen_role_candidates = set()
+    per_sentence = 0
+    for sentence in test:
+        meanings = build_utterance_meaning_v2(
+            sentence.text, analyzer, role_frames=role_frames
+        )
+        pred, attach, roles = _graph_predictions(sentence, meanings)
+        offsets = _token_offsets(sentence)
+        local_gold_predicates = set()
+        local_gold_attachments = set()
+        local_gold_roles = set()
+        for predicate in sentence.predicates:
+            local_gold_predicates.add((predicate.token_index,))
+            for argument in predicate.arguments:
+                head_index = _gold_argument_head(sentence, argument)
+                if head_index is None:
+                    continue
+                raw_relation = (
+                    argument.grammatical_relation
+                    or sentence.dependency_relations[head_index]
+                )
+                grammatical_relation = str(raw_relation).split(":", 1)[0]
+                local_gold_attachments.add((
+                    predicate.token_index, head_index, grammatical_relation
+                ))
+                local_gold_roles.add((
+                    predicate.token_index, head_index,
+                    predicate.roleset, argument.role,
+                ))
+        gold_predicates.update(local_gold_predicates)
+        predicted_predicates.update(pred)
+        gold_attachments.update(local_gold_attachments)
+        predicted_attachments.update(attach)
+        gold_roles.update(local_gold_roles)
+        predicted_roles.update(roles)
+        if any(normalize_lemma(p.lemma) in unseen_predicate_lemmas for p in sentence.predicates):
+            unseen_gold_roles.update(local_gold_roles)
+            unseen_role_candidates.update(roles)
+        per_sentence += 1
+
+    return {
+        "source": "MASC-CONLL / CoNLL-2008 human annotations",
+        "split_policy": "document-disjoint stable SHA-256; test split is never used for fitting",
+        "document_split": _document_split_report(sentences),
+        "role_frame_training": role_frames.summary(),
+        "test_sentences": per_sentence,
+        "predicate_anchors": _scores(gold_predicates, predicted_predicates),
+        "grammatical_argument_attachment": _scores(gold_attachments, predicted_attachments),
+        "predicate_specific_role_candidates": _scores(gold_roles, predicted_roles),
+        "unseen_predicate_lemmas": {
+            "count": len(unseen_predicate_lemmas),
+            "gold_role_count_for_sentences_containing_unseen_predicates": len(unseen_gold_roles),
+            "candidate_role_count_for_sentences_containing_unseen_predicates": len(unseen_role_candidates),
+            "note": "Exact PropBank/NomBank rolesets are not guessed for unseen predicate lemmas; the frame learner abstains.",
+        },
+        "limitations": [
+            "MASC-ConLL is a human-annotated subset and not a representative sample of all English.",
+            "The shallow transfer analyzer is not a full dependency parser; unmatched tokenizations are omitted from exact span metrics.",
+            "PropBank/NomBank role labels are predicate-specific. The benchmark does not map ARG0 to agent or ARG1 to patient.",
+            "This tier evaluates role-frame candidate coverage only where predicate-specific training evidence exists.",
+        ],
+    }
+
+
+def evaluate_semcor(rows: tuple[dict, ...], graph: WordNetLexicalGraph) -> dict:
+    train_rows = [item for item in rows if item.get("split") == "train"]
+    test_rows = [item for item in rows if item.get("split") == "test"]
+    train_lemmas = {
+        normalize_lemma(item["lemma"]) for item in train_rows if item.get("lemma")
+    }
+    counters = Counter()
+    reciprocal_ranks = []
+    novel = Counter()
+    for item in test_rows:
+        lemma = normalize_lemma(str(item.get("lemma", "")))
+        if not lemma:
+            continue
+        tag = str(item.get("pos", "")).upper()
+        pos = _PENN_POS.get(tag[:1])
+        if pos is None:
+            counters["unsupported_pos"] += 1
+            continue
+        ranking = graph.rank_senses_by_context(
+            lemma, str(item.get("text", "")), pos
+        )
+        gold = str(item.get("gold_sense", ""))
+        candidates = [candidate.sense.synset_id for candidate in ranking.candidates]
+        counters["examples"] += 1
+        if gold in candidates:
+            counters["candidate_coverage"] += 1
+            reciprocal_ranks.append(1.0 / (candidates.index(gold) + 1))
+        else:
+            reciprocal_ranks.append(0.0)
+        if candidates and candidates[0] == gold:
+            counters["top1_correct"] += 1
+        if not candidates:
+            counters["no_candidate"] += 1
+        if lemma not in train_lemmas:
+            novel["examples"] += 1
+            if gold in candidates:
+                novel["candidate_coverage"] += 1
+            if candidates and candidates[0] == gold:
+                novel["top1_correct"] += 1
+
+    total = counters["examples"]
+    novel_total = novel["examples"]
+    return {
+        "source": "SemCor / Global WordNet reannotation",
+        "annotation_scope": "lexical word sense only; not semantic role or predicate attachment",
+        "document_split": "stable SHA-256 Brown document split: 70% train / 15% validation / 15% test",
+        "test_examples": total,
+        "candidate_coverage": counters["candidate_coverage"] / total if total else 0.0,
+        "top1_accuracy": counters["top1_correct"] / total if total else 0.0,
+        "mrr": sum(reciprocal_ranks) / len(reciprocal_ranks) if reciprocal_ranks else 0.0,
+        "no_candidate": counters["no_candidate"],
+        "unseen_lemma_test": {
+            "examples": novel_total,
+            "candidate_coverage": novel["candidate_coverage"] / novel_total if novel_total else 0.0,
+            "top1_accuracy": novel["top1_correct"] / novel_total if novel_total else 0.0,
+            "note": "Unseen means absent from SemCor training documents; WordNet lexical definitions remain available.",
+        },
+        "limitations": [
+            "Gloss overlap is a transparent baseline, not a calibrated WSD model.",
+            "The benchmark reports ranking metrics; it does not select a sense for the execution graph.",
+        ],
+    }
+
+
+def run(
+    masc_archive: Path,
+    semcor_archive: Path,
+    ud_train: Path,
+    wordnet_path: Path,
+) -> dict:
+    started = time.perf_counter()
+    from benchmarks.fetch_human_authored_eval_sources import (
+        _decode_annotation_bytes,
+    )
+    from benchmarks.human_authored_meaning_eval_v1 import parse_masc_conll08
+
+    # MASC archive parsing is intentionally performed from temporary local bytes.
+    with zipfile.ZipFile(masc_archive) as archive:
+        sentences = []
+        for item in archive.infolist():
+            if item.is_dir():
+                continue
+            name = PurePosixPath(item.filename).as_posix()
+            if "__MACOSX/" in name or PurePosixPath(name).name.startswith("._"):
+                continue
+            if PurePosixPath(name).suffix.casefold() not in {".conll", ".txt", ".tsv", ".dep"}:
+                continue
+            decoded, _info = _decode_annotation_bytes(archive.read(item), name)
+            sentences.extend(parse_masc_conll08(decoded, source_path=name))
+    sentences = tuple(sentences)
+    if not sentences:
+        raise ValueError("MASC archive has no parsed predicate-argument sentences")
+
+    semcor_rows = _load_semcor_archive(semcor_archive)
+    ud_sentences = read_conllu(ud_train)
+    if not ud_sentences:
+        raise ValueError("pinned UD English Web Treebank training split is empty")
+    graph = WordNetLexicalGraph.from_gwn_lmf(
+        wordnet_path, expected_version="2026"
+    )
+    integrity = graph.integrity_report()
+    if integrity["senses_missing_synset"] or integrity["synset_relations_missing_target"]:
+        raise ValueError("Open English WordNet failed graph integrity validation")
+    analyzer = EnglishLinguisticTransfer(graph=graph).fit(ud_sentences)
+    masc_report = evaluate_masc(sentences, analyzer)
+    semcor_report = evaluate_semcor(semcor_rows, graph)
+    return {
+        "schema": SCHEMA,
+        "resources": {
+            "ud_training_sentences": len(ud_sentences),
+            "wordnet_release": graph.version,
+            "wordnet_integrity": integrity,
+            "masc_sentences": len(sentences),
+            "semcor_sense_annotations": len(semcor_rows),
+            "elapsed_seconds": round(time.perf_counter() - started, 3),
+            "peak_rss_mib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024,
+        },
+        "masc_predicate_argument_graph": masc_report,
+        "semcor_lexical_sense_graph": semcor_report,
+        "data_handling": {
+            "raw_corpus_text_committed": False,
+            "raw_corpus_text_exported": False,
+            "document_ids_exported": False,
+            "only_aggregate_metrics_exported": True,
+        },
+        "claim_boundary": (
+            "This measures candidate graph construction against held-out human annotation. "
+            "It does not establish unrestricted English understanding or execution safety."
+        ),
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--masc-conll", type=Path, required=True)
+    parser.add_argument("--semcor", type=Path, required=True)
+    parser.add_argument("--ud-train", type=Path, required=True)
+    parser.add_argument("--wordnet", type=Path, required=True)
+    parser.add_argument(
+        "--output", type=Path,
+        default=Path("results/wise_english_meaning_graph_v1.json"),
+    )
+    args = parser.parse_args()
+    report = run(args.masc_conll, args.semcor, args.ud_train, args.wordnet)
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(
+        json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    print(json.dumps({
+        "schema": report["schema"],
+        "resources": report["resources"],
+        "masc": report["masc_predicate_argument_graph"],
+        "semcor": report["semcor_lexical_sense_graph"],
+        "output": str(args.output),
+        "raw_text_exported": False,
+    }, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()
