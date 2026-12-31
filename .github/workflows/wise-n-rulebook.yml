@@ -11,7 +11,7 @@ permissions:
 
 concurrency:
   group: wise-n-rulebook-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   rulebook:
