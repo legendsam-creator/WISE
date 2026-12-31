@@ -11,7 +11,7 @@ rules rather than a neural language model or a retained training corpus.
 
 The integrated path is:
 
-`WISE PreparedSentence → UtteranceMeaning.v1 → supported facts → bounded rule closure → provenance-carrying conclusions`
+`WISE PreparedSentence(s) → UtteranceMeaning.v1 → DocumentMeaning.v1 → supported facts → bounded rule closure → provenance-carrying conclusions`
 
 The core reuses four independently developed components:
 
@@ -29,7 +29,9 @@ The core reuses four independently developed components:
   facts, runs English relation rules, and reconstructs evidence/source
   provenance for derived conclusions.
 
-`compact_symbolic_reasoner_v1.py` provides one entry point for these parts.
+`compact_symbolic_reasoner_v1.py` provides one entry point for these parts. Its
+`analyse_prepared_document(...)` method builds a cross-sentence document graph
+through `compositional_discourse_v1.py`.
 
 ## What it can infer
 
@@ -66,6 +68,49 @@ The rulebook deliberately does **not** assume that causation is transitive,
 that a grammatical subject is necessarily an agent, or that every WordNet
 edge is valid for the current sentence. Unknown or unsupported relations remain
 candidate evidence instead of being promoted to conclusions.
+
+## Document composition and discourse
+
+`compositional_discourse_v1.py` adds a lightweight document-level layer
+without changing the `UtteranceMeaning.v1` contract:
+
+- Clause links connect matrix and embedded event frames for complement,
+  infinitival, conditional, causal, concessive, temporal and coordinated
+  clauses. Fronted conditionals are linked in matrix-to-subordinate direction.
+  Bare complements after selected reporting/attitude predicates remain weaker
+  hypotheses. Connector-based attachments are never treated as verified
+  dependency parses.
+- Coreference candidates are built across the current document window from
+  grounded antecedent mentions, pronoun class, entity type, recency and
+  grammatical prominence. A unique, strongly typed non-person reference such
+  as an unambiguous `it` may be selected; personal pronouns are not
+  assigned gender from names or person-type alone. Competing people stay
+  ambiguous, and first-/second-person deixis remains unresolved without a
+  speaker model. No uncertain entity identities are merged.
+- Speech-act frames distinguish statements, questions, commands and
+  exclamations. Quoted spans receive separate frames with `claim_status=reported`,
+  and an identified reporting-subject mention is attached as a speaker
+  candidate. Conditional cues mark claims as hypothesized rather than
+  asserting their contents.
+
+Use the document path when sentence order and discourse context are available:
+
+```python
+from wise_n.compact_symbolic_reasoner_v1 import CompactSymbolicReasoner
+
+document = CompactSymbolicReasoner().analyse_prepared_document(prepared_sentences)
+print(document.clause_links)
+print(document.coreference_candidates)
+print(document.speech_acts)
+```
+
+The new layer is deliberately bounded: it requires already prepared sentences,
+uses clause-marker heuristics rather than a complete syntactic parser, covers
+only a small pronoun inventory, and cannot reliably resolve gender, speaker
+deixis, cataphora, exophora, event anaphora or ambiguous plural agreement.
+Quoted content is represented as reported, not asserted as the narrator's
+belief. The selected coreference status is a typed local decision, not a
+universal guarantee. All document graphs remain non-executable.
 
 ## Runtime and memory policy
 
@@ -111,9 +156,10 @@ pipeline to produce a `PreparedSentence`. The current argument parser uses
 bounded clause-aware hypotheses, not a complete English grammar or a trained
 general-purpose dependency parser. Preposition-role mappings are ambiguity
 candidates, not universal lexical rules. Scope extraction does not yet resolve
-all nested conditionals, quantifier scope, reported speech, discourse-wide
-anaphora or long-distance dependencies. These gaps must be evaluated on
-independently held-out natural English before broader claims are made.
+all nested conditionals, quantifier scope, all reported-speech forms,
+discourse-wide anaphora or long-distance dependencies. The document layer
+covers a bounded subset and still requires independently held-out evaluation
+before broader claims are made.
 
 `UtteranceMeaning.v1` and `UtteranceReasoningResult` are non-executable
 representations. They do not create TaskIR, authorize an action or bypass the
