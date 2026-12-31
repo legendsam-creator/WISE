@@ -117,3 +117,18 @@ def test_document_reasoning_reuses_shared_utterance_reasoner_without_cross_sente
     assert [item[0] for item in result.utterance_results] == ["u1", "u2"]
     assert result.cross_utterance_inference_enabled is False
     assert result.executable is False
+
+
+
+def test_document_coreference_tracks_earlier_mentions_within_same_sentence():
+    meaning = _utterance("u1", "Ruth told Ben she left.", (
+        _mention("m-ruth", "Ruth", 0, 4),
+        _mention("m-ben", "Ben", 10, 13),
+        _mention("m-she", "she", 14, 17),
+    ))
+    document = compose_document((meaning,))
+
+    links = [item for item in document.discourse_references
+             if item.source_mention_id == "m-she"]
+    assert {item.target_mention_id for item in links} == {"m-ruth", "m-ben"}
+    assert all(item.status == "candidate" for item in links)
