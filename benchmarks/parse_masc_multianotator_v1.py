@@ -557,6 +557,62 @@ def _readme_structure_diagnostics(files: dict[str, bytes], round_dir: str) -> di
         "candidate_field_count_distribution": dict(field_counts),
     }
 
+def _round1_global_sense_inventory(text: str) -> tuple[dict[str, dict[str, dict]], dict]:
+    """Parse Round 1's global WordNet 3.1 sense-number/key crosswalk exactly."""
+    maps: dict[str, dict[str, dict]] = defaultdict(dict)
+    active = False
+    header_seen = False
+    row_count = 0
+    invalid_rows = 0
+    numeric_collisions = set()
+    for line in text.splitlines():
+        folded = line.casefold()
+        if "sense inventory" in folded:
+            active = True
+            continue
+        if "wordnet senses used" in folded:
+            break
+        if not active:
+            continue
+        if "wn-3.1 sense" in folded and "wn-sense-key" in folded:
+            header_seen = True
+            continue
+        if not header_seen or not line.strip():
+            continue
+        fields = _readme_fields(line)
+        if len(fields) < 2:
+            continue
+        sense_number, sense_key = fields[0].strip(), fields[1].strip()
+        key_match = re.fullmatch(r"(.+)%([1-5]):[0-9:]+", sense_key)
+        if not re.fullmatch(r"\d+", sense_number) or not key_match:
+            invalid_rows += 1
+            continue
+        lemma, pos_code = key_match.group(1).casefold(), key_match.group(2)
+        pos_suffix = {"1": "n", "2": "v", "3": "j", "4": "r", "5": "j"}[pos_code]
+        lemma_key = f"{lemma}-{pos_suffix}"
+        entry = {
+            "wordnet_sense_number": sense_number,
+            "display_label": sense_key,
+            "label_kind": "wordnet_sense",
+        }
+        maps[lemma_key][sense_key] = entry
+        previous = maps[lemma_key].get(sense_number)
+        if previous and previous["display_label"] != sense_key:
+            numeric_collisions.add((lemma_key, sense_number))
+        else:
+            maps[lemma_key][sense_number] = entry
+        row_count += 1
+    for lemma_key, sense_number in numeric_collisions:
+        maps[lemma_key].pop(sense_number, None)
+    return dict(maps), {
+        "header_found": header_seen,
+        "crosswalk_rows_parsed": row_count,
+        "invalid_rows_skipped": invalid_rows,
+        "numeric_sense_number_collisions": len(numeric_collisions),
+        "lemma_count": len(maps),
+    }
+
+
 def _readme_metadata(files: dict[str, bytes], round_dir: str) -> tuple[list[str], dict[str, dict[str, dict]]]:
     """Parse annotator IDs and source sense-ID -> WordNet sense mappings."""
     name = _find_round_readme(files, round_dir)
@@ -567,6 +623,10 @@ def _readme_metadata(files: dict[str, bytes], round_dir: str) -> tuple[list[str]
     match = re.search(r"annotators\s*:\s*([^\r\n]+)", text, re.I)
     if match:
         annotators = re.findall(r"\d+", match.group(1))
+
+    if PurePosixPath(name).name.casefold() == "readme.round1":
+        round1_maps, _ = _round1_global_sense_inventory(text)
+        return annotators, round1_maps
 
     sense_maps: dict[str, dict[str, dict]] = defaultdict(dict)
     current_lemma: str | None = None
@@ -1050,7 +1110,10 @@ def load_archive(path: str) -> dict:
                     "readme_found": readme_path is not None,
                     "readme_file": PurePosixPath(readme_path).name if readme_path else None,
                     "inventory_lemma_count": len(maps_by_lemma),
-                    "inventory_entry_count": sum(len(entries) for entries in maps_by_lemma.values()),
+                    "inventory_entry_count": sum(
+                        len({entry.get("wordnet_sense_number") for entry in entries.values()})
+                        for entries in maps_by_lemma.values()
+                    ),
                     "xml_files_seen": 0,
                     "xml_lemmas_with_inventory": 0,
                     "xml_lemmas_without_inventory": 0,
