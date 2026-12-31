@@ -341,7 +341,7 @@ def inspect_archive(path: str) -> dict:
                 "line_count": len(text.splitlines()),
                 "nonempty_line_count": len(lines),
                 "row_width_counts": dict(Counter(
-                    str(len(_line_shape(line).get("field_classes", [])))
+                    str(_line_shape(line).get("field_count", 0))
                     for line in lines
                 )),
             }
