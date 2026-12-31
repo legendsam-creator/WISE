@@ -66,24 +66,51 @@ def _prepared(sentence, mention_specs, arguments, *, doc="doc-1", sid="s-1"):
         cursor = end
         low = surface.casefold()
         pos = (
-            "AUX" if low in {"am", "is", "are", "was", "were", "be", "been", "being"} else
-            "VERB" if low in {
-                "gave", "given", "study", "publish", "improve", "evaluate",
-                "reviewed",
+            "AUX" if low in {
+                "am", "is", "are", "was", "were", "be", "been", "being",
+                "do", "does", "did", "have", "has", "had", "can", "could",
+                "may", "might", "must", "shall", "should", "will", "would",
             } else
-            "CCONJ" if low in {"and", "while"} else
-            "ADP" if low in {"by", "to", "for", "with"} else
-            "DET" if low in {"a", "an", "the"} else
+            "VERB" if low in {
+                "gave", "given", "study", "studying", "publish", "improve",
+                "evaluate", "reviewed", "work", "worked", "working", "write",
+                "wrote", "written", "eat", "eaten", "built", "said", "left",
+                "stayed", "try", "go", "arrived",
+            } else
+            "CCONJ" if low in {"and", "but", "or"} else
+            "SCONJ" if low in {"if", "unless", "because", "although", "when", "while", "provided"} else
+            "ADV" if low in {"not", "never", "neither", "only", "just", "merely"} else
+            "ADP" if low in {
+                "about", "above", "across", "after", "against", "along", "among",
+                "around", "as", "at", "before", "behind", "below", "beneath",
+                "beside", "between", "beyond", "by", "despite", "down", "during",
+                "for", "from", "in", "inside", "into", "near", "of", "off", "on",
+                "onto", "out", "outside", "over", "past", "through", "throughout",
+                "to", "toward", "towards", "under", "underneath", "until", "up",
+                "upon", "via", "with", "within", "without",
+            } else
+            "DET" if low in {"a", "an", "the", "this", "that"} else
             "PROPN" if word[:1].isupper() else "NOUN"
         )
         lemma = {
             "gave": "give", "given": "give", "is": "be", "are": "be",
-            "was": "be", "were": "be",
-            "study": "study", "publish": "publish", "improve": "improve",
-            "evaluate": "evaluate", "reviewed": "review",
+            "was": "be", "were": "be", "been": "be", "being": "be",
+            "does": "do", "did": "do", "has": "have", "had": "have",
+            "studying": "study", "studied": "study", "worked": "work",
+            "working": "work", "wrote": "write", "written": "write",
+            "eaten": "eat", "built": "build", "stayed": "stay",
+            "arrived": "arrive", "said": "say", "left": "leave",
+            "reviewed": "review",
         }.get(low, low)
+        morphology = {
+            "was": "past", "were": "past", "did": "past", "had": "past",
+            "worked": "past", "studied": "past", "wrote": "past",
+            "stayed": "past", "arrived": "past", "said": "past", "left": "past",
+            "studying": "gerund", "working": "gerund",
+            "given": "participle", "written": "participle", "eaten": "participle",
+        }.get(low, "unspecified")
         raw_tokens.append(TransferToken(
-            index, surface, lemma, pos, start, end, "unspecified", 0.96, 0.96
+            index, surface, lemma, pos, start, end, morphology, 0.96, 0.96
         ))
 
     raw_mentions = []
@@ -451,3 +478,106 @@ def test_copular_taxonomy_rule_abstains_on_negation_modality_and_conditionals():
         prepared, _, _ = _prepared(sentence, mentions, arguments)
         meaning = adapt_prepared_sentence(prepared)
         assert meaning.relations == ()
+
+
+def test_event_scope_extracts_past_progressive_negation_and_evidence():
+    sentence = "The researcher was not studying."
+    prepared, _, _ = _prepared(
+        sentence,
+        [("researcher", "Person", 1)],
+        [_argument(4, 1, "nsubj")],
+    )
+
+    meaning = adapt_prepared_sentence(prepared)
+    event = meaning.events[0]
+
+    assert event.tense == "past"
+    assert event.aspect == "progressive"
+    assert event.polarity == "negative"
+    assert event.modality == "unknown"
+    assert event.claim_status == "asserted"
+    assert {item.kind for item in meaning.scope_operators} >= {
+        "negation", "temporal"
+    }
+    for operator in meaning.scope_operators:
+        assert sentence[ 
+            next(item.start for item in meaning.evidence if item.evidence_id == operator.evidence_ids[0]):
+            next(item.end for item in meaning.evidence if item.evidence_id == operator.evidence_ids[0])
+        ]
+
+
+def test_future_modality_and_prepositional_roles_remain_hypotheses():
+    sentence = "The researcher will study in Nairobi."
+    prepared, _, _ = _prepared(
+        sentence,
+        [("researcher", "Person", 1), ("Nairobi", "Place", 5)],
+        [
+            _argument(3, 1, "nsubj"),
+            _argument(3, 5, "obl", marker="in"),
+        ],
+    )
+
+    meaning = adapt_prepared_sentence(prepared)
+    event = meaning.events[0]
+
+    assert event.tense == "future"
+    assert event.modality == "intended"
+    assert event.claim_status == "hypothesized"
+    assert any(
+        operator.kind == "modality" and operator.value == "intended"
+        for operator in meaning.scope_operators
+    )
+    role_hypotheses = [
+        relation for relation in meaning.relations
+        if relation.relation_type == "semantic_role_hypothesis"
+    ]
+    assert {relation.label for relation in role_hypotheses} == {
+        "role_candidate:location", "role_candidate:time"
+    }
+    assert all(relation.claim_status == "hypothesized" for relation in role_hypotheses)
+
+
+def test_ambiguous_by_phrase_keeps_agent_and_instrument_as_candidates():
+    sentence = "The machine was repaired by the technician."
+    prepared, _, _ = _prepared(
+        sentence,
+        [("machine", "Object", 1), ("technician", "Person", 6)],
+        [
+            _argument(3, 1, "nsubj:pass"),
+            _argument(3, 6, "obl", marker="by"),
+        ],
+    )
+
+    meaning = adapt_prepared_sentence(prepared)
+    candidates = {
+        relation.label for relation in meaning.relations
+        if relation.relation_type == "semantic_role_hypothesis"
+    }
+
+    assert candidates == {
+        "role_candidate:agent",
+        "role_candidate:instrument",
+        "role_candidate:means",
+    }
+    assert not any(
+        participant.semantic_role not in {"unresolved", "unknown"}
+        for event in meaning.events for participant in event.participants
+    )
+
+
+def test_condition_scope_is_preserved_and_does_not_assert_taxonomy():
+    sentence = "If Fido is a dog."
+    prepared, _, _ = _prepared(
+        sentence,
+        [("Fido", "Person", 1), ("dog", "Animal", 4)],
+        [
+            _argument(2, 1, "nsubj"),
+            _argument(2, 4, "attr"),
+        ],
+    )
+
+    meaning = adapt_prepared_sentence(prepared)
+
+    assert meaning.events[0].claim_status == "hypothesized"
+    assert any(item.kind == "condition" for item in meaning.scope_operators)
+    assert meaning.relations == ()
