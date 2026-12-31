@@ -92,3 +92,30 @@ def test_sentence_length_limit_is_explicit():
     parser = GrammarChartParser(max_tokens=2).fit(_training())
     with pytest.raises(ValueError, match="token limit"):
         parser.parse(["The", "pilot", "waved"])
+
+
+
+def test_duplicate_lexical_alternatives_are_packed_once():
+    parser = GrammarChartParser().fit(_training())
+    forest = parser.parse(
+        ["pilot"],
+        pos_candidates=[[("NOUN", 0.5), ("NOUN", 0.5)]],
+    )
+    lexical = [item for item in forest.alternatives
+               if item.start == 0 and item.end == 1 and item.rule_id == "LEX"]
+    assert len(lexical) == 1
+    assert len({item.alternative_id for item in forest.alternatives}) == len(forest.alternatives)
+
+
+def test_global_packed_node_budget_stops_chart_expansion():
+    parser = GrammarChartParser(top_k=8, max_chart_items=5).fit(_training())
+    forest = parser.parse(["The", "pilot", "waved", "."])
+
+    assert forest.truncated
+    assert len(forest.alternatives) <= 5
+    assert len({item.alternative_id for item in forest.alternatives}) == len(forest.alternatives)
+
+
+def test_invalid_global_chart_budget_is_rejected():
+    with pytest.raises(ValueError, match="chart bounds"):
+        GrammarChartParser(max_chart_items=0)
