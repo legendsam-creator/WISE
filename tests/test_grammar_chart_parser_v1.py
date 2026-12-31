@@ -170,10 +170,14 @@ def test_evaluation_reports_missed_and_extra_span_categories():
 
 
 def test_top_k_pruning_is_distinguished_from_global_budget_exhaustion():
-    parser = GrammarChartParser(top_k=1, max_chart_items=10_000).fit(_training())
+    training = _training() + [
+        _sentence("train-proper", ["Alice", "arrived"],
+                  ["NNP", "VBD"], [1, -1], ["nsubj", "root"])
+    ]
+    parser = GrammarChartParser(top_k=1, max_chart_items=10_000).fit(training)
     forest = parser.parse(
         ["pilot"],
-        pos_candidates=[[("NOUN", 0.6), ("VERB", 0.4)]],
+        pos_candidates=[[("NOUN", 0.6), ("PROPN", 0.4)]],
     )
     assert forest.top_k_pruned
     assert not forest.budget_exhausted
@@ -181,7 +185,11 @@ def test_top_k_pruning_is_distinguished_from_global_budget_exhaustion():
 
 
 def test_evaluation_counts_top_k_pruning_and_budget_exhaustion_separately():
-    parser = GrammarChartParser(top_k=1, max_chart_items=10_000).fit(_training())
+    training = _training() + [
+        _sentence("train-proper", ["Alice", "arrived"],
+                  ["NNP", "VBD"], [1, -1], ["nsubj", "root"])
+    ]
+    parser = GrammarChartParser(top_k=1, max_chart_items=10_000).fit(training)
     heldout = [
         _sentence("prune-count", ["pilot"], ["NN"], [-1], ["root"],
                   split="validation")
