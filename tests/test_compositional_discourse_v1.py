@@ -2109,9 +2109,12 @@ def test_explicit_csubj_dependency_creates_clause_link():
     meaning = replace(
         meaning,
         evidence=(
-            _dependency_evidence(
-                text, "fix", "requires", "csubj",
-                "ev-fix-direct-csubj",
+            replace(
+                _dependency_evidence(
+                    text, "fix", "requires", "csubj",
+                    "ev-fix-direct-csubj",
+                ),
+                kind="grammatical_clause",
             ),
         ),
     )
