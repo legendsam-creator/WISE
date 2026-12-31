@@ -1,0 +1,79 @@
+name: WISE grammar composition independent PUD evaluation
+
+on:
+  push:
+    branches:
+      - research/grammar-chart-parser-v1
+    paths:
+      - ".github/workflows/wise-grammar-composition-pud-v1.yml"
+      - "wise_n/grammar_chart_parser_v1.py"
+      - "wise_n/grammar_composition_v1.py"
+      - "benchmarks/evaluate_grammar_composition_pud_v1.py"
+      - "benchmarks/evaluate_grammar_chart_parser_v1.py"
+      - "benchmarks/fetch_human_authored_eval_sources.py"
+      - "tests/test_grammar_composition_pud_eval_v1.py"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wise-grammar-composition-pud-v1-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  external-human-annotation-evaluation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      PYTHONHASHSEED: "0"
+      PYTHONUNBUFFERED: "1"
+      PUD_COMMIT: "a697bab43d4111073356de0df5802488bca3de7e"
+      PUD_BLOB_SHA: "828f827759e7a9f89a8c42bfe79402dd65db71c3"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: requirements.txt
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Run PUD source-loader and annotation-projection tests
+        run: python -m pytest -q tests/test_grammar_composition_pud_eval_v1.py
+      - name: Acquire MASC-CONLL training source
+        run: |
+          mkdir -p "$RUNNER_TEMP/wise-composition" results
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          from benchmarks.fetch_human_authored_eval_sources import _masc_links, _download
+
+          destination = Path(os.environ["RUNNER_TEMP"]) / "wise-composition" / "masc-conll.zip"
+          _download(_masc_links()["masc-conll.zip"], destination)
+          print({"file": destination.name, "bytes": destination.stat().st_size})
+          PY
+      - name: Acquire pinned independent English-PUD test corpus
+        run: |
+          destination="$RUNNER_TEMP/wise-composition/en_pud-ud-test.conllu"
+          curl --fail --location --retry 3 \
+            "https://raw.githubusercontent.com/UniversalDependencies/UD_English-PUD/$PUD_COMMIT/en_pud-ud-test.conllu" \
+            --output "$destination"
+          actual_blob="$(git hash-object "$destination")"
+          echo "PUD blob SHA-1: $actual_blob"
+          test "$actual_blob" = "$PUD_BLOB_SHA"
+      - name: Evaluate grammar composition on independent PUD annotations
+        run: |
+          python -m benchmarks.evaluate_grammar_composition_pud_v1 \
+            --masc-archive "$RUNNER_TEMP/wise-composition/masc-conll.zip" \
+            --pud-conllu "$RUNNER_TEMP/wise-composition/en_pud-ud-test.conllu" \
+            --report results/wise_grammar_composition_pud_v1.json
+      - name: Upload aggregate metrics only
+        uses: actions/upload-artifact@v4
+        with:
+          name: wise-grammar-composition-pud-v1-aggregate
+          path: results/wise_grammar_composition_pud_v1.json
+          if-no-files-found: error
+          retention-days: 30
