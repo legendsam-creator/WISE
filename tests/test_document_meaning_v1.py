@@ -132,3 +132,24 @@ def test_document_coreference_tracks_earlier_mentions_within_same_sentence():
              if item.source_mention_id == "m-she"]
     assert {item.target_mention_id for item in links} == {"m-ruth", "m-ben"}
     assert all(item.status == "candidate" for item in links)
+
+
+
+def test_document_paragraph_boundaries_are_preserved_and_evidence_backed():
+    first = _utterance("u1", "Ruth arrived.")
+    second = _utterance("u2", "She waited.")
+    third = _utterance("u3", "Then she left.")
+    document = compose_document((first, second, third), paragraph_breaks=(2,))
+
+    assert [item.utterance_ids for item in document.paragraphs] == [
+        ("u1", "u2"), ("u3",)
+    ]
+    assert all(item.evidence_ids for item in document.paragraphs)
+    assert DocumentMeaning.from_dict(document.to_dict()) == document
+
+
+def test_document_rejects_invalid_paragraph_breaks():
+    first = _utterance("u1", "Ruth arrived.")
+    second = _utterance("u2", "She waited.")
+    with pytest.raises(ValueError, match="paragraph breaks"):
+        compose_document((first, second), paragraph_breaks=(2,))
