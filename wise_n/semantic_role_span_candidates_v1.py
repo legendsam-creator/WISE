@@ -280,17 +280,18 @@ class GrammarSpanRoleLabeler(DiscoveredSpanRoleLabeler):
 
             for predicate_index in detected:
                 gold_predicate = gold_by_index.get(predicate_index)
+                proposed = list(grammar_span_candidates(sentence, predicate_index, forest))
+                proposed_keys = {(start, end) for start, end, _candidate in proposed}
                 labels_by_span = defaultdict(set)
                 if gold_predicate is not None:
                     for argument in gold_predicate.arguments:
-                        if argument.start_token <= predicate_index <= argument.end_token:
+                        key = (argument.start_token, argument.end_token)
+                        if key not in proposed_keys:
                             self.training_gold_spans_outside_candidate_limit += 1
                             continue
-                        labels_by_span[(argument.start_token, argument.end_token)].add(argument.role)
+                        labels_by_span[key].add(argument.role)
 
-                for start, end, candidate in grammar_span_candidates(
-                    sentence, predicate_index, forest
-                ):
+                for start, end, candidate in proposed:
                     labels = labels_by_span.get((start, end), set())
                     if len(labels) > 1:
                         self.training_conflicting_spans += 1
