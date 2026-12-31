@@ -409,8 +409,13 @@ def test_semcor_adapter_uses_dev_selected_contextual_log_odds_defaults():
 
     assert prediction == {"synset_id": "oewn-test-n"}
     assert adapter.method == "contextual_log_odds"
-    assert captured == adapter._DEFAULT_LOG_ODDS_OPTIONS
-    assert adapter.fingerprint(ModelStub())["prediction_options"] == captured
+    assert captured == {
+        **adapter._DEFAULT_LOG_ODDS_OPTIONS,
+        "method": "contextual_log_odds",
+    }
+    assert adapter.fingerprint(ModelStub())["prediction_options"] == (
+        adapter._DEFAULT_LOG_ODDS_OPTIONS
+    )
 
 
 def test_semcor_adapter_rejects_unrecognized_prediction_options():
