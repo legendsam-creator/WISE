@@ -100,10 +100,13 @@ def run(
             )
         frames = PredicateRoleFrameLearner.from_compact_dict(frames.to_compact_dict())
     reasoner = UtteranceRuleReasoner()
+    # Use common nouns represented in the UD-trained compact POS inventory.
+    # The smoke test is about the portable inference path, not proper-name
+    # memorization; unseen-name handling has its own generalisation evaluation.
     examples = (
-        "Nora and Milo repair engine",
-        "Nora repairs engine and machine",
-        "Milo plays music",
+        "students and teachers repair engine",
+        "students repair engine and machine",
+        "workers play music",
     )
     attachment_count = role_candidate_count = evidence_count = 0
     for index in range(iterations):
@@ -121,7 +124,7 @@ def run(
             surfaces[item.mention_id]: item
             for event in meaning.events for item in event.participants
         }
-        if example == examples[0] and not {"Nora", "Milo"}.issubset(participants):
+        if example == examples[0] and not {"students", "teachers"}.issubset(participants):
             raise RuntimeError("device profile lost a coordinated subject")
         if example == examples[1] and not {"engine", "machine"}.issubset(participants):
             raise RuntimeError("device profile lost coordinated objects")
