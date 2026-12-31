@@ -104,7 +104,7 @@ jobs:
           })
           PY
 
-      - name: Fetch pinned GAP validation partition only
+      - name: Fetch pinned GAP development and validation partitions only
         run: |
           python - <<'PY'
           import hashlib
@@ -113,29 +113,36 @@ jobs:
           from pathlib import Path
 
           revision = "83135f26025cdd705c04f77e940d0c9201116b80"
-          url = (
-              "https://raw.githubusercontent.com/google-research-datasets/"
-              f"gap-coreference/{revision}/gap-validation.tsv"
-          )
-          destination = Path(os.environ["RUNNER_TEMP"]) / "gap-validation.tsv"
-          request = urllib.request.Request(
-              url, headers={"User-Agent": "WISE-GAP-validation/1.0"}
-          )
-          with urllib.request.urlopen(request, timeout=60) as response:
-              content = response.read()
-          if len(content) < 50_000 or not content.startswith(b"ID\tText\tPronoun\t"):
-              raise RuntimeError("pinned GAP validation file failed size/header checks")
-          destination.write_bytes(content)
-          print({
-              "bytes": len(content),
-              "sha256": hashlib.sha256(content).hexdigest(),
-              "split": "validation",
-              "test_split_downloaded": False,
-          })
+          root = Path(os.environ["RUNNER_TEMP"])
+          for split in ("development", "validation"):
+              filename = f"gap-{split}.tsv"
+              url = (
+                  "https://raw.githubusercontent.com/google-research-datasets/"
+                  f"gap-coreference/{revision}/{filename}"
+              )
+              request = urllib.request.Request(
+                  url, headers={"User-Agent": "WISE-GAP-development-validation/1.0"}
+              )
+              with urllib.request.urlopen(request, timeout=60) as response:
+                  content = response.read()
+              if len(content) < 50_000 or not content.startswith(b"ID\tText\tPronoun\t"):
+                  raise RuntimeError(f"pinned GAP {split} file failed size/header checks")
+              (root / filename).write_bytes(content)
+              print({
+                  "split": split,
+                  "bytes": len(content),
+                  "sha256": hashlib.sha256(content).hexdigest(),
+                  "test_split_downloaded": False,
+              })
           PY
 
-      - name: Evaluate validation examples (candidate-only; no antecedent selection)
+      - name: Evaluate development and validation examples (candidate-only)
         run: |
+          python -m benchmarks.gap_coref_eval_v1 \
+            --gap-tsv "$RUNNER_TEMP/gap-development.tsv" \
+            --compact-model results/wise_linguistic_transfer_gap_validation.json \
+            --split development \
+            --output results/wise_gap_coreference_development_v1.json
           python -m benchmarks.gap_coref_eval_v1 \
             --gap-tsv "$RUNNER_TEMP/gap-validation.tsv" \
             --compact-model results/wise_linguistic_transfer_gap_validation.json \
@@ -145,6 +152,8 @@ jobs:
       - name: Upload aggregate metrics only
         uses: actions/upload-artifact@v4
         with:
-          name: wise-gap-coreference-validation
-          path: results/wise_gap_coreference_validation_v1.json
+          name: wise-gap-coreference-development-validation
+          path: |
+            results/wise_gap_coreference_development_v1.json
+            results/wise_gap_coreference_validation_v1.json
           if-no-files-found: error
