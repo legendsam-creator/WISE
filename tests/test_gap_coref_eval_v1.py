@@ -59,7 +59,7 @@ def test_evaluator_scores_candidates_without_selecting_an_antecedent(tmp_path):
 
     def provider(text, identifier):
         return {
-            "mention_spans": ((0, 3), (8, 11), (21, 24)),
+            "mention_spans": ((0, 3), (8, 11), (20, 23)),
             "links": (
                 (20, 23, 0, 3, 1),
                 (20, 23, 8, 11, 2),
