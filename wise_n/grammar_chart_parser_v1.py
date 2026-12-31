@@ -442,6 +442,7 @@ class GrammarChartParser:
                         break
                     end = start + width
                     for split in range(start + 1, end):
+                        current_phase = "binary"
                         if budget_exhausted:
                             break
                         left_cell = chart[(start, split)]
