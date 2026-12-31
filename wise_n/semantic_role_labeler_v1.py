@@ -127,26 +127,13 @@ class SemanticRoleLabeler:
         self.unaligned_gold_arguments = 0
         self.conflicting_gold_candidates = 0
 
-    @staticmethod
-    def _candidate(sentence: object, predicate_index: int, child_index: int) -> RoleCandidate:
-        relation = sentence.dependency_relations[child_index]
-        return RoleCandidate(
-            predicate_lemma=sentence.predicates_by_index[predicate_index].lemma,
-            predicate_pos=sentence.pos[predicate_index],
-            argument_lemma=sentence.tokens[child_index].casefold(),
-            argument_pos=sentence.pos[child_index],
-            grammatical_relation=relation,
-            token_distance=child_index - predicate_index,
-            direction="left" if child_index < predicate_index else "right",
-        )
-
     def fit(self, sentences: Sequence[object]) -> "SemanticRoleLabeler":
         if not sentences:
             raise ValueError("training sentences are required")
         if any(getattr(row, "split", None) != "train" for row in sentences):
             raise ValueError("fit accepts training-split sentences only")
         documents = {str(row.document_id) for row in sentences}
-        if len(documents) != len(sentences) and not documents:
+        if not documents:
             raise ValueError("training document identities are required")
         if any(not getattr(row, "document_id", None) for row in sentences):
             raise ValueError("every training sentence needs a document_id")
