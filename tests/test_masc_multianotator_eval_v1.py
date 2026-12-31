@@ -402,3 +402,24 @@ def test_inspector_checks_sentence_index_and_agreement_table_row_compatibility()
     assert pairing["status"] == "row_count_matches_with_possible_annotator_header"
     assert pairing["sentence_index_rows"] == 2
     assert pairing["agreement_table_rows"] == 3
+
+
+
+def test_unmapped_numeric_masc_id_is_not_promoted_to_wordnet_sense():
+    labels, kinds = parser._mapped_labels("6", {})
+    assert labels == ["6"]
+    assert kinds == ["unmapped_source_sense_id"]
+
+    xml = b'''<graph><node id="n1"><fs>
+      <f name="annotation0"><fs>
+        <f name="annotator" value="107" />
+        <f name="sense" value="6" />
+      </fs></f>
+    </fs></node></graph>'''
+    result = parser.parse_graf_wordnet_xml(
+        xml, source_path="masc_wordsense/data/Full_set/round3/try-v-wn.xml"
+    )
+    vote = result["judgments"][0]
+    assert vote["label_set"] == ["6"]
+    assert vote["label_kind"] == "unmapped_source_sense_id"
+    assert vote["sense_mapping_status"] == "no_round_inventory"
