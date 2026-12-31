@@ -249,6 +249,7 @@ class MeaningCandidate:
     gloss: str
     source: str
     synset_id: str | None
+    sense_id: str | None = None
     morphemes: tuple[str, ...] = ()
     operation: str | None = None
     matched_context_terms: tuple[str, ...] = ()
@@ -327,9 +328,14 @@ def _wordnet_candidates(
     part_of_speech: str | None,
     context_terms: frozenset[str],
 ) -> list[MeaningCandidate]:
-    senses = graph.senses_for(expression, part_of_speech)
+    senses = graph.senses_for(expression)
+    allowed_pos = {"a", "s"} if part_of_speech == "a" else (
+        {part_of_speech} if part_of_speech else None
+    )
     by_synset: dict[str, object] = {}
     for sense in senses:
+        if allowed_pos is not None and sense.part_of_speech not in allowed_pos:
+            continue
         by_synset.setdefault(sense.synset_id, sense)
     candidates = []
     target_terms = _tokens(expression.replace("_", " "))
@@ -347,6 +353,7 @@ def _wordnet_candidates(
             gloss=gloss,
             source="open_english_wordnet",
             synset_id=synset_id,
+            sense_id=sense.sense_id,
             matched_context_terms=overlap,
         ))
     return candidates
@@ -404,10 +411,12 @@ class CompositionalMeaningEngine:
             if len(stem) < 3:
                 continue
             for pos in base_pos:
+                if pos not in derived_pos:
+                    continue
                 if part_of_speech and part_of_speech not in derived_pos:
                     continue
                 if self.graph.senses_for(stem, pos):
-                    proposals.append((stem, affix, operation, base_pos, derived_pos, 0.62, 0, "prefix_prior"))
+                    proposals.append((stem, affix, operation, (pos,), (pos,), 0.62, 0, "prefix_prior"))
 
         # Data-backed suffix rules take precedence over broad suffix priors.
         learned_by_key: dict[tuple[str, str, str], list[DerivationalRule]] = defaultdict(list)
@@ -421,11 +430,20 @@ class CompositionalMeaningEngine:
             if len(stem) < 3:
                 continue
             for pos in base_pos:
-                if part_of_speech and part_of_speech not in derived_pos:
+                if part_of_speech and part_of_speech not in derived_pos and not (
+                    part_of_speech == "a" and "s" in derived_pos
+                ):
                     continue
                 if not self.graph.senses_for(stem, pos):
                     continue
-                learned = learned_by_key.get((affix, pos, derived_pos[0]), ())
+                learned = tuple(
+                    rule for rule in self.derivational_morphology.rules
+                    if rule.affix == affix and rule.base_pos == pos
+                    and (
+                        not part_of_speech or rule.derived_pos == part_of_speech
+                        or (part_of_speech == "a" and rule.derived_pos == "s")
+                    )
+                )
                 if learned:
                     for rule in learned:
                         learned_operation = _RELATION_OPERATORS[rule.relation][0]
@@ -461,6 +479,7 @@ class CompositionalMeaningEngine:
                         gloss=gloss,
                         source=source,
                         synset_id=sense.synset_id,
+                        sense_id=sense.sense_id,
                         morphemes=(expression[:len(expression)-len(stem)], stem)
                         if expression.startswith(affix) else (stem, affix),
                         operation=operation,
@@ -495,13 +514,7 @@ class CompositionalMeaningEngine:
             add("candidate_pos", candidate.part_of_speech, "oewn_lexical_entry", 0.95)
             add("candidate_source", candidate.source, "candidate_provenance", 0.8)
             terms = _candidate_terms(
-                self.graph,
-                candidate.synset_id or "",
-                candidate.gloss,
-                next((
-                    sense.sense_id for sense in self.graph.senses.values()
-                    if candidate.synset_id and sense.synset_id == candidate.synset_id
-                ), None),
+                self.graph, candidate.synset_id or "", candidate.gloss, candidate.sense_id
             ) if candidate.synset_id else _tokens(candidate.gloss)
             for term in sorted(terms)[:32]:
                 add("candidate_semantic_term", term, "oewn_gloss_or_synonym", 0.65)
@@ -611,12 +624,14 @@ class CompositionalMeaningEngine:
 def build_meaning_case(
     example: WordSenseExample,
     graph: WordNetLexicalGraph,
+    *,
+    engine: CompositionalMeaningEngine | None = None,
 ) -> LenticularCase | None:
     """Convert one annotated SemCor token into same-target competing sense views."""
     candidate_ids = candidate_synset_ids(graph, example.lemma, example.part_of_speech)
     if len(candidate_ids) < 2 or example.gold_synset_id not in candidate_ids:
         return None
-    engine = CompositionalMeaningEngine(graph)
+    engine = engine or CompositionalMeaningEngine(graph)
     context_terms = frozenset(example.context_terms) - _tokens(example.lemma)
     candidates = _wordnet_candidates(
         graph, example.lemma, example.part_of_speech, context_terms
@@ -641,9 +656,10 @@ def build_meaning_training_examples(
     """Create positive/negative candidate-view labels from gold SemCor senses."""
     output: list[ViewTrainingExample] = []
     stats = defaultdict(int)
+    engine = CompositionalMeaningEngine(graph)
     for example in examples:
         stats["annotations_seen"] += 1
-        case = build_meaning_case(example, graph)
+        case = build_meaning_case(example, graph, engine=engine)
         if case is None:
             stats["skipped_no_ambiguous_candidate_set"] += 1
             continue
@@ -696,47 +712,33 @@ def evaluate_meaning_examples(
         minimum_margin=minimum_margin,
     )
     considered = candidate_covered = ambiguous = top1_correct = selected = selected_correct = 0
-    unseen_lemma = unseen_covered = unseen_ambiguous = unseen_top1_correct = 0
-    unseen_selected = unseen_selected_correct = 0
+    unseen_considered = unseen_candidate_covered = unseen_ambiguous = 0
+    unseen_top1_correct = unseen_selected = unseen_selected_correct = 0
+    ranking_engine = LenticularSemanticEngine(model, minimum_posterior=0.01, minimum_margin=0.0)
     for example in examples:
         considered += 1
         is_unseen = example.lemma_key not in training_lemma_pos
+        if is_unseen:
+            unseen_considered += 1
         candidate_ids = candidate_synset_ids(graph, example.lemma, example.part_of_speech)
         if example.gold_synset_id not in candidate_ids:
             continue
         candidate_covered += 1
+        if is_unseen:
+            unseen_candidate_covered += 1
         if len(candidate_ids) < 2:
             continue
-        case = build_meaning_case(example, graph)
+        case = build_meaning_case(example, graph, engine=engine)
         if case is None:
             continue
         ambiguous += 1
-        decision = engine._case(
-            example.lemma,
-            _wordnet_candidates(
-                graph,
-                example.lemma,
-                example.part_of_speech,
-                frozenset(example.context_terms) - _tokens(example.lemma),
-            ),
-            frozenset(example.context_terms) - _tokens(example.lemma),
-            example.context_features,
-            document_id=example.document_id,
-            sentence_id=example.sentence_id,
-            target_id=str(example.token_index),
-        )
-        ranked = LenticularSemanticEngine(
-            model,
-            minimum_posterior=0.01,
-            minimum_margin=0.0,
-        ).evaluate(decision)
+        if is_unseen:
+            unseen_ambiguous += 1
+        ranked = ranking_engine.evaluate(case)
         gold_view = f"sense:{example.gold_synset_id}"
         is_top1_correct = bool(ranked.ranked_views and ranked.ranked_views[0].view_id == gold_view)
         top1_correct += int(is_top1_correct)
         if is_unseen:
-            unseen_lemma += 1
-            unseen_covered += 1
-            unseen_ambiguous += 1
             unseen_top1_correct += int(is_top1_correct)
         if ranked.ranked_views:
             best = ranked.ranked_views[0]
@@ -765,6 +767,8 @@ def evaluate_meaning_examples(
         "selective_recall": selected_correct / ambiguous if ambiguous else 0.0,
         "false_selection_rate": false_selected / ambiguous if ambiguous else 0.0,
         "unseen_lemma": {
+            "annotated_examples": unseen_considered,
+            "gold_candidate_coverage": unseen_candidate_covered / unseen_considered if unseen_considered else 0.0,
             "ambiguous_examples": unseen_ambiguous,
             "ranked_top1_accuracy": unseen_top1_correct / unseen_ambiguous if unseen_ambiguous else None,
             "selected_predictions": unseen_selected,
