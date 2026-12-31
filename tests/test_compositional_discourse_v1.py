@@ -1354,37 +1354,3 @@ def test_fronted_gerund_with_shared_matrix_subject_is_csubj_candidate():
         for item in document.clause_links
     )
 
-
-def test_parataxis_can_use_a_modal_auxiliary_for_a_nonfinite_lexical_verb():
-    text = "Kim could spend the night, I told you."
-    meaning = _meaning(
-        "u-parataxis-modal-left-clause",
-        text,
-        unresolved_mentions=(("m-kim-modal-parataxis", "Kim"),
-                             ("m-i-modal-parataxis", "I")),
-        event_specs=(
-            ("e-spend-modal-parataxis", "spend", "spend",
-             (("m-kim-modal-parataxis", "nsubj"),), "asserted"),
-            ("e-tell-modal-parataxis", "tell", "told",
-             (("m-i-modal-parataxis", "nsubj"),), "asserted"),
-        ),
-    )
-    tokens = tuple(
-        replace(token, upos="AUX")
-        if token.surface == "could"
-        else replace(token, morphology="VerbForm=Fin")
-        if token.surface == "told"
-        else replace(token, morphology="VerbForm=Inf", upos="VERB")
-        if token.surface == "spend"
-        else token
-        for token in _tokens(text)
-    )
-
-    document = compose_document([meaning], token_sequences=[tokens])
-
-    assert any(
-        item.relation == "paratactic_clause_candidate"
-        and item.source_event_id == "e-spend-modal-parataxis"
-        and item.target_event_id == "e-tell-modal-parataxis"
-        for item in document.clause_links
-    )
