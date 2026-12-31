@@ -336,6 +336,7 @@ The first non-executable meaning-graph contract, WISE.UtteranceMeaning.v1, is un
 
 - Roadmap: docs/WISE-N-research-roadmap.md
 - Representation contract: docs/WISE-N-utterance-meaning-v1.md
+- Syntax-to-meaning adapter: docs/WISE-N-utterance-meaning-adapter-v1.md (research/utterance-meaning-adapter-v1)
 - Wiki-ready roadmap page: wiki/Research-Roadmap.md
 
 The repository copy is prepared for the GitHub Wiki, but the connected GitHub tools used for this change do not expose Wiki-page editing. The Wiki itself must be updated separately from the supplied page.
