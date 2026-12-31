@@ -540,6 +540,8 @@ def evaluate_masc(
         evidence_totals["graphs_with_orphan_evidence"] += int(
             bool(audit.orphan_evidence_ids)
         )
+        for kind, count in audit.orphan_evidence_kinds:
+            evidence_totals[f"orphan_evidence_kind::{kind}"] += count
         evidence_totals["accepted_semantic_roles"] += len(reasoning.semantic_roles)
         evidence_totals["recorded_semantic_role_proofs"] += sum(
             item.predicate == "recorded_semantic_role"
@@ -549,7 +551,19 @@ def evaluate_masc(
             item.predicate == "participant_in" for item in reasoning.derived_facts
         )
         evidence_totals["semantic_role_candidates"] += sum(
-            item.kind == "semantic_role" for item in reasoning.candidate_claims
+            item.relation_type in {
+                "predicate_specific_role_candidate",
+                "wordnet_semantic_role_candidate",
+            }
+            for item in meanings.relations
+        )
+        evidence_totals["predicate_specific_role_candidates"] += sum(
+            item.relation_type == "predicate_specific_role_candidate"
+            for item in meanings.relations
+        )
+        evidence_totals["wordnet_semantic_role_candidates"] += sum(
+            item.relation_type == "wordnet_semantic_role_candidate"
+            for item in meanings.relations
         )
         evidence_totals["relations_without_source_evidence"] += sum(
             not item.evidence_ids for item in meanings.relations
