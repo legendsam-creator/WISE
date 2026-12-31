@@ -560,7 +560,20 @@ def gum_coreference_experiences(
         negative_ids = [
             target_id for target_id in prior_ids
             if target_id not in positive_targets
-        ][-max_negative_antecedents:]
+        ]
+        if split == "train":
+            # Retain hard negatives around positive links; sample negative-only
+            # source mentions deterministically so they do not swamp typed links.
+            if positive_targets:
+                negative_budget = min(max_negative_antecedents, 2)
+            else:
+                keep_source = int(hashlib.sha256(
+                    f"{document_id}:{source_id}:bridge-negative".encode("utf-8")
+                ).hexdigest()[:2], 16) % 4 == 0
+                negative_budget = 1 if keep_source else 0
+        else:
+            negative_budget = max_negative_antecedents
+        negative_ids = negative_ids[-negative_budget:] if negative_budget else []
         candidates = [
             (target_id, relation) for target_id, relation in positive_targets.items()
         ]
@@ -757,20 +770,25 @@ class SparseCategoricalCorpusAdapter:
     def fit(self, examples: tuple[LearningExperience, ...]) -> dict[str, Any]:
         labels: Counter[str] = Counter()
         counts: dict[str, Counter[str]] = defaultdict(Counter)
+        feature_totals: Counter[str] = Counter()
         docs: dict[str, set[str]] = defaultdict(set)
         vocabulary: set[str] = set()
         for item in examples:
             label = json.dumps(item.target, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
             labels[label] += 1
             docs[label].add(f"{item.source}\x1f{item.document_id}")
-            for feature in set(str(x) for x in item.inputs.get("features", [])):
+            features = set(str(x) for x in item.inputs.get("features", []))
+            feature_totals[label] += len(features)
+            for feature in features:
                 vocabulary.add(feature)
                 counts[label][feature] += 1
         return {
             "labels": dict(sorted(labels.items())),
             "counts": {k: dict(sorted(v.items())) for k, v in sorted(counts.items())},
+            "feature_totals": dict(sorted(feature_totals.items())),
             "documents": {k: len(v) for k, v in sorted(docs.items())},
             "vocabulary": sorted(vocabulary),
+            "scoring": "multinomial_naive_bayes_binary_features_v2",
         }
 
     def predict(self, model: dict[str, Any], inputs: Mapping[str, Any]) -> Any | None:
@@ -787,10 +805,12 @@ class SparseCategoricalCorpusAdapter:
                 (count + self.alpha) / (total + self.alpha * len(labels))
             )
             observed = model["counts"].get(label, {})
+            feature_total = int(model.get("feature_totals", {}).get(label, count))
+            vocabulary_size = max(1, len(model.get("vocabulary", ())))
             for feature in features:
                 score += __import__("math").log(
                     (observed.get(feature, 0) + self.alpha) /
-                    (count + 2.0 * self.alpha)
+                    (feature_total + self.alpha * vocabulary_size)
                 )
             scores.append((label, score))
         if not scores:
@@ -847,63 +867,63 @@ class BridgingRelationAdapter(SparseCategoricalCorpusAdapter):
 
 
 class DiscourseRelationAdapter(SparseCategoricalCorpusAdapter):
-    """Predict rhetorical relation and nuclearity as distinct structured heads."""
+    """Hierarchical eRST learner: relation family, relation within family, nuclearity."""
 
     def __init__(self, **kwargs):
         super().__init__(name="document-discourse-relation-v1",
                          objective="discourse_relation", **kwargs)
 
-    def fit(self, examples: tuple[LearningExperience, ...]) -> dict[str, Any]:
-        composite = super().fit(examples)
-        heads: dict[str, dict[str, Any]] = {}
-        for field, feature_key in (
-            ("relation", "relation_features"),
-            ("nuclearity", "nuclearity_features"),
-        ):
-            projected = tuple(
-                replace(
-                    item,
-                    inputs={
-                        **item.inputs,
-                        "features": item.inputs.get(feature_key, item.inputs.get("features", ())),
-                    },
-                    target=item.target[field],
-                )
-                for item in examples
+    @staticmethod
+    def _project(examples, field: str, feature_key: str):
+        return tuple(
+            replace(
+                item,
+                inputs={
+                    **item.inputs,
+                    "features": item.inputs.get(feature_key, item.inputs.get("features", ())),
+                },
+                target=item.target[field],
             )
-            heads[field] = super().fit(projected)
-        relation_types: dict[str, Counter[str]] = defaultdict(Counter)
+            for item in examples
+        )
+
+    def fit(self, examples: tuple[LearningExperience, ...]) -> dict[str, Any]:
+        type_examples = self._project(examples, "relation_type", "relation_features")
+        nuclearity_examples = self._project(examples, "nuclearity", "nuclearity_features")
+        relation_type_model = super().fit(type_examples)
+        nuclearity_model = super().fit(nuclearity_examples)
+        by_type: dict[str, list[LearningExperience]] = defaultdict(list)
         for item in examples:
-            relation_types[str(item.target["relation"])][
-                str(item.target["relation_type"])
-            ] += 1
-        relation_type_by_relation = {
-            relation: min(counts, key=lambda value: (-counts[value], value))
-            for relation, counts in relation_types.items()
+            by_type[str(item.target["relation_type"])].append(item)
+        relation_models = {
+            relation_type: super().fit(self._project(
+                tuple(rows), "relation", "relation_features",
+            ))
+            for relation_type, rows in sorted(by_type.items())
         }
         return {
-            **composite,
-            "heads": heads,
-            "relation_type_by_relation": relation_type_by_relation,
-            "head_feature_views": {
-                "relation": "relation_features",
-                "nuclearity": "nuclearity_features",
-            },
+            "relation_type": relation_type_model,
+            "relation_by_type": relation_models,
+            "nuclearity": nuclearity_model,
+            "hierarchy": "relation_type_then_relation_v1",
         }
 
     def predict(self, model: dict[str, Any], inputs: Mapping[str, Any]) -> Any | None:
-        relation_inputs = {
+        relation_features = {
             **inputs, "features": inputs.get("relation_features", inputs.get("features", ())),
         }
-        nuclearity_inputs = {
+        nuclearity_features = {
             **inputs, "features": inputs.get("nuclearity_features", inputs.get("features", ())),
         }
-        relation = super().predict(model["heads"]["relation"], relation_inputs)
-        nuclearity = super().predict(model["heads"]["nuclearity"], nuclearity_inputs)
-        if relation is None or nuclearity is None:
-            return None
-        relation_type = model["relation_type_by_relation"].get(str(relation))
+        relation_type = super().predict(model["relation_type"], relation_features)
         if relation_type is None:
+            return None
+        relation_model = model["relation_by_type"].get(str(relation_type))
+        if relation_model is None:
+            return None
+        relation = super().predict(relation_model, relation_features)
+        nuclearity = super().predict(model["nuclearity"], nuclearity_features)
+        if relation is None or nuclearity is None:
             return None
         return {"relation": relation, "relation_type": relation_type, "nuclearity": nuclearity}
 
@@ -911,49 +931,74 @@ class DiscourseRelationAdapter(SparseCategoricalCorpusAdapter):
         self, model: Mapping[str, Any],
         examples: tuple[LearningExperience, ...],
     ) -> dict[str, Any]:
-        output: dict[str, Any] = {}
-        for field, feature_key in (
-            ("relation", "relation_features"),
-            ("nuclearity", "nuclearity_features"),
-        ):
-            total = answered = correct = 0
-            head = model["heads"][field]
-            for item in examples:
-                inputs = {
-                    **item.inputs,
-                    "features": item.inputs.get(feature_key, item.inputs.get("features", ())),
-                }
-                prediction = super().predict(head, inputs)
-                total += 1
-                if prediction is not None:
-                    answered += 1
-                    correct += canonical_json(prediction) == canonical_json(item.target[field])
-            output[field] = {
-                "examples": total, "answered": answered, "correct": correct,
-                "accuracy": correct / total if total else 0.0,
-                "coverage": answered / total if total else 0.0,
-                "selective_accuracy": correct / answered if answered else 0.0,
-                "training_label_classes": len(head["labels"]),
-            }
-        type_correct = type_answered = 0
-        for item in examples:
-            relation = super().predict(
-                model["heads"]["relation"],
-                {**item.inputs, "features": item.inputs.get("relation_features", item.inputs.get("features", ()))},
-            )
-            relation_type = model["relation_type_by_relation"].get(str(relation)) if relation is not None else None
-            if relation_type is not None:
-                type_answered += 1
-                type_correct += relation_type == item.target["relation_type"]
         total = len(examples)
-        output["relation_type"] = {
-            "examples": total, "answered": type_answered, "correct": type_correct,
-            "accuracy": type_correct / total if total else 0.0,
-            "coverage": type_answered / total if total else 0.0,
-            "selective_accuracy": type_correct / type_answered if type_answered else 0.0,
+        type_correct = type_answered = 0
+        nuclearity_correct = nuclearity_answered = 0
+        relation_conditional_correct = relation_conditional_answered = 0
+        relation_e2e_correct = relation_e2e_answered = 0
+        for item in examples:
+            relation_features = {
+                **item.inputs,
+                "features": item.inputs.get("relation_features", item.inputs.get("features", ())),
+            }
+            nuclearity_features = {
+                **item.inputs,
+                "features": item.inputs.get("nuclearity_features", item.inputs.get("features", ())),
+            }
+            predicted_type = super().predict(model["relation_type"], relation_features)
+            predicted_nuclearity = super().predict(model["nuclearity"], nuclearity_features)
+            if predicted_type is not None:
+                type_answered += 1
+                type_correct += predicted_type == item.target["relation_type"]
+                conditional_model = model["relation_by_type"].get(str(item.target["relation_type"]))
+                if conditional_model is not None:
+                    conditional_relation = super().predict(conditional_model, relation_features)
+                    if conditional_relation is not None:
+                        relation_conditional_answered += 1
+                        relation_conditional_correct += conditional_relation == item.target["relation"]
+                predicted_model = model["relation_by_type"].get(str(predicted_type))
+                if predicted_model is not None:
+                    predicted_relation = super().predict(predicted_model, relation_features)
+                    if predicted_relation is not None:
+                        relation_e2e_answered += 1
+                        relation_e2e_correct += (
+                            predicted_type == item.target["relation_type"]
+                            and predicted_relation == item.target["relation"]
+                        )
+            if predicted_nuclearity is not None:
+                nuclearity_answered += 1
+                nuclearity_correct += predicted_nuclearity == item.target["nuclearity"]
+        output = {
+            "relation_type": {
+                "examples": total, "answered": type_answered, "correct": type_correct,
+                "accuracy": type_correct / total if total else 0.0,
+                "coverage": type_answered / total if total else 0.0,
+                "selective_accuracy": type_correct / type_answered if type_answered else 0.0,
+            },
+            "relation": {
+                "examples": total, "answered": relation_e2e_answered,
+                "correct": relation_e2e_correct,
+                "accuracy": relation_e2e_correct / total if total else 0.0,
+                "coverage": relation_e2e_answered / total if total else 0.0,
+                "selective_accuracy": relation_e2e_correct / relation_e2e_answered if relation_e2e_answered else 0.0,
+                "gold_type_conditional_answered": relation_conditional_answered,
+                "gold_type_conditional_correct": relation_conditional_correct,
+                "gold_type_conditional_accuracy": relation_conditional_correct / total if total else 0.0,
+            },
+            "nuclearity": {
+                "examples": total, "answered": nuclearity_answered,
+                "correct": nuclearity_correct,
+                "accuracy": nuclearity_correct / total if total else 0.0,
+                "coverage": nuclearity_answered / total if total else 0.0,
+                "selective_accuracy": nuclearity_correct / nuclearity_answered if nuclearity_answered else 0.0,
+            },
+            "relation_type_classes": len(model["relation_type"]["labels"]),
+            "fine_relation_classes_by_type": {
+                key: len(value["labels"]) for key, value in model["relation_by_type"].items()
+            },
+            "feature_values_exported": False,
+            "source_text_exported": False,
         }
-        output["feature_values_exported"] = False
-        output["source_text_exported"] = False
         return output
 
     @staticmethod
