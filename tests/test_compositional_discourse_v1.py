@@ -1374,7 +1374,7 @@ def test_parataxis_can_use_a_modal_auxiliary_for_a_nonfinite_lexical_verb():
         if token.surface == "could"
         else replace(token, morphology="VerbForm=Fin")
         if token.surface == "told"
-        else replace(token, morphology="VerbForm=Inf")
+        else replace(token, morphology="VerbForm=Inf", upos="VERB")
         if token.surface == "spend"
         else token
         for token in _tokens(text)
