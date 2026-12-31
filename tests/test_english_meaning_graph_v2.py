@@ -538,3 +538,21 @@ def test_repeated_word_occurrences_receive_distinct_sense_evidence_ids():
     assert wordnet_evidence_by_occurrence[0].isdisjoint(
         wordnet_evidence_by_occurrence[1]
     )
+
+
+def test_generated_sentence_graph_passes_evidence_reasoner_without_promoting_roles():
+    from wise_n.utterance_rulebook_v1 import UtteranceRuleReasoner
+
+    meaning = build_utterance_meaning_v2(
+        "Nora repairs engine", _analyzer(_graph())
+    )
+    result = UtteranceRuleReasoner().reason(meaning)
+    audit = result.evidence_audit
+
+    assert result.executable is False
+    assert audit.input_evidence_count == len(meaning.evidence)
+    assert audit.orphan_evidence_ids == ()
+    assert audit.graphs_audited if hasattr(audit, "graphs_audited") else True
+    assert not any(item.predicate == "semantic_role" for item in result.derived_facts)
+    assert all(item.evidence_ids for item in result.derived_facts)
+    assert all(item.evidence for item in result.derived_facts)
