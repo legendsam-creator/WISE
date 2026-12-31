@@ -818,6 +818,12 @@ def _clause_links(
                     item.mention_id == antecedent.mention_id
                     for item in subject_participants
                 )
+                # An independently expressed embedded subject licenses an
+                # object/oblique gap, not an arbitrary earlier matrix subject.
+                # A matrix subject can head a reduced relative only when that
+                # exact mention is also the embedded predicate's subject.
+                if not shared_head_subject and role not in {"obj", "obl", "nmod"}:
+                    continue
                 following_subjects = [
                     item for item in subject_mentions if item.start >= antecedent.end
                 ]
