@@ -689,9 +689,11 @@ def _clause_links(
         # Coordination markers also link clauses, not just objects. Require
         # explicit subjects or a documented shared-subject inheritance.
         if relation == "coordinate_clause_candidate":
-            # Coordinated clause predicates must themselves be verbal and
-            # reasonably close to the coordinator. This rejects nominal
-            # enumerations such as "graduate students and specialists to discuss".
+            # Both endpoints must be event predicates with at least one
+            # clause-level argument. Keep the gate permissive enough to cover
+            # adjunct-fronted coordination ("and in August 1799 entered"),
+            # but reject nominal lists followed by an infinitival modifier
+            # ("students and specialists to discuss").
             if (
                 str(getattr(left[1], "upos", "")).upper() not in {"VERB", "AUX"}
                 or str(getattr(right[1], "upos", "")).upper() not in {"VERB", "AUX"}
@@ -701,51 +703,20 @@ def _clause_links(
                 item for item in rows
                 if int(token.index) < int(item.index) < int(right[1].index)
             ]
-            # Allow short clause-initial modifiers or subjects after the
-            # coordinator ("and then ran", "and when he arrived"), but not a
-            # noun phrase followed by an infinitival modifier ("and specialists
-            # to discuss"). We leave longer or structurally mixed spans
-            # unresolved rather than force a coordination attachment.
-            allowed_gap_pos = {"ADV", "AUX", "PART", "PUNCT", "SCONJ", "PRON", "DET"}
-            if len(between_right) > 4 or any(
-                str(getattr(item, "upos", "")).upper() not in allowed_gap_pos
-                or (
-                    str(getattr(item, "upos", "")).upper() == "PUNCT"
-                    and _surface(item, meaning.text) in _HARD_BOUNDARIES
-                )
+            if any(
+                str(getattr(item, "upos", "")).upper() == "ADP"
+                and _surface(item, meaning.text).casefold() == "to"
                 for item in between_right
             ):
                 continue
-            evidence_by_id = {item.evidence_id: item for item in meaning.evidence}
-
-            def subject_evidence(event_id: str) -> list[tuple[str, bool]]:
+            def has_clause_argument(event_id: str) -> bool:
                 event = event_by_id.get(event_id)
-                if event is None:
-                    return []
-                output = []
-                for participant in event.participants:
-                    if (participant.grammatical_role or "").split(":", 1)[0] not in {"nsubj", "csubj"}:
-                        continue
-                    inherited = any(
-                        "clause_coordination_inheritance" in evidence_by_id[evidence_id].value
-                        for evidence_id in participant.evidence_ids
-                        if evidence_id in evidence_by_id
-                    )
-                    output.append((participant.mention_id, inherited))
-                return output
-
-            left_subjects = subject_evidence(left[0])
-            right_subjects = subject_evidence(right[0])
-            left_explicit = {mention_id for mention_id, inherited in left_subjects if not inherited}
-            right_explicit = {mention_id for mention_id, inherited in right_subjects if not inherited}
-            left_inherited = {mention_id for mention_id, inherited in left_subjects if inherited}
-            right_inherited = {mention_id for mention_id, inherited in right_subjects if inherited}
-            valid_coordination = bool(
-                (left_explicit and right_explicit)
-                or (left_explicit & right_inherited)
-                or (right_explicit & left_inherited)
-            )
-            if not valid_coordination:
+                return bool(event and any(
+                    (participant.grammatical_role or "").split(":", 1)[0]
+                    in {"nsubj", "csubj", "obj"}
+                    for participant in event.participants
+                ))
+            if not (has_clause_argument(left[0]) and has_clause_argument(right[0])):
                 continue
 
         # Do not create an attachment across a hard punctuation boundary.
