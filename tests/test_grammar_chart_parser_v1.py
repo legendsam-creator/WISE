@@ -304,4 +304,6 @@ def test_research_defaults_do_not_apply_deployment_search_caps():
     summary = parser.summary()
     assert parser.top_k is None
     assert parser.max_chart_items is None
+    assert parser.max_tokens is None
+    assert summary["max_tokens"] is None
     assert summary["research_search_unbounded"] is True
