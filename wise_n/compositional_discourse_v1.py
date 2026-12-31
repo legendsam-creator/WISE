@@ -815,6 +815,8 @@ def _clause_links(
             # In fronted order, subordinate is first and matrix second.
             if int(left[1].index) < int(token.index):
                 source_event, target_event = left[0], right[0]
+        if source_event == target_event:
+            continue
         evidence = add_evidence(MeaningEvidence(
             evidence_id=_stable_id("evidence-clause-marker", meaning.utterance_id, token.index, marker, relation),
             kind="clause_connector",
@@ -1103,9 +1105,17 @@ def _clause_links(
         # Some adapters preserve the nsubj role but fail to align its mention
         # span. In that case require a nominal/pronominal token in the
         # selector-to-predicate interval as independent surface evidence.
-        if not target_subjects and not any(
-            str(getattr(item, "upos", "")).upper() in {"PRON", "PROPN", "NOUN"}
-            for item in between
+        has_subject_role = any(
+            (participant.grammatical_role or "").split(":", 1)[0]
+            in {"nsubj", "csubj"}
+            for participant in target_event.participants
+        )
+        if not target_subjects and not (
+            has_subject_role and any(
+                str(getattr(item, "upos", "")).upper() in {"PRON", "PROPN", "NOUN"}
+                and not _surface(item, meaning.text).casefold().endswith("ly")
+                for item in between
+            )
         ):
             continue
         evidence = add_evidence(MeaningEvidence(
