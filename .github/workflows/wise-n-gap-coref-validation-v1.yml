@@ -1,0 +1,140 @@
+name: WISE GAP independent coreference validation
+
+on:
+  push:
+    branches:
+      - research/rulebook-meaning-integration-v1
+    paths:
+      - "benchmarks/gap_coref_eval_v1.py"
+      - "tests/test_gap_coref_eval_v1.py"
+      - "wise_n/document_meaning_v1.py"
+      - "wise_n/english_meaning_graph_v2.py"
+      - "wise_n/linguistic_transfer_v17.py"
+      - ".github/workflows/wise-n-gap-coref-validation-v1.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gap-validation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install project dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Run GAP and shared document-composition tests
+        run: |
+          python -m pytest -q \
+            tests/test_gap_coref_eval_v1.py \
+            tests/test_document_meaning_v1.py
+
+      - name: Fetch pinned UD English Web Treebank training partition
+        run: |
+          python - <<'PY'
+          import hashlib
+          import os
+          import urllib.request
+          from pathlib import Path
+
+          url = (
+              "https://raw.githubusercontent.com/UniversalDependencies/"
+              "UD_English-EWT/491be069d36e378f67c29f183699eea88308ea42/"
+              "en_ewt-ud-train.conllu"
+          )
+          destination = Path(os.environ["RUNNER_TEMP"]) / "en_ewt-ud-train.conllu"
+          request = urllib.request.Request(
+              url, headers={"User-Agent": "WISE-GAP-validation/1.0"}
+          )
+          with urllib.request.urlopen(request, timeout=60) as response:
+              content = response.read()
+          if len(content) < 100_000:
+              raise RuntimeError("pinned UD EWT training file is unexpectedly small")
+          destination.write_bytes(content)
+          print({
+              "bytes": len(content),
+              "sha256": hashlib.sha256(content).hexdigest(),
+          })
+          PY
+
+      - name: Fit compact linguistic-transfer analyzer on UD train only
+        run: |
+          mkdir -p results
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          from wise_n.linguistic_analysis_v15 import read_conllu
+          from wise_n.linguistic_transfer_v17 import EnglishLinguisticTransfer
+
+          source = Path(os.environ["RUNNER_TEMP"]) / "en_ewt-ud-train.conllu"
+          sentences = read_conllu(source)
+          if not sentences:
+              raise RuntimeError("UD EWT training partition is empty")
+          analyzer = EnglishLinguisticTransfer(graph=None).fit(sentences)
+          output = Path("results/wise_linguistic_transfer_gap_validation.json")
+          output.write_text(
+              json.dumps(analyzer.to_compact_dict(), ensure_ascii=False, sort_keys=True)
+              + "\n",
+              encoding="utf-8",
+          )
+          print({
+              "training_sentences": analyzer.training_sentences,
+              "training_tokens": analyzer.training_tokens,
+              "GAP_training_examples": 0,
+              "compact_model_bytes": output.stat().st_size,
+          })
+          PY
+
+      - name: Fetch pinned GAP validation partition only
+        run: |
+          python - <<'PY'
+          import hashlib
+          import os
+          import urllib.request
+          from pathlib import Path
+
+          revision = "83135f26025cdd705c04f77e940d0c9201116b80"
+          url = (
+              "https://raw.githubusercontent.com/google-research-datasets/"
+              f"gap-coreference/{revision}/gap-validation.tsv"
+          )
+          destination = Path(os.environ["RUNNER_TEMP"]) / "gap-validation.tsv"
+          request = urllib.request.Request(
+              url, headers={"User-Agent": "WISE-GAP-validation/1.0"}
+          )
+          with urllib.request.urlopen(request, timeout=60) as response:
+              content = response.read()
+          if len(content) < 50_000 or not content.startswith(b"ID\tText\tPronoun\t"):
+              raise RuntimeError("pinned GAP validation file failed size/header checks")
+          destination.write_bytes(content)
+          print({
+              "bytes": len(content),
+              "sha256": hashlib.sha256(content).hexdigest(),
+              "split": "validation",
+              "test_split_downloaded": False,
+          })
+          PY
+
+      - name: Evaluate validation examples (candidate-only; no antecedent selection)
+        run: |
+          python -m benchmarks.gap_coref_eval_v1 \
+            --gap-tsv "$RUNNER_TEMP/gap-validation.tsv" \
+            --compact-model results/wise_linguistic_transfer_gap_validation.json \
+            --split validation \
+            --output results/wise_gap_coreference_validation_v1.json
+
+      - name: Upload aggregate metrics only
+        uses: actions/upload-artifact@v4
+        with:
+          name: wise-gap-coreference-validation
+          path: results/wise_gap_coreference_validation_v1.json
+          if-no-files-found: error
