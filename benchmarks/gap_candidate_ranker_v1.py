@@ -63,6 +63,31 @@ def collect_training_pairs(records, analyzer):
                 matches,
                 key=lambda item: sum(item[name] for name in CANDIDATE_RANKER_FEATURES),
             ) if matches else None
+            if features is None:
+                target_detail = next(
+                    (item for item in mention_details
+                     if _overlaps(span_key, tuple(item["span"]))),
+                    None,
+                )
+                if source_detail is None:
+                    reason = "pronoun_source_not_detected"
+                elif target_detail is None:
+                    reason = "candidate_name_not_detected"
+                elif target_detail["mention_type"] == "predicate":
+                    reason = "candidate_name_classified_as_predicate"
+                elif tuple(target_detail["span"])[0] >= source[1]:
+                    gap = record["text"][source[1]:tuple(target_detail["span"])[0]]
+                    if not re.search(r"[,;:—–]", gap):
+                        reason = "future_clause_boundary_not_detected"
+                    elif float(target_detail["role_score"]) < 0.14:
+                        reason = "future_target_subject_evidence_missing"
+                    else:
+                        reason = "future_candidate_other_rejection"
+                elif tuple(target_detail["span"])[1] <= source[0]:
+                    reason = "prior_candidate_other_rejection"
+                else:
+                    reason = "overlapping_candidate_span"
+                rejection_reasons[("gold_" if label else "negative_") + reason] += 1
             spans.append((features, label))
 
         if spans[0][1] == spans[1][1]:
