@@ -1,0 +1,46 @@
+name: WISE compact symbolic core v1
+
+on:
+  push:
+    branches:
+      - research/wise-compact-symbolic-core-v1
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wise-compact-symbolic-core-v1
+  cancel-in-progress: true
+
+jobs:
+  symbolic-core:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PYTHONHASHSEED: "0"
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: requirements.txt
+      - name: Install test dependencies
+        run: python -m pip install -r requirements.txt -r requirements-wsd.txt
+      - name: Run focused symbolic tests under 512 MiB virtual-memory cap
+        run: |
+          ulimit -v 524288
+          python -m pytest -q \
+            tests/test_rules_engine.py \
+            tests/test_utterance_meaning_v1.py \
+            tests/test_utterance_meaning_adapter_v1.py \
+            tests/test_utterance_rulebook_v1.py \
+            tests/test_compact_symbolic_reasoner_v1.py
+      - name: Run full regression suite under 2 GiB virtual-memory cap
+        run: |
+          ulimit -v 2097152
+          python -m pytest -q
