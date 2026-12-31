@@ -278,3 +278,77 @@ def test_document_does_not_guess_cataphora_without_clause_boundary_and_subject_e
     assert any(item.kind == "unresolved_anaphora" for item in document.evidence)
 
 
+
+
+def test_document_candidate_ranker_changes_order_without_selecting_identity():
+    from wise_n.document_meaning_v1 import CANDIDATE_RANKER_FEATURES
+
+    mentions = (
+        _mention("m-ruth", "Ruth", 0, 4),
+        _mention("m-called", "called", 5, 11, "predicate"),
+        _mention("m-ben", "Ben", 12, 15),
+    )
+    predicates = (PredicateNode("p-call", "call", mention_id="m-called"),)
+    events = (EventFrame("e-call", "p-call", (
+        RoleAssignment("m-ruth", "Agent", "nsubj"),
+        RoleAssignment("m-ben", "Patient", "obj"),
+    )),)
+    first = _utterance("u1", "Ruth called Ben.", mentions, predicates, events)
+    second = _utterance("u2", "She answered.", (_mention("m-she", "She", 0, 3),))
+    weights = {name: 0.0 for name in CANDIDATE_RANKER_FEATURES}
+    weights["object_role"] = 8.0
+    weights["subject_role"] = -8.0
+    ranker = {"schema": "WISE.DocumentCandidateRanker.v1", "weights": weights}
+
+    document = compose_document((first, second), candidate_ranker=ranker)
+    links = sorted(
+        (item for item in document.discourse_references
+         if item.source_mention_id == "m-she"),
+        key=lambda item: item.rank,
+    )
+
+    assert [item.target_mention_id for item in links] == ["m-ben", "m-ruth"]
+    assert all(item.status == "candidate" for item in links)
+    assert document.executable is False
+
+
+def test_document_candidate_budget_can_expand_for_offline_diagnostics_only():
+    mentions = tuple(
+        _mention(f"m-{name.lower()}", name, start, start + len(name))
+        for name, start in (
+            ("Ruth", 0), ("Ben", 5), ("Milo", 10), ("Nora", 16),
+            ("Zoe", 22), ("Ava", 27), ("Leo", 32), ("Mia", 37),
+        )
+    )
+    first = _utterance(
+        "u1", "Ruth Ben Milo Nora Zoe Ava Leo Mia.", mentions
+    )
+    second = _utterance("u2", "She waited.", (_mention("m-she", "She", 0, 3),))
+
+    device_document = compose_document((first, second))
+    diagnostic_document = compose_document(
+        (first, second), candidate_budget=128
+    )
+    device_links = [
+        item for item in device_document.discourse_references
+        if item.source_mention_id == "m-she"
+    ]
+    diagnostic_links = [
+        item for item in diagnostic_document.discourse_references
+        if item.source_mention_id == "m-she"
+    ]
+
+    assert len(device_links) <= 7
+    assert len(diagnostic_links) == 8
+    assert all(item.status == "candidate" for item in diagnostic_links)
+
+
+def test_document_candidate_ranker_rejects_invalid_weight_payload():
+    with pytest.raises(ValueError, match="feature schema"):
+        compose_document(
+            (_utterance("u1", "Ruth arrived."),),
+            candidate_ranker={
+                "schema": "WISE.DocumentCandidateRanker.v1",
+                "weights": {"bias": 1.0},
+            },
+        )
