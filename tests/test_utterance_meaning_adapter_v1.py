@@ -66,10 +66,11 @@ def _prepared(sentence, mention_specs, arguments, *, doc="doc-1", sid="s-1"):
         cursor = end
         low = surface.casefold()
         pos = (
+            "AUX" if low in {"am", "is", "are", "was", "were", "be", "been", "being"} else
             "VERB" if low in {
                 "gave", "given", "study", "publish", "improve", "evaluate",
-                "reviewed", "is", "was",
-            } else "AUX" if low in {"is", "was", "were", "be"} else
+                "reviewed",
+            } else
             "CCONJ" if low in {"and", "while"} else
             "ADP" if low in {"by", "to", "for", "with"} else
             "DET" if low in {"a", "an", "the"} else
