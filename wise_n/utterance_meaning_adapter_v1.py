@@ -281,7 +281,12 @@ def adapt_prepared_sentence(
             and item.child_index in tokens
             and tokens[item.child_index].upos in {"NOUN", "PROPN", "ADJ"}
         ), None)
+        head_lemma = str(head_token.lemma or head_token.surface).casefold()
+        copular = head_token.upos == "AUX" and head_lemma in {
+            "be", "is", "are", "am", "was", "were", "been", "being",
+        }
         predicate_token = (
+            head_token if copular else
             complement if head_token.upos == "AUX" and complement is not None
             else head_token
         )
@@ -368,10 +373,6 @@ def adapt_prepared_sentence(
         # are grounded aligned mentions, the subject/complement dependencies are
         # explicit, and no local negation, modal auxiliary or conditional marker
         # makes the relation non-asserted. Adjective complements are excluded.
-        lemma = str(head_token.lemma or head_token.surface).casefold()
-        copular = head_token.upos == "AUX" and lemma in {
-            "be", "is", "are", "am", "was", "were", "been", "being",
-        }
         subject_rows = [
             row for row in rows
             if str(row[0].relation).casefold().split(":")[0] == "nsubj"
