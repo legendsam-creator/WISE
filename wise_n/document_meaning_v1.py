@@ -194,6 +194,11 @@ class DocumentMeaning:
     def executable(self) -> bool:
         return False
 
+    def to_drs(self):
+        """Return a DRS-inspired discourse projection with explicit accessibility."""
+        from .mrs_drs_v1 import build_drs
+        return build_drs(self)
+
     def to_dict(self) -> dict:
         return asdict(self)
 
