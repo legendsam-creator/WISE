@@ -819,14 +819,14 @@ def test_duplicate_gloss_is_counted_as_ambiguous_not_mapped():
         "2": {"wordnet_sense_number": "8", "display_label": "same gloss", "label_kind": "wordnet_sense"},
     }
     assert parser._sense_mapping_status("same gloss", sense_map) == "ambiguous"
-    assert parser._sense_mapping_status("same gloss; 1", sense_map) == "ambiguous"
+    assert parser._sense_mapping_status("{same gloss, 1}", sense_map) == "ambiguous"
 
 
 def test_sentence_index_join_rejects_nonsequential_item_ids():
     files = {
         "masc_wordsense/data/IAA/round3/README.data.round3": b"annotators: 107, 108\\n",
         "masc_wordsense/data/IAA/round3/try-v.txt": (
-            b"item\\t107\\t108\\n10\\t1\\t2\\n30\\t2\\t1\\n"
+            b"107\\t108\\n10\\t1\\t2\\n30\\t2\\t1\\n"
         ),
         "masc_wordsense/data/IAA/round3/round3-try-v-sentences.txt": (
             b"first context\\nsecond context\\n"
