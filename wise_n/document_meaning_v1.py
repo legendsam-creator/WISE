@@ -268,6 +268,8 @@ def load_default_document_candidate_ranker() -> dict:
     path = Path(__file__).with_name("document_candidate_ranker_v1.json")
     payload = json.loads(path.read_text(encoding="utf-8"))
     _candidate_ranker_weights(payload)
+    if payload.get("scope") != "same_paragraph_only":
+        raise ValueError("packaged candidate ranker must declare same-paragraph-only scope")
     blend = payload.get("blend", 0.2)
     if isinstance(blend, bool) or not isinstance(blend, (int, float)):
         raise ValueError("candidate-ranker blend must be numeric")
