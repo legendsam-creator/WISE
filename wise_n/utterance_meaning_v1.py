@@ -30,6 +30,7 @@ _OPERATOR_KINDS = frozenset({
     "negation", "modality", "quantifier", "condition", "causal",
     "temporal", "reported_speech", "focus",
 })
+_CLAIM_STATUSES = frozenset({"asserted", "inferred", "hypothesized", "unknown"})
 
 
 def _text(value: str, field: str) -> str:
@@ -245,6 +246,7 @@ class EventFrame:
     aspect: str = "unspecified"
     polarity: str = "unknown"
     modality: str = "unknown"
+    claim_status: str = "unknown"
     status: str = "candidate"
     confidence: float | None = None
     evidence_ids: tuple[str, ...] = ()
@@ -260,6 +262,8 @@ class EventFrame:
             raise ValueError("unsupported event polarity")
         if self.modality not in _MODALITIES:
             raise ValueError("unsupported event modality")
+        if self.claim_status not in _CLAIM_STATUSES:
+            raise ValueError("unsupported event claim_status")
         if self.status not in _EVENT_STATUSES:
             raise ValueError("unsupported event status")
         _confidence(self.confidence, "event.confidence")
@@ -277,6 +281,7 @@ class SemanticRelation:
     target_id: str
     relation_type: str = "semantic"
     polarity: str = "positive"
+    claim_status: str = "unknown"
     confidence: float | None = None
     evidence_ids: tuple[str, ...] = ()
 
@@ -287,6 +292,8 @@ class SemanticRelation:
             )
         if self.polarity not in _POLARITIES:
             raise ValueError("unsupported relation polarity")
+        if self.claim_status not in _CLAIM_STATUSES:
+            raise ValueError("unsupported relation claim_status")
         _confidence(self.confidence, "relation.confidence")
         object.__setattr__(self, "evidence_ids", _strings(self.evidence_ids, "relation.evidence_id"))
 
@@ -612,7 +619,7 @@ class UtteranceMeaning:
                 **{
                     **{key: item[key] for key in (
                         "event_id", "predicate_id", "tense", "aspect", "polarity",
-                        "modality", "status", "confidence", "evidence_ids",
+                        "modality", "claim_status", "status", "confidence", "evidence_ids",
                     ) if key in item},
                     "participants": tuple(RoleAssignment(**role) for role in item.get("participants", ())),
                 }
