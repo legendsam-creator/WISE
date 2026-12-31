@@ -254,6 +254,8 @@ def evaluate_validation(
     canonical_gold_relation_counts = Counter()
     native_predicted_by_relation = defaultdict(set)
     native_gold_by_relation = defaultdict(set)
+    partial_chart_candidates_by_relation = defaultdict(set)
+    partial_chart_candidate_sentences_by_relation = defaultdict(set)
     predicted_by_parse_status = defaultdict(set)
     gold_by_parse_status = defaultdict(set)
     best_root_predicted_by_family = {name: set() for name in FAMILY_RELATIONS}
@@ -287,29 +289,46 @@ def evaluate_validation(
             build_grammar_attachment_forest(best_root_forest, analysis)
             if best_root_forest is not None else None
         )
-        for candidate in attachments.candidates:
-            native_relation = str(candidate.relation).casefold()
-            native_predicted_by_relation[native_relation].add((
-                sentence.sentence_id,
-                candidate.governor_index,
-                candidate.dependent_index,
-            ))
-            canonical_relation = _canonical_masc_relation(native_relation)
-            if canonical_relation is None:
-                continue
-            family = _family(canonical_relation)
-            if family is None:
-                continue
-            candidate_edge = (
-                sentence.sentence_id,
-                candidate.governor_index,
-                candidate.dependent_index,
-                canonical_relation,
-            )
-            predicted_by_family[family].add(candidate_edge)
-            predicted_by_parse_status[
-                _parse_quality_status(metadata[sentence.sentence_id])
-            ].add(candidate_edge)
+        if forest.roots:
+            for candidate in attachments.candidates:
+                native_relation = str(candidate.relation).casefold()
+                native_predicted_by_relation[native_relation].add((
+                    sentence.sentence_id,
+                    candidate.governor_index,
+                    candidate.dependent_index,
+                ))
+                canonical_relation = _canonical_masc_relation(native_relation)
+                if canonical_relation is None:
+                    continue
+                family = _family(canonical_relation)
+                if family is None:
+                    continue
+                candidate_edge = (
+                    sentence.sentence_id,
+                    candidate.governor_index,
+                    candidate.dependent_index,
+                    canonical_relation,
+                )
+                predicted_by_family[family].add(candidate_edge)
+                predicted_by_parse_status[
+                    _parse_quality_status(metadata[sentence.sentence_id])
+                ].add(candidate_edge)
+        else:
+            # Rootless chart fragments are local hypotheses, not attachments
+            # from a coherent sentence parse. Keep them visible in a separate
+            # diagnostic instead of mixing them into parse-level precision/F1.
+            for candidate in attachments.candidates:
+                canonical_relation = _canonical_masc_relation(candidate.relation)
+                if canonical_relation not in TARGET_RELATIONS:
+                    continue
+                partial_chart_candidates_by_relation[canonical_relation].add((
+                    sentence.sentence_id,
+                    candidate.governor_index,
+                    candidate.dependent_index,
+                ))
+                partial_chart_candidate_sentences_by_relation[canonical_relation].add(
+                    sentence.sentence_id
+                )
 
         if best_root_attachments is not None:
             for candidate in best_root_attachments.candidates:
@@ -440,9 +459,11 @@ def evaluate_validation(
         "split": "validation",
         "annotation_source": "MASC-CONLL human-authored CoNLL-2008 dependency annotations",
         "annotation_boundary": (
-            "Scores exact chart candidate dependency attachments against held-out "
-            "human basic dependency edges. These are attachment-candidate metrics, "
-            "not independent constituency or semantic-role accuracy."
+            "Scores exact dependency attachments extracted only from chart forests "
+            "with a returned sentence root against held-out human basic dependency "
+            "edges. Rootless partial-chart hypotheses are reported separately and "
+            "excluded from parse-level precision/recall/F1; these are not independent "
+            "constituency or semantic-role accuracy."
         ),
         "test_split_parsed_for_partitioning": True,
         "test_split_used_for_fitting": False,
@@ -482,6 +503,25 @@ def evaluate_validation(
             ).items())),
         },
         "overall": _metrics(all_predicted, all_gold),
+        "partial_chart_diagnostics": {
+            "scope": (
+                "Rootless partial-chart hypotheses; not coherent sentence parses "
+                "and excluded from attachment precision/recall/F1."
+            ),
+            "candidate_counts_by_relation": {
+                relation: len(partial_chart_candidates_by_relation[relation])
+                for relation in sorted(TARGET_RELATIONS)
+                if partial_chart_candidates_by_relation[relation]
+            },
+            "sentences_with_candidates_by_relation": {
+                relation: len(partial_chart_candidate_sentences_by_relation[relation])
+                for relation in sorted(TARGET_RELATIONS)
+                if partial_chart_candidate_sentences_by_relation[relation]
+            },
+            "total_candidates": sum(
+                len(values) for values in partial_chart_candidates_by_relation.values()
+            ),
+        },
         "per_construction": result,
         "per_relation": per_relation,
         "per_relation_examples_cap": max_errors_per_family,
