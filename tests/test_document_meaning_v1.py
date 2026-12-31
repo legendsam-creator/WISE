@@ -455,6 +455,6 @@ def test_document_candidate_evidence_records_default_ranker_provenance():
         if item.source_mention_id == "m-she"
     )
     evidence = {item.evidence_id: item.value for item in document.evidence}
-    assert "ranker=WISE.DocumentCandidateRanker.v1;blend=0.20" in evidence[
+    assert "ranker=WISE.DocumentCandidateRanker.v1;blend=0.20;same_paragraph_only" in evidence[
         link.evidence_ids[0]
     ]
