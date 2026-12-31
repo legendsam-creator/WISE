@@ -104,6 +104,9 @@ class DocumentMeaning:
         evidence_map = {item.evidence_id: item for item in self.evidence}
         if len(evidence_map) != len(self.evidence):
             raise ValueError("document evidence IDs must be unique")
+        for item in self.evidence:
+            if item.start is not None and not (0 <= item.start <= item.end <= len(self.text)):
+                raise ValueError("document evidence span is outside document text")
         clause_ids = {item.clause_id for item in self.clauses}
         if len(clause_ids) != len(self.clauses):
             raise ValueError("document clause IDs must be unique")
@@ -153,6 +156,34 @@ class DocumentMeaning:
 
     def to_dict(self) -> dict:
         return asdict(self)
+
+    @classmethod
+    def from_dict(cls, value: dict) -> "DocumentMeaning":
+        if not isinstance(value, dict):
+            raise ValueError("document meaning payload must be an object")
+        return cls(
+            document_id=value["document_id"],
+            text=value["text"],
+            utterances=tuple(
+                UtteranceMeaning.from_dict(item)
+                for item in value.get("utterances", ())
+            ),
+            clauses=tuple(ClauseNode(**item) for item in value.get("clauses", ())),
+            discourse_references=tuple(
+                DiscourseReference(**item)
+                for item in value.get("discourse_references", ())
+            ),
+            speech_acts=tuple(
+                SpeechActFrame(**item) for item in value.get("speech_acts", ())
+            ),
+            quote_boundaries=tuple(
+                QuoteBoundary(**item) for item in value.get("quote_boundaries", ())
+            ),
+            evidence=tuple(
+                MeaningEvidence(**item) for item in value.get("evidence", ())
+            ),
+            schema=value.get("schema", SCHEMA),
+        )
 
 
 def _speech_act(utterance: UtteranceMeaning, evidence: list[MeaningEvidence],
