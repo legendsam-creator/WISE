@@ -35,16 +35,16 @@ PRONOUNS = {
 }
 
 
-def read_test_split(path: Path) -> tuple[str, ...]:
+def read_test_split(path: Path, split: str = "test") -> tuple[str, ...]:
     section = None
     documents = []
     for line in path.read_text(encoding="utf-8").splitlines():
         if line.startswith("## "):
             section = line[3:].strip().casefold()
-        elif section == "test" and line.strip().startswith("* "):
+        elif section == split.casefold() and line.strip().startswith("* "):
             documents.append(line.strip()[2:])
     if not documents or len(documents) != len(set(documents)):
-        raise ValueError("GUM split file has no test documents or duplicate IDs")
+        raise ValueError(f"GUM split {split!r} has no documents or duplicate IDs")
     return tuple(documents)
 
 
@@ -238,7 +238,7 @@ def _coreference_clusters(mentions: dict[str, dict],
     return clusters
 
 
-def document_record(gum_root: Path, document_id: str) -> dict:
+def document_record(gum_root: Path, document_id: str, split: str = "test") -> dict:
     genre = document_id.split("_", 2)[1] if "_" in document_id else ""
     if genre not in ALLOWED_GENRES:
         raise ValueError(f"GUM genre is not in the license allowlist: {document_id}")
@@ -323,7 +323,7 @@ def document_record(gum_root: Path, document_id: str) -> dict:
     ]
     return {
         "document_id": document_id,
-        "split": "test",
+        "split": split,
         "source": "GUM v12.2.0 WebAnno TSV3 and TEI annotations",
         "annotator_id": "GUM-collective-human-annotators",
         "paragraph_breaks": paragraph_breaks,
@@ -334,15 +334,15 @@ def document_record(gum_root: Path, document_id: str) -> dict:
         "utterances": utterances,
     }
 
-def build_test_records(gum_root: Path) -> tuple[dict, ...]:
-    test_documents = read_test_split(gum_root / "splits.md")
+def build_test_records(gum_root: Path, split: str = "test") -> tuple[dict, ...]:
+    test_documents = read_test_split(gum_root / "splits.md", split)
     selected = [
         document_id for document_id in test_documents
         if document_id.split("_", 2)[1] in ALLOWED_GENRES
     ]
     if not selected:
         raise ValueError("no license-compatible GUM test documents were selected")
-    return tuple(document_record(gum_root, document_id) for document_id in selected)
+    return tuple(document_record(gum_root, document_id, split) for document_id in selected)
 
 
 def main() -> None:
@@ -351,9 +351,10 @@ def main() -> None:
     parser.add_argument("--compact-model", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--temporary-jsonl", type=Path, required=True)
+    parser.add_argument("--split", choices=("dev", "test"), default="test")
     args = parser.parse_args()
 
-    records = build_test_records(args.gum_root)
+    records = build_test_records(args.gum_root, args.split)
     args.temporary_jsonl.parent.mkdir(parents=True, exist_ok=True)
     args.temporary_jsonl.write_text(
         "".join(json.dumps(record, ensure_ascii=False) + "\n" for record in records),
@@ -383,7 +384,7 @@ def main() -> None:
     report["dataset"] = {
         "name": "Georgetown University Multilayer Corpus",
         "version": "12.2.0",
-        "split": "test",
+        "split": args.split,
         "documents": len(records),
         "license_compatible_genres_only": True,
         "genres": sorted({item["document_id"].split("_", 2)[1] for item in records}),
