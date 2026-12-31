@@ -18,7 +18,6 @@ from .sparse_language_v11 import (
     SparseLabelMemory,
     SparsePrediction,
     extract_slot_mentions,
-    slot_context_text,
 )
 
 
@@ -161,10 +160,26 @@ class InstructionSlotTagger:
                 len(negative_indices),
                 max(8, len(positive_indices) * self.negative_token_ratio),
             )
+            positive_set = set(positive_indices)
+            hard_negatives = [
+                index for index in negative_indices
+                if any(
+                    neighbour in positive_set
+                    for neighbour in range(max(0, index - 2), min(len(tags), index + 3))
+                )
+            ]
+            selected_negatives = sorted(set(hard_negatives))
             negative_indices.sort(key=lambda index: hashlib.sha256(
-                f"{text}\0{index}".encode("utf-8")
+                f"{text}\\0{index}".encode("utf-8")
             ).digest())
-            for index in negative_indices[:negative_limit]:
+            selected_set = set(selected_negatives)
+            for index in negative_indices:
+                if len(selected_negatives) >= negative_limit:
+                    break
+                if index not in selected_set:
+                    selected_negatives.append(index)
+                    selected_set.add(index)
+            for index in selected_negatives:
                 boundary_examples.append((_token_context(text, tokens, index), "O"))
 
         if not type_examples:
