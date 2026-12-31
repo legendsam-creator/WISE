@@ -105,10 +105,20 @@ def compose_clause_graph(
         raise ValueError("analysis token indices must be unique")
     span_to_predicate = _token_predicate_index(meaning)
     predicate_by_token: dict[int, str] = {}
+    mention_by_token: dict[int, str] = {}
+    mentions_by_span: dict[tuple[int, int], list[str]] = {}
+    for mention in meaning.mentions:
+        mentions_by_span.setdefault((int(mention.start), int(mention.end)), []).append(
+            mention.mention_id
+        )
     for index, token in tokens.items():
-        predicate_id = span_to_predicate.get((int(token.start), int(token.end)))
+        span = (int(token.start), int(token.end))
+        predicate_id = span_to_predicate.get(span)
         if predicate_id is not None:
             predicate_by_token[index] = predicate_id
+        mention_ids = mentions_by_span.get(span, ())
+        if len(mention_ids) == 1:
+            mention_by_token[index] = mention_ids[0]
 
     # Resolve auxiliaries only through explicit aux/copy dependencies.
     auxiliary_parent: dict[int, int] = {}
@@ -139,10 +149,16 @@ def compose_clause_graph(
         parent_predicate = attached_predicate(argument.head_index)
 
         child_predicate = predicate_by_token.get(argument.child_index)
+        relative_antecedent = (
+            mention_by_token.get(argument.head_index)
+            if base_relation == "acl" and relation.endswith("relcl")
+            else None
+        )
+        relation_source = parent_predicate or relative_antecedent
         if (
             relation in _CLAUSAL_RELATIONS
             or base_relation in _CLAUSAL_RELATIONS
-        ) and parent_predicate and child_predicate and parent_predicate != child_predicate:
+        ) and relation_source and child_predicate and relation_source != child_predicate:
             if base_relation == "acl" and relation.endswith("relcl"):
                 relation_type = "relative_clause"
                 label = "relative_clause"
@@ -172,11 +188,11 @@ def compose_clause_graph(
             ))
             relation_id = _stable_id(
                 "clause-relation", meaning.utterance_id,
-                parent_predicate, child_predicate, relation, argument.marker,
+                relation_source, child_predicate, relation, argument.marker,
             )
             relations.setdefault(relation_id, SemanticRelation(
                 relation_id=relation_id,
-                source_id=parent_predicate,
+                source_id=relation_source,
                 label=label,
                 target_id=child_predicate,
                 relation_type=relation_type,
