@@ -163,12 +163,12 @@ class Evaluation:
 class GrammarChartParser:
     schema = "WISE.GrammarChartParser.v1"
 
-    def __init__(self, top_k: int | None = None, max_tokens: int = 120,
+    def __init__(self, top_k: int | None = None, max_tokens: int | None = None,
                  max_chart_items: int | None = None,
                  lexical_weight: float = 1.0,
                  grammar_weight: float = 1.0):
         if ((top_k is not None and not 1 <= top_k <= 64)
-                or max_tokens < 1
+                or (max_tokens is not None and max_tokens < 1)
                 or (max_chart_items is not None and max_chart_items < 1)
                 or not math.isfinite(lexical_weight) or lexical_weight < 0
                 or not math.isfinite(grammar_weight) or grammar_weight < 0
@@ -312,7 +312,7 @@ class GrammarChartParser:
             for symbol, count in sorted(self.start_counts.items())
         ) if self.start_total else ()
         self.start_by_symbol = {rule.rhs[0]: rule for rule in self.start_rules}
-        self.fitted = bool(self.rules)
+        self.fitted = bool(self.rules) and bool(self.start_rules)
         return self
 
     def pos_candidates(self, word: str, limit: int = 4):
@@ -341,7 +341,8 @@ class GrammarChartParser:
     def parse(self, tokens: Sequence[str], pos_candidates=None) -> PackedForest:
         if not self.fitted: raise RuntimeError("fit parser before parsing")
         words = tuple(tokens)
-        if len(words) > self.max_tokens: raise ValueError("sentence exceeds chart token limit")
+        if self.max_tokens is not None and len(words) > self.max_tokens:
+            raise ValueError("sentence exceeds chart token limit")
         if pos_candidates is not None and len(pos_candidates) != len(words):
             raise ValueError("POS candidates must align with tokens")
 
@@ -545,6 +546,7 @@ class GrammarChartParser:
             "max_chart_items": self.max_chart_items,
             "research_search_unbounded": (
                 self.top_k is None and self.max_chart_items is None
+                and self.max_tokens is None
             ),
             "lexical_weight": self.lexical_weight,
             "grammar_weight": self.grammar_weight,
