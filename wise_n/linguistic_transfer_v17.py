@@ -773,7 +773,7 @@ class EnglishLinguisticTransfer:
             "although", "though", "whereas", "when", "while", "before",
             "after", "until", "once", "whenever", "as",
         }
-        relative_markers = {"who", "whom", "whose", "which", "that"}
+        relative_markers = {"who", "whom", "whose", "which", "that", "where"}
         reduced_forms = {"gerund", "participle", "past_participle", "present_participle"}
         arguments_by_head: dict[int, list[ArgumentHypothesis]] = defaultdict(list)
         for item in arguments:
@@ -1004,6 +1004,9 @@ class EnglishLinguisticTransfer:
                 "reduced_relative_nominal_modifier", 0.52)
 
         # Finite and non-finite adverbial clauses with overt subordinators.
+        # A "where" phrase with a preceding nominal antecedent is an ACL
+        # relative clause ("the school where he remained"), not an adverbial
+        # clause attached to the nearest matrix verb.
         # Ignore a nearby participial modifier as the matrix predicate. The
         # matrix endpoint must be finite and carry its own subject evidence.
         subordinator_surfaces = subordinators | {
@@ -1012,6 +1015,8 @@ class EnglishLinguisticTransfer:
         for marker_index, item in enumerate(rows):
             marker = item.surface.casefold()
             if marker not in subordinator_surfaces:
+                continue
+            if marker == "where" and previous_nominal(marker_index) is not None:
                 continue
             previous_token_index = marker_index - 1
             if (
@@ -1052,7 +1057,18 @@ class EnglishLinguisticTransfer:
                 and marker_index < argument.child_index < child_index
                 for argument in arguments
             )
-            if not child_subject and not is_participial(rows[child_index]):
+            has_nominal_acl_parent = any(
+                candidate.relation == "acl"
+                and candidate.child_index == child_index
+                for candidate in candidates.values()
+            )
+            if (
+                not child_subject
+                and (
+                    not is_participial(rows[child_index])
+                    or has_nominal_acl_parent
+                )
+            ):
                 continue
             # Do not attach a subordinator across an intervening
             # coordinator. In "..., including when X and when Y", the
@@ -1157,8 +1173,22 @@ class EnglishLinguisticTransfer:
             # remain xcomp by default. A nominal ACL parent plus an object
             # does not distinguish an argument infinitive ("taken to suggest")
             # from a purpose adjunct.
+            has_finite_auxiliary_support = any(
+                rows[index].upos == "AUX"
+                and (
+                    "verbform=fin" in str(rows[index].morphology or "").casefold()
+                    or str(rows[index].lemma).casefold() in {
+                        "am", "is", "are", "was", "were", "be", "been",
+                        "have", "has", "had", "can", "could", "may",
+                        "might", "must", "shall", "should", "will", "would",
+                    }
+                )
+                for index in range(max(0, parent_index - 3), parent_index)
+            )
             selected_advcl = (
-                advcl_support >= 2 and advcl_support > xcomp_support
+                advcl_support >= 2
+                and advcl_support > xcomp_support
+                and not (participial_parent and has_finite_auxiliary_support)
             )
             if selected_advcl:
                 add(parent_index, child_index, "advcl", "to",
