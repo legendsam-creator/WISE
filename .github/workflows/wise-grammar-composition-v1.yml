@@ -12,6 +12,8 @@ on:
       - "wise_n/linguistic_transfer_v17.py"
       - "tests/test_grammar_chart_parser_v1.py"
       - "tests/test_grammar_composition_v1.py"
+      - "tests/test_grammar_composition_pud_eval_v1.py"
+      - "benchmarks/evaluate_grammar_composition_pud_v1.py"
   pull_request:
     branches:
       - research/compositional-parser-v1
@@ -55,6 +57,7 @@ jobs:
           python -m pytest -q \
             tests/test_grammar_chart_parser_v1.py \
             tests/test_grammar_composition_v1.py \
+            tests/test_grammar_composition_pud_eval_v1.py \
             tests/test_clause_composition_v1.py \
             tests/test_clause_dependency_hypotheses_v1.py
       - name: Run complete repository regression suite
