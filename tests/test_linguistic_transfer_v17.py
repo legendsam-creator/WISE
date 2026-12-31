@@ -637,3 +637,68 @@ def test_clause_relation_channel_requires_independent_subjects_for_parataxis():
         and item.child_index == 4
         for item in relations
     )
+
+
+
+def test_clause_relation_channel_handles_comma_which_and_auxiliary_chain():
+    analyzer = EnglishLinguisticTransfer()
+    tokens = _transfer_tokens([
+        ("The", "the", "DET", "unspecified", 0),
+        ("gains", "gain", "NOUN", "plural", 4),
+        (",", ",", "PUNCT", "unspecified", 9),
+        ("which", "which", "PRON", "unspecified", 11),
+        ("have", "have", "AUX", "present", 17),
+        ("been", "be", "AUX", "participle", 22),
+        ("attributed", "attribute", "VERB", "past_participle", 27),
+        ("to", "to", "ADP", "unspecified", 38),
+        ("training", "training", "NOUN", "unspecified", 41),
+    ])
+
+    relations = analyzer._clause_relations(tokens, ())
+
+    assert any(
+        item.relation == "acl"
+        and item.head_index == 1
+        and item.child_index == 6
+        and item.marker == "which"
+        for item in relations
+    )
+    assert any(
+        item.relation == "aux"
+        and item.head_index == 6
+        and item.child_index == 4
+        for item in relations
+    )
+    assert any(
+        item.relation == "aux"
+        and item.head_index == 6
+        and item.child_index == 5
+        for item in relations
+    )
+
+
+def test_clause_relation_channel_handles_with_nominal_participial_adverbial():
+    analyzer = EnglishLinguisticTransfer()
+    tokens = _transfer_tokens([
+        ("levels", "level", "NOUN", "plural", 0),
+        ("off", "off", "ADV", "unspecified", 7),
+        (",", ",", "PUNCT", "unspecified", 10),
+        ("with", "with", "ADP", "unspecified", 12),
+        ("no", "no", "DET", "unspecified", 17),
+        ("further", "further", "ADJ", "unspecified", 20),
+        ("losses", "loss", "NOUN", "plural", 28),
+        ("occurring", "occur", "VERB", "gerund", 35),
+    ])
+    arguments = (
+        ArgumentHypothesis(7, 6, "nsubj", 0.70, "test"),
+    )
+
+    relations = analyzer._clause_relations(tokens, arguments)
+
+    assert any(
+        item.relation == "advcl"
+        and item.head_index == 0
+        and item.child_index == 7
+        and item.marker == "with"
+        for item in relations
+    )
