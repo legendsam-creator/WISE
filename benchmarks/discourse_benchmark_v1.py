@@ -65,6 +65,15 @@ _CLAUSE_LABELS = frozenset({
     "ccomp", "xcomp", "advcl", "acl", "conj", "parataxis", "csubj", "csubj:pass",
 })
 _QUOTE_CHARS = frozenset({'"', "“", "”", "‘", "’"})
+_THIRD_PERSON_PRONOUNS = frozenset({
+    "he", "him", "his", "himself", "she", "her", "hers", "herself",
+    "it", "its", "itself", "they", "them", "their", "theirs", "themselves",
+    "this", "that", "these", "those", "who", "whom", "whose", "which",
+})
+_FIRST_SECOND_PERSON = frozenset({
+    "i", "me", "my", "mine", "we", "us", "our", "ours",
+    "you", "your", "yours",
+})
 _SURFACE_TRANSLATION = str.maketrans({
     "’": "'", "‘": "'", "“": '"', "”": '"',
     "–": "-", "—": "-", "−": "-",
