@@ -6,6 +6,7 @@ from benchmarks.diagnose_grammar_composition_masc_v1 import (
     FAMILY_RELATIONS,
     _build_parser,
     _canonical_masc_relation,
+    _error_profile,
     evaluate_validation,
 )
 from wise_n.grammar_chart_parser_v1 import Alternative, PackedForest
@@ -62,6 +63,24 @@ def _validation_sentence():
         split="validation",
     )
     return sentence, forest
+
+
+def test_error_profiles_compare_coordinations_after_canonicalization():
+    metadata = {
+        "s": {
+            "heads": (-1, 0),
+            "relations": ("root", "coord"),
+            "pos": ("verb", "verb"),
+            "complete": True,
+            "truncated": False,
+            "top_k_pruned": False,
+            "budget_exhausted": False,
+        }
+    }
+    profile = _error_profile({("s", 0, 1, "conj")}, metadata)
+    assert profile["same_gold_head_wrong_relation"] == 0
+    assert profile["same_gold_relation_wrong_head"] == 0
+    assert profile["gold_dependent_relation_counts"] == {"coord": 1}
 
 
 def test_masc_conll_coordination_labels_are_not_conflated():
