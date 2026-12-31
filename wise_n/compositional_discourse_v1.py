@@ -954,6 +954,41 @@ def _clause_links(
                 for item in between_right
             ):
                 continue
+            # A participial modifier inside the final noun phrase of an
+            # "A, B, or Noun + PP + participle" list is not a coordinated
+            # clause. Require explicit participial morphology and the local
+            # noun-phrase shape; do not apply this to ordinary finite clauses
+            # or fronted adjuncts such as "and in August left".
+            target_morphology = str(getattr(right[1], "morphology", "")).casefold()
+            if "verbform=part" in target_morphology:
+                after_marker = [
+                    item for item in between_right
+                    if str(getattr(item, "upos", "")).upper() not in {"DET", "ADV", "NUM"}
+                ]
+                first_after_marker = after_marker[0] if after_marker else None
+                first_is_nominal = (
+                    first_after_marker is not None
+                    and str(getattr(first_after_marker, "upos", "")).upper()
+                    in {"NOUN", "PROPN"}
+                )
+                adpositions_after_head = [
+                    item for item in after_marker[1:]
+                    if str(getattr(item, "upos", "")).upper() == "ADP"
+                ] if first_is_nominal else []
+                target_subject_mentions = [
+                    mention_by_id.get(subject_id)
+                    for subject_id in event_subject_ids(right[0])
+                ]
+                target_subject_mentions = [
+                    item for item in target_subject_mentions
+                    if item is not None and int(first_after_marker.end) <= item.start < int(right[1].start)
+                ]
+                if first_is_nominal and adpositions_after_head and any(
+                    int(adposition.end) <= mention.start
+                    for adposition in adpositions_after_head
+                    for mention in target_subject_mentions
+                ):
+                    continue
             left_subjects = event_subject_ids(left[0])
             right_subjects = event_subject_ids(right[0])
             shared_subjects = left_subjects.intersection(right_subjects)
