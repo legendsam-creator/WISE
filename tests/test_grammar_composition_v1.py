@@ -368,3 +368,51 @@ def test_public_parse_and_compose_entry_point_uses_fitted_chart_parser():
     assert result.forest is forest
     assert result.meaning.utterance_id == meaning.utterance_id
     assert result.executable is False
+
+
+
+def test_real_binarized_chart_recovers_all_siblings_under_the_true_lexical_head():
+    text = "Ruth persuaded Ben to leave."
+    words = [
+        ("Ruth", "PROPN", "Ruth"),
+        ("persuaded", "VERB", "persuade"),
+        ("Ben", "PROPN", "Ben"),
+        ("to", "PART", "to"),
+        ("leave", "VERB", "leave"),
+        (".", "PUNCT", "."),
+    ]
+    training = SimpleNamespace(
+        document_id="train-controller-tree",
+        sentence_id="train-controller-tree:1",
+        tokens=tuple(item[0] for item in words),
+        pos=tuple(item[1] for item in words),
+        heads=(1, -1, 1, 4, 1, 1),
+        dependency_relations=("nsubj", "root", "obj", "mark", "xcomp", "punct"),
+        split="train",
+    )
+    parser = GrammarChartParser().fit((training,))
+    forest = parser.parse(training.tokens)
+    assert forest.complete
+
+    analysis = _analysis(text, words)
+    meaning = _meaning(
+        text,
+        (("m-ruth-real", "Ruth"), ("m-ben-real", "Ben")),
+        (("p-persuade-real", "persuaded", "persuade"),
+         ("p-leave-real", "leave", "leave")),
+    )
+    composed = compose_grammar_meaning(meaning, analysis, forest)
+    arcs = {
+        (item.governor_index, item.dependent_index, item.relation)
+        for item in composed.attachments.candidates
+    }
+
+    assert (1, 0, "nsubj") in arcs
+    assert (1, 2, "obj") in arcs
+    assert (1, 4, "xcomp") in arcs
+    assert (4, 3, "mark") in arcs
+    controllers = {
+        item.source_id for item in composed.meaning.relations
+        if item.relation_type == "control_or_raising_subject_candidate"
+    }
+    assert controllers == {"m-ruth-real", "m-ben-real"}
