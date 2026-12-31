@@ -276,3 +276,35 @@ def test_document_does_not_guess_cataphora_without_clause_boundary_and_subject_e
 
     assert document.discourse_references == ()
     assert any(item.kind == "unresolved_anaphora" for item in document.evidence)
+
+
+def test_document_requires_subject_evidence_for_cataphoric_pronoun_source():
+    text = "After Ben saw her, Mary left."
+    mentions = (
+        _mention("m-ben", "Ben", 6, 9),
+        _mention("m-saw", "saw", 10, 13, "predicate"),
+        _mention("m-her", "her", 14, 17),
+        _mention("m-mary", "Mary", 19, 23),
+        _mention("m-left", "left", 24, 28, "predicate"),
+    )
+    predicates = (
+        PredicateNode("p-see", "see", mention_id="m-saw"),
+        PredicateNode("p-leave", "leave", mention_id="m-left"),
+    )
+    events = (
+        EventFrame("e-see", "p-see", (
+            RoleAssignment("m-ben", "Agent", "nsubj"),
+            RoleAssignment("m-her", "Patient", "obj"),
+        )),
+        EventFrame("e-leave", "p-leave", (
+            RoleAssignment("m-mary", "Agent", "nsubj"),
+        )),
+    )
+    meaning = _utterance("u1", text, mentions, predicates, events)
+    document = compose_document((meaning,))
+
+    assert not any(
+        item.source_mention_id == "m-her"
+        and item.relation == "cataphora_candidate"
+        for item in document.discourse_references
+    )
