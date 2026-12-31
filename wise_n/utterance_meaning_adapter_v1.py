@@ -19,6 +19,7 @@ from .utterance_meaning_v1 import (
     MeaningMention,
     PredicateNode,
     RoleAssignment,
+    SemanticRelation,
     UtteranceMeaning,
 )
 
@@ -265,6 +266,8 @@ def adapt_prepared_sentence(
     raw_to_predicate: dict[str, str] = {}
     head_by_raw_id: dict[str, int] = {}
     base_events: dict[int, EventFrame] = {}
+    semantic_relations: list[SemanticRelation] = []
+    modal_lemmas = {"can", "could", "may", "might", "must", "shall", "should", "will", "would"}
 
     for head_index in sorted(head_arguments):
         head_token = tokens.get(head_index)
@@ -359,6 +362,104 @@ def adapt_prepared_sentence(
             confidence=None,
             evidence_ids=event_evidence_ids,
         )
+
+        # A deliberately narrow semantic grammar: an asserted copular clause
+        # can express class membership. It is accepted only when both endpoints
+        # are grounded aligned mentions, the subject/complement dependencies are
+        # explicit, and no local negation, modal auxiliary or conditional marker
+        # makes the relation non-asserted. Adjective complements are excluded.
+        lemma = str(head_token.lemma or head_token.surface).casefold()
+        copular = head_token.upos == "AUX" and lemma in {
+            "be", "is", "are", "am", "was", "were", "been", "being",
+        }
+        subject_rows = [
+            row for row in rows
+            if str(row[0].relation).casefold().split(":")[0] == "nsubj"
+        ]
+        complement_rows = [
+            row for row in rows
+            if str(row[0].relation).casefold() in {"attr", "acomp"}
+            and row[0].child_index in tokens
+            and tokens[row[0].child_index].upos in {"NOUN", "PROPN"}
+        ]
+        local_negation = any(
+            str(row[0].relation).casefold() == "neg"
+            or tokens[row[0].child_index].surface.casefold() in {"not", "n't", "never"}
+            for row in rows if row[0].child_index in tokens
+        )
+        local_modality = any(
+            str(row[0].relation).casefold() == "aux"
+            and str(tokens[row[0].child_index].lemma or tokens[row[0].child_index].surface).casefold()
+            in modal_lemmas
+            for row in rows if row[0].child_index in tokens
+        )
+        conditional_markers = {"if", "unless", "whether"}
+        clause_words = {
+            source_text[int(token.start):int(token.end)].casefold()
+            for token in tokens.values()
+        }
+        conditional = bool(clause_words & conditional_markers)
+        if copular and len(subject_rows) == 1 and len(complement_rows) == 1 and not (
+            local_negation or local_modality or conditional
+        ):
+            subject_argument, subject_mention_id, subject_evidence_id = subject_rows[0]
+            complement_argument, complement_mention_id, complement_evidence_id = complement_rows[0]
+            subject_token = tokens[subject_argument.child_index]
+            complement_token = tokens[complement_argument.child_index]
+            subject_mention = mentions[subject_mention_id]
+            complement_mention = mentions[complement_mention_id]
+            if (
+                subject_mention.grounding_status == "grounded"
+                and subject_mention.entity_id is not None
+                and complement_mention.grounding_status == "grounded"
+                and complement_mention.entity_id is not None
+                and subject_mention_id != complement_mention_id
+                and subject_token.upos in {"NOUN", "PROPN"}
+            ):
+                relation_label = (
+                    "instance_of" if subject_token.upos == "PROPN"
+                    else "subclass_of"
+                )
+                relation_start = min(int(subject_token.start), int(complement_token.start))
+                relation_end = max(int(subject_token.end), int(complement_token.end))
+                relation_confidence = min(
+                    _confidence(subject_argument.confidence, label="copular subject"),
+                    _confidence(complement_argument.confidence, label="copular complement"),
+                    _confidence(
+                        getattr(head_token, "lemma_confidence", 0.0),
+                        label="copular predicate",
+                    ),
+                )
+                relation_evidence_id = add_evidence(MeaningEvidence(
+                    evidence_id=_stable_id(
+                        "evidence-copular-taxonomy", document_id, sentence_id,
+                        head_index, subject_mention_id, complement_mention_id,
+                    ),
+                    kind="dependency_backed_taxonomic_relation",
+                    value=source_text[relation_start:relation_end],
+                    source="wise_v18_copular_taxonomy_pattern",
+                    confidence=relation_confidence,
+                    start=relation_start,
+                    end=relation_end,
+                    source_ref=f"{document_id}:{sentence_id}:copula:{head_index}",
+                ))
+                semantic_relations.append(SemanticRelation(
+                    relation_id=_stable_id(
+                        "relation-copular-taxonomy", document_id, sentence_id,
+                        head_index, subject_mention_id, complement_mention_id,
+                    ),
+                    source_id=subject_mention.entity_id,
+                    label=relation_label,
+                    target_id=complement_mention.entity_id,
+                    relation_type="taxonomy",
+                    polarity="positive",
+                    claim_status="asserted",
+                    confidence=relation_confidence,
+                    evidence_ids=tuple(sorted({
+                        subject_evidence_id, complement_evidence_id,
+                        predicate_evidence_id, relation_evidence_id,
+                    })),
+                ))
 
     # Canonicalize reversed LSE pair cases. Alternatives are grouped by one
     # predicate and one participant pair, never by sentence proximity or
@@ -563,6 +664,7 @@ def adapt_prepared_sentence(
         entities=tuple(sorted(entities.values(), key=lambda item: item.entity_id)),
         predicates=tuple(sorted(predicates.values(), key=lambda item: item.predicate_id)),
         events=tuple(sorted(events, key=lambda item: item.event_id)),
+        relations=tuple(sorted(semantic_relations, key=lambda item: item.relation_id)),
         interpretation_groups=tuple(sorted(groups, key=lambda item: item.group_id)),
         evidence=tuple(sorted(evidence.values(), key=lambda item: item.evidence_id)),
     )
