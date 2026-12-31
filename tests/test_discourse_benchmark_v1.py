@@ -12,6 +12,7 @@ def test_entity_annotation_brackets_preserve_nested_open_close_order():
     assert events == [
         ("open", "1", "person-new-sssss-cf1-1-coref"),
         ("open", "2", "object-new-nnnnn-cf2-1-sgl"),
+        ("close_top", "", ""),
         ("close_id", "2", ""),
         ("close_id", "1", ""),
     ]
