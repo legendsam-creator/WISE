@@ -1,0 +1,229 @@
+from __future__ import annotations
+
+from wise_n.compositional_meaning_v19 import (
+    CompositionalMeaningEngine,
+    DerivationalAffixLearner,
+    build_meaning_training_examples,
+    fit_meaning_evidence_model,
+)
+from wise_n.linguistic_analysis_v15 import MorphemeRuleLearner
+from wise_n.word_sense_v16 import WordSenseExample
+from wise_n.wordnet_semantics_v15 import (
+    LexicalEntry,
+    LexicalSense,
+    WordNetLexicalGraph,
+    WordNetRelation,
+    WordNetSynset,
+)
+
+
+def _graph() -> WordNetLexicalGraph:
+    entries = [
+        LexicalEntry("bank-n", "bank", "n"),
+        LexicalEntry("take-off-v", "take_off", "v"),
+        LexicalEntry("play-v", "play", "v"),
+        LexicalEntry("teach-v", "teach", "v"),
+        LexicalEntry("teacher-n", "teacher", "n"),
+        LexicalEntry("work-v", "work", "v"),
+        LexicalEntry("worker-n", "worker", "n"),
+        LexicalEntry("bright-a", "bright", "a"),
+    ]
+    senses = [
+        LexicalSense("bank-finance", None, "bank-n", "bank", "n", "bank-finance"),
+        LexicalSense("bank-river", None, "bank-n", "bank", "n", "bank-river"),
+        LexicalSense("takeoff-aircraft", None, "take-off-v", "take_off", "v", "takeoff-aircraft"),
+        LexicalSense("takeoff-remove", None, "take-off-v", "take_off", "v", "takeoff-remove"),
+        LexicalSense("play-activity", None, "play-v", "play", "v", "play-activity"),
+        LexicalSense("teach-action", None, "teach-v", "teach", "v", "teach-action"),
+        LexicalSense("teacher-agent", None, "teacher-n", "teacher", "n", "teacher-agent"),
+        LexicalSense("work-action", None, "work-v", "work", "v", "work-action"),
+        LexicalSense("worker-agent", None, "worker-n", "worker", "n", "worker-agent"),
+        LexicalSense("bright-common", None, "bright-a", "bright", "a", "bright-common"),
+        LexicalSense("bright-satellite", None, "bright", "bright", "s", "bright-satellite"),
+    ]
+    synsets = [
+        WordNetSynset("bank-finance", "n", None,
+                      ("financial institution that accepts deposits and lends money",), (), ("bank-n",)),
+        WordNetSynset("bank-river", "n", None,
+                      ("sloping land beside a river or stream",), (), ("bank-n",)),
+        WordNetSynset("takeoff-aircraft", "v", None,
+                      ("leave the ground and become airborne",), (), ("take-off-v",)),
+        WordNetSynset("takeoff-remove", "v", None,
+                      ("remove clothing from the body",), (), ("take-off-v",)),
+        WordNetSynset("play-activity", "v", None,
+                      ("engage in an activity for enjoyment",), (), ("play-v",)),
+        WordNetSynset("teach-action", "v", None,
+                      ("impart knowledge or instruct a learner",), (), ("teach-v",)),
+        WordNetSynset("teacher-agent", "n", None,
+                      ("person who teaches or instructs",), (), ("teacher-n",)),
+        WordNetSynset("work-action", "v", None,
+                      ("perform a job or task",), (), ("work-v",)),
+        WordNetSynset("worker-agent", "n", None,
+                      ("person who works or performs a job",), (), ("worker-n",)),
+        WordNetSynset("bright-common", "a", None,
+                      ("giving out or reflecting much light",), (), ("bright-a",)),
+        WordNetSynset("bright-satellite", "s", None,
+                      ("intelligent and quick to learn",), (), ("bright",)),
+    ]
+    relations = [
+        WordNetRelation("teacher-agent", "teach-action", "agent", "sense", "sense"),
+        WordNetRelation("worker-agent", "work-action", "agent", "sense", "sense"),
+    ]
+    return WordNetLexicalGraph(
+        version="test", license="test-only", entries=entries, senses=senses,
+        synsets=synsets, relations=relations,
+    )
+
+
+def _example(doc: str, lemma: str, pos: str, gold: str, terms: tuple[str, ...]) -> WordSenseExample:
+    return WordSenseExample(
+        document_id=doc,
+        genre="synthetic",
+        sentence_id=f"{doc}-s1",
+        token_index=1,
+        lemma=lemma,
+        part_of_speech=pos,
+        gold_synset_id=gold,
+        context_terms=terms,
+        context_features=(),
+    )
+
+
+def _bank_training(graph: WordNetLexicalGraph) -> list[WordSenseExample]:
+    examples = []
+    for index, terms in enumerate((
+        ("financial", "institution", "deposits", "lends", "money"),
+        ("banking", "loan", "account", "cash", "deposit"),
+        ("financial", "loan", "money", "credit", "lender"),
+    )):
+        examples.append(_example(f"finance-{index}", "bank", "n", "bank-finance", terms))
+    for index, terms in enumerate((
+        ("river", "stream", "water", "shore", "flood"),
+        ("river", "water", "current", "stream", "shore"),
+        ("river", "muddy", "shore", "stream", "flood"),
+    )):
+        examples.append(_example(f"river-{index}", "bank", "n", "bank-river", terms))
+    return examples
+
+
+def test_unseen_replay_is_composed_from_known_prefix_and_root_without_forced_selection():
+    graph = _graph()
+    engine = CompositionalMeaningEngine(graph)
+
+    result = engine.analyse("replay", "Please replay the recording.", "v")
+
+    assert result.status == "unscored"
+    assert result.decision.selected_view_id is None
+    assert len(result.candidates) == 1
+    candidate = result.candidates[0]
+    assert candidate.operation == "repetition"
+    assert candidate.morphemes == ("re", "play")
+    assert candidate.part_of_speech == "v"
+
+
+def test_inflection_then_derivation_generalises_to_replayed():
+    graph = _graph()
+    morphology = MorphemeRuleLearner((
+        ("walked", "walk", "Tense=Past|VerbForm=Fin"),
+        ("talked", "talk", "Tense=Past|VerbForm=Fin"),
+    ))
+    engine = CompositionalMeaningEngine(graph, inflectional_morphology=morphology)
+
+    result = engine.analyse(
+        "replayed",
+        "The editor replayed the recording after the meeting.",
+        "v",
+    )
+
+    assert result.inflectional_lemma == "replay"
+    assert result.inflectional_rule == "ed->"
+    assert any(item.operation == "repetition" for item in result.candidates)
+
+
+def test_oewn_morphosemantic_edges_induce_agent_suffix_pattern():
+    graph = _graph()
+    learner = DerivationalAffixLearner(min_support=2).fit(graph)
+
+    agent_rules = [
+        item for item in learner.rules
+        if item.affix == "er" and item.relation == "agent"
+        and item.base_pos == "v" and item.derived_pos == "n"
+    ]
+
+    assert len(agent_rules) == 1
+    assert agent_rules[0].support == 2
+    assert agent_rules[0].confidence > 0.6
+
+
+def test_lse_uses_context_to_select_financial_sense_on_unseen_document():
+    graph = _graph()
+    train = _bank_training(graph)
+    training_views, stats = build_meaning_training_examples(train, graph)
+    assert stats["ambiguous_examples_used"] == 6
+    assert stats["positive_view_examples"] == 6
+    model, _ = fit_meaning_evidence_model(
+        train, graph, forbidden_document_ids={"new-finance-document"}
+    )
+    engine = CompositionalMeaningEngine(graph, evidence_model=model)
+
+    result = engine.analyse(
+        "bank",
+        "The financial institution approved the loan and manages customer deposits.",
+        "n",
+        document_id="new-finance-document",
+    )
+
+    assert result.status == "selected"
+    assert result.decision.selected_view_id == "sense:bank-finance"
+    assert result.decision.ranked_views[0].posterior_probability >= 0.75
+
+
+def test_lse_disambiguates_multiword_expression_as_one_lexical_unit():
+    graph = _graph()
+    examples = [
+        _example("aircraft-0", "take off", "v", "takeoff-aircraft",
+                 ("aircraft", "ground", "airborne", "depart")),
+        _example("aircraft-1", "take off", "v", "takeoff-aircraft",
+                 ("plane", "ground", "airborne", "flight")),
+        _example("aircraft-2", "take off", "v", "takeoff-aircraft",
+                 ("aircraft", "leave", "ground", "airborne")),
+        _example("clothing-0", "take off", "v", "takeoff-remove",
+                 ("remove", "clothing", "coat", "body")),
+        _example("clothing-1", "take off", "v", "takeoff-remove",
+                 ("remove", "clothing", "shirt", "body")),
+        _example("clothing-2", "take off", "v", "takeoff-remove",
+                 ("clothing", "remove", "jacket", "body")),
+    ]
+    model, stats = fit_meaning_evidence_model(
+        examples, graph, forbidden_document_ids={"new-aircraft-document"}
+    )
+    assert stats["ambiguous_examples_used"] == 6
+    engine = CompositionalMeaningEngine(graph, evidence_model=model)
+
+    result = engine.analyse(
+        "take off",
+        "The aircraft became airborne after it left the ground.",
+        "v",
+        document_id="new-aircraft-document",
+    )
+
+    assert result.status == "selected"
+    assert result.decision.selected_view_id == "sense:takeoff-aircraft"
+
+
+def test_ambiguous_word_without_context_evidence_is_not_forced():
+    graph = _graph()
+    result = CompositionalMeaningEngine(graph).analyse("bank", "", "n")
+
+    assert result.status == "ambiguous"
+    assert result.decision.selected_view_id is None
+    assert len(result.decision.ranked_views) == 2
+
+
+def test_adjective_satellite_senses_are_included_in_adjective_candidates():
+    graph = _graph()
+    result = CompositionalMeaningEngine(graph).analyse("bright", "An intelligent student.", "a")
+
+    assert {item.synset_id for item in result.candidates} == {
+        "bright-common", "bright-satellite"
+    }
