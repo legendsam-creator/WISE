@@ -1679,12 +1679,27 @@ def _clause_links(
             if str(getattr(auxiliary, "upos", "")).upper() == "VERB":
                 break
             if str(getattr(auxiliary, "upos", "")).upper() == "AUX":
-                return str(getattr(auxiliary, "lemma", "")).casefold() in {
-                    "be", "am", "is", "are", "was", "were", "been", "being",
-                    "have", "has", "had", "do", "does", "did",
-                    "can", "could", "may", "might", "must", "shall", "should",
-                    "will", "would",
-                }
+                auxiliary_morphology = str(
+                    getattr(auxiliary, "morphology", "")
+                ).casefold()
+                auxiliary_lemma = str(
+                    getattr(auxiliary, "lemma", "")
+                ).casefold()
+                # A modal auxiliary licenses a finite clause even when its
+                # lexical complement is VerbForm=Inf. Other auxiliaries count
+                # only when their morphology is finite or unspecified; an
+                # explicitly infinitival AUX does not by itself prove finiteness.
+                return (
+                    auxiliary_lemma in {
+                        "can", "could", "may", "might", "must", "shall",
+                        "should", "will", "would",
+                    }
+                    or "verbform=fin" in auxiliary_morphology
+                    or auxiliary_morphology in {
+                        "unspecified", "present", "past",
+                        "third_person_singular",
+                    }
+                )
             if str(getattr(auxiliary, "upos", "")).upper() in {
                 "PUNCT", "CCONJ", "SCONJ",
             }:
@@ -2178,6 +2193,101 @@ def _clause_links(
             marker=_surface(separator, meaning.text),
             confidence=0.64,
             evidence_ids=(evidence,),
+        ))
+
+    # Punctuation-linked parataxis is anchored on the separator itself,
+    # not only on adjacent event frames. This handles an event inventory that
+    # contains intervening non-clause predicates while keeping both clause
+    # subjects and finite predicate evidence mandatory.
+    for separator in rows:
+        separator_surface = _surface(separator, meaning.text)
+        if separator_surface not in {",", ";", ":", "—", "–"}:
+            continue
+        left_candidates = [
+            (event_id, event_token)
+            for event_id, event_token in ordered_event_tokens
+            if int(event_token.end) <= int(separator.start)
+        ]
+        right_candidates = [
+            (event_id, event_token)
+            for event_id, event_token in ordered_event_tokens
+            if int(event_token.start) >= int(separator.end)
+        ]
+        if not left_candidates or not right_candidates:
+            continue
+        left_id, left_token = max(
+            left_candidates, key=lambda item: int(item[1].index)
+        )
+        right_id, right_token = min(
+            right_candidates, key=lambda item: int(item[1].index)
+        )
+        if left_id == right_id:
+            continue
+        if any(
+            item.source_event_id == left_id
+            and item.target_event_id == right_id
+            and item.relation == "paratactic_clause_candidate"
+            for item in links
+        ):
+            continue
+        left_subjects = event_subject_mentions(left_id)
+        right_subjects = event_subject_mentions(right_id)
+        if not any(
+            mention.end <= int(left_token.start)
+            for mention in left_subjects.values()
+        ):
+            continue
+        if not any(
+            int(separator.end) <= mention.start
+            and mention.end <= int(right_token.start)
+            for mention in right_subjects.values()
+        ):
+            continue
+        between = [
+            item for item in rows
+            if int(left_token.end) <= int(item.start)
+            and int(item.end) <= int(right_token.start)
+        ]
+        punctuation = [
+            item for item in between
+            if _surface(item, meaning.text) in {",", ";", ":", "—", "–"}
+        ]
+        if len(punctuation) != 1 or punctuation[0].index != separator.index:
+            continue
+        if any(
+            str(getattr(item, "upos", "")).upper() in {"CCONJ", "SCONJ"}
+            for item in between
+        ):
+            continue
+        if not (
+            event_has_finite_support(left_token)
+            and event_has_finite_support(right_token)
+        ):
+            continue
+        evidence_id = add_evidence(MeaningEvidence(
+            evidence_id=_stable_id(
+                "evidence-parataxis-separator",
+                meaning.utterance_id, left_id, right_id, int(separator.start),
+            ),
+            kind="independent_subjects_finite_predicates_punctuation",
+            value=separator_surface,
+            source="wise_document_clause_composer",
+            confidence=0.66,
+            start=int(left_token.start),
+            end=int(right_token.end),
+            source_ref=f"utterance:{meaning.utterance_id}",
+        ))
+        links.append(ClauseLink(
+            link_id=_stable_id(
+                "clause-link-parataxis-separator",
+                meaning.utterance_id, left_id, right_id, int(separator.start),
+            ),
+            source_event_id=left_id,
+            target_event_id=right_id,
+            relation="paratactic_clause_candidate",
+            marker=separator_surface,
+            confidence=0.66,
+            evidence_ids=(evidence_id,),
         ))
 
     # Explicit "that is," reformulations: the discourse marker follows a
