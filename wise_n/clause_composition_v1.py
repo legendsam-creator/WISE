@@ -276,3 +276,42 @@ def compose_clause_graph(
         scope_operators=tuple(sorted(operators.values(), key=lambda item: item.operator_id)),
         evidence=tuple(sorted(evidence.values(), key=lambda item: item.evidence_id)),
     )
+
+
+
+def adapt_and_compose_prepared_sentence(
+    prepared_sentence: object,
+    *,
+    lenticular_cases: Iterable[object] = (),
+    minimum_argument_confidence: float = 0.42,
+) -> UtteranceMeaning:
+    """Run the existing prepared-sentence adapter and clause composition together."""
+    from .utterance_meaning_adapter_v1 import adapt_prepared_sentence
+
+    meaning = adapt_prepared_sentence(
+        prepared_sentence,
+        lenticular_cases=lenticular_cases,
+        minimum_argument_confidence=minimum_argument_confidence,
+    )
+    return compose_clause_graph(meaning, prepared_sentence.analysis)
+
+
+def adapt_and_compose_prepared_sentences(
+    prepared_sentences: Iterable[object],
+    *,
+    lenticular_cases: Iterable[object] = (),
+    minimum_argument_confidence: float = 0.42,
+) -> tuple[UtteranceMeaning, ...]:
+    """Compose a batch while preserving each prepared sentence's own evidence."""
+    from .utterance_meaning_adapter_v1 import adapt_prepared_sentences
+
+    prepared = tuple(prepared_sentences)
+    meanings = adapt_prepared_sentences(
+        prepared,
+        lenticular_cases=lenticular_cases,
+        minimum_argument_confidence=minimum_argument_confidence,
+    )
+    return tuple(
+        compose_clause_graph(meaning, item.analysis)
+        for meaning, item in zip(meanings, prepared)
+    )
