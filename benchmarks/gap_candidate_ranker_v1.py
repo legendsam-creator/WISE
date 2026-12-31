@@ -65,8 +65,8 @@ def collect_training_pairs(records, analyzer):
             labels.append(float(label))
     return np.asarray(rows, dtype=np.float64), np.asarray(labels, dtype=np.float64), {
         "training_pair_examples": len(labels),
-        "positive_pair_examples": int(labels.sum()) if len(labels) else 0,
-        "negative_pair_examples": int(len(labels) - labels.sum()) if len(labels) else 0,
+        "positive_pair_examples": int(sum(labels)) if len(labels) else 0,
+        "negative_pair_examples": int(len(labels) - sum(labels)) if len(labels) else 0,
         "skipped_gold_pairs_without_candidate_features": skipped_gold,
         "skipped_negative_pairs_without_candidate_features": skipped_negative,
     }
