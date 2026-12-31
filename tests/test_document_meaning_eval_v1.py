@@ -15,7 +15,7 @@ def test_metric_reports_precision_recall_and_f1_separately():
     assert report["f1"] == 0.5
 
 
-def test_heldout_loader_requires_test_only_unique_documents_and_annotator(tmp_path):
+def test_heldout_loader_requires_one_heldout_split_unique_documents_and_annotator(tmp_path):
     path = tmp_path / "heldout.jsonl"
     path.write_text(json.dumps({
         "document_id": "doc-a", "split": "test",
@@ -34,7 +34,7 @@ def test_heldout_loader_rejects_training_documents(tmp_path):
         "source": "human annotation", "annotator_id": "annotator-1",
         "utterances": [{"text": "Ruth arrived."}],
     }) + "\n", encoding="utf-8")
-    with pytest.raises(ValueError, match="test split only"):
+    with pytest.raises(ValueError, match="held-out GUM split only"):
         _read_test_jsonl(path)
 
 
