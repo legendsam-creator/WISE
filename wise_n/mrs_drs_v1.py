@@ -205,13 +205,30 @@ class MRSRepresentation:
                 raise ValueError("handle constraint references an unknown handle")
             if set(item.evidence_ids) - evidence_ids:
                 raise ValueError("handle constraint references missing evidence")
+        scope_ids = {item.scope_id for item in self.scope_candidates}
+        if len(scope_ids) != len(self.scope_candidates):
+            raise ValueError("MRS scope candidate IDs must be unique")
         for item in self.scope_candidates:
             if item.target_variable_id is not None and item.target_variable_id not in variable_ids:
                 raise ValueError("scope candidate references an unknown variable")
+            if item.parent_scope_id is not None and item.parent_scope_id not in scope_ids:
+                raise ValueError("scope candidate references an unknown parent scope")
             if set(item.evidence_ids) - evidence_ids:
                 raise ValueError("scope candidate references missing evidence")
             if item.status != "candidate":
                 raise ValueError("MRS scope candidates cannot be auto-selected")
+        for scope_id in scope_ids:
+            visited = set()
+            current = scope_id
+            while current is not None:
+                if current in visited:
+                    raise ValueError("MRS scope candidate hierarchy contains a cycle")
+                visited.add(current)
+                parent = next((
+                    item.parent_scope_id for item in self.scope_candidates
+                    if item.scope_id == current
+                ), None)
+                current = parent
         for item in self.composition_links:
             if set(item.evidence_ids) - evidence_ids:
                 raise ValueError("composition link references missing evidence")
@@ -455,11 +472,13 @@ def build_mrs(meaning: UtteranceMeaning) -> MRSRepresentation:
             relation.evidence_ids, claim_status=relation.claim_status,
         )
 
+    # Register every scope handle before emitting any operator EP so parent
+    # handles are available regardless of source tuple ordering.
     for operator in meaning.scope_operators:
-        # Pre-register scope handles so nested operators can refer to parents
-        # regardless of their serialization order.
         scope_handle = add_variable(operator.operator_id + ":label", "h", operator.evidence_ids)
         node_variables[operator.operator_id] = scope_handle
+
+    for operator in meaning.scope_operators:
         target_var = node_variables.get(operator.target_id)
         if target_var is None:
             target_var = handle_for_source.get(operator.target_id)
