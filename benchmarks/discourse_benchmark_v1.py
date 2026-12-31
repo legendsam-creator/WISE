@@ -1068,7 +1068,8 @@ def _evaluate_clause_links(
         for item in eligible - predicted:
             error_pairs[f"miss:{item[2]}"] += 1
             marker_key = gold_marker_by_edge.get(item, "<implicit>")
-            missed_connectors[f"{item[2]}:{marker_key}"] += 1
+            subtype_key = gold_subtype_by_edge.get(item, "<base>")
+            missed_connectors[f"{item[2]}:{subtype_key}:{marker_key}"] += 1
     result = _metric(tp, fp, fn)
     result.update({
         "gold_event_to_event_clause_edges": gold_total,
@@ -1366,7 +1367,7 @@ def evaluate_split(
             report["clauses"].get("unsupported_or_unalignable_gold_edges_by_relation", {})
         )
         clause_gold_connectors.update(
-            report["clauses"].get("gold_connectors_by_relation", {})
+            report["clauses"].get("gold_connectors_by_relation_and_subtype", {})
         )
         clause_predicted_connectors.update(
             report["clauses"].get("predicted_connectors_by_relation", {})
