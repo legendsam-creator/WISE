@@ -1,0 +1,14 @@
+% The v0.6 component concepts, written down once so they are never re-learned.
+alpha(X) :- kind_of(X, device), attr(X, green), edge(X, connected_to, A), kind_of(A, tree), attr(A, red),
+            edge(A, protected_by, B), kind_of(B, guardian), attr(B, silver),
+            edge(B, supports, C), kind_of(C, tower), attr(C, blue).
+
+beta(X) :- kind_of(X, device), attr(X, green), edge(X, contains, A), kind_of(A, stone), attr(A, blue),
+           edge(A, supports, B), kind_of(B, tower), attr(B, blue).
+
+blocker(X) :- kind_of(X, device), attr(X, green), edge(X, adjacent_to, A), kind_of(A, tower), attr(A, blue),
+              edge(A, above, B), kind_of(B, stone), attr(B, red).
+
+either(X) :- alpha(X).
+either(X) :- beta(X).
+accepted(X) :- either(X), not blocker(X).
