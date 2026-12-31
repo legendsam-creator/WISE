@@ -32,6 +32,38 @@ discourse graph across sentences. Until these producers exist and pass held-out
 tests, those capabilities are representational contracts, not working
 understanding.
 
+## Measured boundary on MASC-CONLL
+
+The full-resource MASC validation report from chart-parser run #80
+(148 validation sentences; training and validation documents disjoint) gives
+a concrete syntax baseline:
+
+| Measure | Result |
+|---|---:|
+| Complete parse coverage | 138/148 (93.24%) |
+| Top root-category accuracy | 128/148 (86.49%) |
+| Gold root subtype present in candidate chart | 136/148 (91.89%) |
+| Correct root-head alignment among complete parses | 104/138 (75.36%) |
+| Best-parse projected-span F1 | 71.14% |
+| Best-parse false-positive / missed spans | 636 / 615 |
+
+The weakest frequent phrase categories are VP (F1 45.47%), PP (57.95%),
+CONJP (53.54%) and NP (66.89%). These scores are against contiguous
+dependency-subtree projections, not independently annotated constituency
+trees. The source relation audit identifies legacy CoNLL-2008 labels, so
+UD-specific construction precision/recall is not valid on this corpus.
+
+A validation experiment that mapped the source label `SUB` to a clause
+category increased complete parses to 139/148 but reduced projected-span F1
+to 70.19%, VP F1 to 43.76%, and S F1 from 95.45% to 83.70%. Root-category
+accuracy did not improve. The mapping was reverted. This experiment shows why
+parse coverage alone is not an adequate selection metric.
+
+These results measure only one syntactic slice. There is not yet a validated
+end-to-end score for predicate sense, semantic roles, scope, coreference,
+discourse, or instruction execution. No single percentage can responsibly
+represent distance from unrestricted English understanding.
+
 ## Gaps that block broad English understanding
 
 | Area | Current limitation | Required non-neural capability |
