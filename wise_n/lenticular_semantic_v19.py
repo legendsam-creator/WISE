@@ -225,33 +225,35 @@ class LenticularEvidenceModel:
 
     def fit(
         self,
-        examples: Sequence[ViewTrainingExample],
+        examples: Iterable[ViewTrainingExample],
         *,
         forbidden_document_ids: Iterable[str] = (),
     ) -> "LenticularEvidenceModel":
-        if not examples:
+        """Fit in one pass; accepts a generator to keep corpus training bounded."""
+        forbidden = {str(item) for item in forbidden_document_ids}
+        training_docs: set[str] = set()
+        class_docs: dict[bool, set[str]] = {True: set(), False: set()}
+        feature_docs: dict[bool, dict[str, set[str]]] = {
+            True: defaultdict(set), False: defaultdict(set)
+        }
+        saw_example = False
+        for item in examples:
+            saw_example = True
+            training_docs.add(item.document_id)
+            class_docs[item.supported].add(item.document_id)
+            for feature in item.view.features:
+                feature_docs[item.supported][feature].add(item.document_id)
+        if not saw_example:
             raise ValueError("training examples cannot be empty")
-        training_docs = {item.document_id for item in examples}
-        overlap = training_docs & {str(item) for item in forbidden_document_ids}
+        overlap = training_docs & forbidden
         if overlap:
             raise ValueError(f"document leakage into held-out data: {sorted(overlap)[:5]}")
-        class_docs = {
-            True: {item.document_id for item in examples if item.supported},
-            False: {item.document_id for item in examples if not item.supported},
-        }
         for label in (True, False):
             if len(class_docs[label]) < self.min_documents_per_class:
                 raise ValueError(
                     f"need at least {self.min_documents_per_class} documents "
                     f"for supported={label}"
                 )
-
-        feature_docs: dict[bool, dict[str, set[str]]] = {
-            True: defaultdict(set), False: defaultdict(set)
-        }
-        for item in examples:
-            for feature in item.view.features:
-                feature_docs[item.supported][feature].add(item.document_id)
 
         positive_docs = len(class_docs[True])
         negative_docs = len(class_docs[False])
@@ -272,7 +274,6 @@ class LenticularEvidenceModel:
         self._feature_log_likelihood = weights
         self._fitted = True
         return self
-
     def log_odds(self, view: InterpretationView) -> float:
         if not self._fitted:
             raise RuntimeError("evidence model has not been fitted")
