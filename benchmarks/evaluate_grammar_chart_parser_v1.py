@@ -6,6 +6,7 @@ used once for evaluation and are never fed back into grammar construction.
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import json
 import zipfile
 from pathlib import PurePosixPath
@@ -41,6 +42,81 @@ def load_archive(path: Path):
     return rows, failures
 
 
+def evaluate_gold_argument_candidates(parser, sentences):
+    """Measure predicate-conditioned argument-span recall on held-out gold."""
+    gold_count = best_hits = forest_hits = 0
+    by_relation = Counter()
+    best_by_relation = Counter()
+    forest_by_relation = Counter()
+    for sentence in sentences:
+        forest = parser.parse(sentence.tokens)
+        forest_spans = forest.spans()
+        best_spans = forest.best_spans()
+        forest_phrases = {(start, end) for start, end, label in forest_spans
+                          if label in {"NP", "PP", "ADJP", "ADVP"}}
+        best_phrases = {(start, end) for start, end, label in best_spans
+                        if label in {"NP", "PP", "ADJP", "ADVP"}}
+        forest_clauses = sorted(
+            ((start, end) for start, end, label in forest_spans if label == "S"),
+            key=lambda span: (span[1] - span[0], span[0]),
+        )
+        best_clauses = sorted(
+            ((start, end) for start, end, label in best_spans if label == "S"),
+            key=lambda span: (span[1] - span[0], span[0]),
+        )
+        for predicate in sentence.predicates:
+            index = predicate.token_index
+            forest_clause = next(
+                (span for span in forest_clauses if span[0] <= index < span[1]),
+                (0, len(sentence.tokens)),
+            )
+            best_clause = next(
+                (span for span in best_clauses if span[0] <= index < span[1]),
+                (0, len(sentence.tokens)),
+            )
+            for argument in predicate.arguments:
+                gold_count += 1
+                relation = argument.grammatical_relation or "unknown"
+                by_relation[relation] += 1
+                span = (argument.start_token, argument.end_token + 1)
+                best_hit = (
+                    span in best_phrases
+                    and best_clause[0] <= span[0]
+                    and span[1] <= best_clause[1]
+                )
+                forest_hit = (
+                    span in forest_phrases
+                    and forest_clause[0] <= span[0]
+                    and span[1] <= forest_clause[1]
+                )
+                best_hits += int(best_hit)
+                forest_hits += int(forest_hit)
+                best_by_relation[relation] += int(best_hit)
+                forest_by_relation[relation] += int(forest_hit)
+    return {
+        "gold_argument_spans": gold_count,
+        "best_parse_predicate_conditioned_span_hits": best_hits,
+        "packed_forest_predicate_conditioned_span_hits": forest_hits,
+        "best_parse_argument_candidate_recall": best_hits / gold_count if gold_count else 0.0,
+        "packed_forest_argument_candidate_recall": forest_hits / gold_count if gold_count else 0.0,
+        "by_grammatical_relation": {
+            relation: {
+                "gold": count,
+                "best_parse_hits": best_by_relation[relation],
+                "packed_forest_hits": forest_by_relation[relation],
+                "best_parse_recall": best_by_relation[relation] / count if count else 0.0,
+                "packed_forest_recall": forest_by_relation[relation] / count if count else 0.0,
+            }
+            for relation, count in sorted(by_relation.items())
+        },
+        "note": (
+            "A hit requires an exact gold argument span to occur as a chart phrase "
+            "inside the smallest chart clause containing its gold predicate. "
+            "This is candidate coverage, not semantic-role accuracy."
+        ),
+    }
+
+
 def main() -> int:
     cli = argparse.ArgumentParser()
     cli.add_argument("--archive", required=True)
@@ -60,6 +136,7 @@ def main() -> int:
         raise RuntimeError("document leakage between training and evaluation")
     parser = GrammarChartParser(top_k=args.top_k).fit(train)
     evaluation = evaluate_projected_spans(parser, evaluation_rows)
+    argument_candidates = evaluate_gold_argument_candidates(parser, evaluation_rows)
     report = {
         "schema": "WISE.GrammarChartParserEvaluation.v1",
         "parser": parser.summary(),
@@ -93,6 +170,7 @@ def main() -> int:
             "best_parse_f1": evaluation.f1,
             "packed_forest_oracle_span_recall": evaluation.oracle_span_recall,
         },
+        "predicate_argument_candidate_coverage": argument_candidates,
         "source_parse_failures": parse_failures,
         "raw_text_in_report": False,
         "independent_test_evaluation_performed": args.evaluation_split == "test",
