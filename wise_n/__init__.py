@@ -4,7 +4,7 @@ Importing the package or the v0.9 symbolic route does not load NumPy or the
 legacy numerical lexical grounder. The older learned path remains opt-in.
 """
 
-__all__ = ["TinyLexicalGrounder", "WISENCompositional", "SemanticFrame", "UnifiedWISE", "WorldTaskExecutor", "EndToEndWISE", "VerifiedMemory", "QueryPlanner", "LogicQueryAgent", "LogicQueryInterpreter", "LogicQueryPlanner", "ExampleConceptLearner", "ReasoningOperatorDiscovery", "WordNetLexicalGraph", "WordNetSemanticBridge", "UtteranceMeaning", "MeaningEvidence", "MeaningMention", "EntityNode", "PredicateNode", "EventFrame", "RoleAssignment", "SemanticRelation", "DiscourseLink", "ScopeOperator", "InterpretationGroup", "UnresolvedSpan", "adapt_prepared_sentence", "adapt_prepared_sentences"]
+__all__ = ["TinyLexicalGrounder", "WISENCompositional", "SemanticFrame", "UnifiedWISE", "WorldTaskExecutor", "EndToEndWISE", "VerifiedMemory", "QueryPlanner", "LogicQueryAgent", "LogicQueryInterpreter", "LogicQueryPlanner", "ExampleConceptLearner", "ReasoningOperatorDiscovery", "WordNetLexicalGraph", "WordNetSemanticBridge", "UtteranceMeaning", "MeaningEvidence", "MeaningMention", "EntityNode", "PredicateNode", "EventFrame", "RoleAssignment", "SemanticRelation", "DiscourseLink", "ScopeOperator", "InterpretationGroup", "UnresolvedSpan", "adapt_prepared_sentence", "adapt_prepared_sentences", "UtteranceRuleReasoner", "UtteranceReasoningResult", "DerivedFact", "meaning_to_rule_facts", "wordnet_relation_candidates"]
 
 
 def __getattr__(name: str):
@@ -24,6 +24,12 @@ def __getattr__(name: str):
     if name in {"adapt_prepared_sentence", "adapt_prepared_sentences"}:
         from . import utterance_meaning_adapter_v1
         return getattr(utterance_meaning_adapter_v1, name)
+    if name in {
+        "UtteranceRuleReasoner", "UtteranceReasoningResult", "DerivedFact",
+        "meaning_to_rule_facts", "wordnet_relation_candidates",
+    }:
+        from . import utterance_rulebook_v1
+        return getattr(utterance_rulebook_v1, name)
     if name == "SemanticFrame":
         from .semantic_ir import SemanticFrame
         return SemanticFrame
