@@ -365,3 +365,86 @@ def test_batch_adapter_associates_lse_cases_by_exact_document_and_sentence():
     assert meanings[0].text == "Ruth gave Ben a book."
     assert meanings[1].text == "Researchers study methods."
     assert meanings[0].evidence
+
+
+def test_assertive_copula_extracts_grounded_taxonomic_relation_and_rule_reasoner_uses_it():
+    from wise_n.utterance_rulebook_v1 import UtteranceRuleReasoner
+
+    sentence = "The dog is an animal."
+    prepared, _, _ = _prepared(
+        sentence,
+        [("dog", "Animal", 1), ("animal", "Animal", 4)],
+        [
+            _argument(2, 1, "nsubj"),
+            _argument(2, 4, "attr"),
+        ],
+    )
+
+    meaning = adapt_prepared_sentence(prepared)
+    assert len(meaning.relations) == 1
+    relation = meaning.relations[0]
+    assert relation.label == "subclass_of"
+    assert relation.claim_status == "asserted"
+    assert relation.confidence is not None and relation.confidence >= 0.42
+    assert relation.evidence_ids
+    assert all(
+        evidence_id in {item.evidence_id for item in meaning.evidence}
+        for evidence_id in relation.evidence_ids
+    )
+
+    result = UtteranceRuleReasoner().reason(meaning)
+    assert (
+        "subclass_of", (relation.source_id, relation.target_id)
+    ) in {(item.predicate, item.arguments) for item in result.derived_facts}
+    assert result.executable is False
+
+
+def test_proper_name_copula_extracts_instance_membership():
+    sentence = "Fido is a dog."
+    prepared, _, _ = _prepared(
+        sentence,
+        [("Fido", "Person", 0), ("dog", "Animal", 3)],
+        [
+            _argument(1, 0, "nsubj"),
+            _argument(1, 3, "attr"),
+        ],
+    )
+
+    meaning = adapt_prepared_sentence(prepared)
+    assert len(meaning.relations) == 1
+    assert meaning.relations[0].label == "instance_of"
+
+
+def test_copular_taxonomy_rule_abstains_on_negation_modality_and_conditionals():
+    examples = (
+        (
+            "The dog is not an animal.",
+            [("dog", "Animal", 1), ("animal", "Animal", 5)],
+            [
+                _argument(2, 1, "nsubj"),
+                _argument(2, 5, "attr"),
+                _argument(2, 3, "neg"),
+            ],
+        ),
+        (
+            "The dog may be an animal.",
+            [("dog", "Animal", 1), ("animal", "Animal", 5)],
+            [
+                _argument(3, 1, "nsubj"),
+                _argument(3, 5, "attr"),
+                _argument(3, 2, "aux"),
+            ],
+        ),
+        (
+            "If Fido is a dog.",
+            [("Fido", "Person", 1), ("dog", "Animal", 4)],
+            [
+                _argument(2, 1, "nsubj"),
+                _argument(2, 4, "attr"),
+            ],
+        ),
+    )
+    for sentence, mentions, arguments in examples:
+        prepared, _, _ = _prepared(sentence, mentions, arguments)
+        meaning = adapt_prepared_sentence(prepared)
+        assert meaning.relations == ()
