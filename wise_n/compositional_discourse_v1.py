@@ -31,6 +31,9 @@ _REPORTING = frozenset({
     "say", "tell", "ask", "claim", "report", "reply", "explain", "argue",
     "announce", "state", "write", "believe", "think", "know", "hope", "expect",
     "hear", "see", "notice", "realize", "remember", "forget", "want", "need",
+    "remark", "whisper", "shout", "yell", "mutter", "reply", "respond",
+    "promise", "warn", "order", "command", "insist", "admit", "deny",
+    "question", "request", "invite", "call", "name", "cite", "quote", "mention",
 })
 _PRONOUNS = frozenset({
     "he", "him", "his", "himself", "she", "her", "hers", "herself",
@@ -727,6 +730,12 @@ def _speech_acts(
             event for event in meaning.events
             if predicate_by_id[event.predicate_id].lemma.casefold() in _REPORTING
         ]
+        # Matched quotation marks are common around terms and titles. Treat a
+        # span as quoted discourse only when it has an internal predicate or a
+        # reporting/attitude predicate in its sentence. This removes a large
+        # class of scare-quote false positives without changing the raw text.
+        if not reporting_events and not contained_events:
+            continue
         speaker_id = None
         if reporting_events:
             reporting = min(
