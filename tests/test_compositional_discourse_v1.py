@@ -1455,7 +1455,8 @@ def test_fronted_infinitive_can_be_subject_of_auxiliary_governed_matrix_clause()
     tokens = tuple(
         replace(
             token,
-            upos="AUX" if token.surface == "would" else
+            upos="DET" if token.surface == "that" else
+                 "AUX" if token.surface == "would" else
                  "VERB" if token.surface in {"apply", "override", "deny"} else token.upos,
             morphology=(
                 "VerbForm=Fin" if token.surface == "deny"
@@ -1721,7 +1722,8 @@ def test_fronted_infinitive_csubj_is_not_mistaken_for_xcomp():
     tokens = tuple(
         replace(
             token,
-            upos="AUX" if token.surface == "would" else
+            upos="DET" if token.surface == "that" else
+                 "AUX" if token.surface == "would" else
                  "VERB" if token.surface in {"apply", "override", "deny"} else token.upos,
             morphology=(
                 "VerbForm=Fin" if token.surface == "deny"
