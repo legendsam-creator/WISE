@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from wise_n.english_meaning_graph_v2 import (
     PredicateRoleFrameLearner,
+    _transfer_upos_to_penn,
     build_utterance_meaning_v2,
 )
 from wise_n.linguistic_analysis_v15 import ConlluSentence, ConlluToken
@@ -428,3 +429,27 @@ def test_every_raw_sentence_claim_has_source_evidence_and_exact_token_spans():
         for participant in event.participants:
             assert participant.evidence_ids
     assert meaning.executable is False
+
+
+def test_semcor_context_pos_mapping_preserves_function_words_and_modals():
+    from wise_n.linguistic_transfer_v17 import TransferToken
+
+    def token(upos, lemma, surface=None):
+        return TransferToken(
+            index=0,
+            surface=surface or lemma,
+            lemma=lemma,
+            upos=upos,
+            start=0,
+            end=len(surface or lemma),
+            morphology="uninflected",
+            lemma_confidence=1.0,
+            pos_confidence=1.0,
+        )
+
+    assert _transfer_upos_to_penn(token("PRON", "she")) == "PRP"
+    assert _transfer_upos_to_penn(token("DET", "the")) == "DT"
+    assert _transfer_upos_to_penn(token("ADP", "under")) == "IN"
+    assert _transfer_upos_to_penn(token("CCONJ", "and")) == "CC"
+    assert _transfer_upos_to_penn(token("AUX", "might")) == "MD"
+    assert _transfer_upos_to_penn(token("AUX", "be")) == "VB"
