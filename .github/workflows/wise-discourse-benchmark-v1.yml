@@ -1,0 +1,66 @@
+name: WISE held-out discourse benchmark v1
+
+on:
+  push:
+    branches:
+      - research/wise-compact-symbolic-core-v1
+  workflow_dispatch:
+    inputs:
+      split:
+        description: "Use dev for error analysis; choose test only for final held-out scoring."
+        required: true
+        type: choice
+        default: dev
+        options:
+          - dev
+          - test
+      max_documents:
+        description: "Optional document cap for a smoke run; leave blank for the full split."
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wise-discourse-benchmark-v1
+  cancel-in-progress: true
+
+jobs:
+  discourse-benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      PYTHONHASHSEED: "0"
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      DISCOURSE_SPLIT: ${{ github.event_name == 'workflow_dispatch' && inputs.split || 'dev' }}
+      MAX_DOCUMENTS: ${{ inputs.max_documents || '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: requirements.txt
+      - name: Install test dependencies
+        run: python -m pip install -r requirements.txt -r requirements-wsd.txt
+      - name: Test GUM annotation reader
+        run: python -m pytest -q tests/test_discourse_benchmark_v1.py
+      - name: Run pinned human-annotated GUM benchmark
+        run: |
+          args=(--split "$DISCOURSE_SPLIT")
+          if [ -n "$MAX_DOCUMENTS" ]; then
+            args+=(--max-documents "$MAX_DOCUMENTS")
+          fi
+          python -m benchmarks.discourse_benchmark_v1 "${args[@]}" 2>&1 | tee discourse-benchmark.log
+      - name: Upload non-text benchmark report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wise-discourse-benchmark-${{ env.DISCOURSE_SPLIT }}
+          path: discourse-benchmark.log
+          if-no-files-found: ignore
+          retention-days: 30
