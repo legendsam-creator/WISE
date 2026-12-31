@@ -845,11 +845,20 @@ class EnglishLinguisticTransfer:
                     return index
             return None
 
-        def previous_nominal(start: int, *, max_gap: int = 7) -> int | None:
+        def previous_nominal(
+            start: int,
+            *,
+            max_gap: int = 7,
+            allow_passive_auxiliaries: bool = False,
+        ) -> int | None:
             lower = max(0, start - max_gap)
             for index in range(start - 1, lower - 1, -1):
                 item = rows[index]
                 if item.upos == "PUNCT" and item.surface in {",", ";", ":", ".", "!", "?"}:
+                    break
+                if item.upos == "AUX" and allow_passive_auxiliaries:
+                    if normalize_lemma(item.lemma) == "be":
+                        continue
                     break
                 if item.upos in {"VERB", "AUX", "CCONJ", "SCONJ"}:
                     break
@@ -937,11 +946,34 @@ class EnglishLinguisticTransfer:
         for child_index, child in enumerate(rows):
             if child.upos != "VERB" or not is_participial(child):
                 continue
-            head_index = previous_nominal(child_index)
+            child_morphology = str(child.morphology or "").casefold()
+            passive_participle = (
+                "past_participle" in child_morphology
+                or (
+                    "verbform=part" in child_morphology
+                    and "voice=pass" in child_morphology
+                )
+            )
+            passive_auxiliary_positions = [
+                index for index in range(max(0, child_index - 4), child_index)
+                if rows[index].upos == "AUX"
+                and normalize_lemma(rows[index].lemma) == "be"
+            ] if passive_participle else []
+            head_index = previous_nominal(
+                child_index,
+                allow_passive_auxiliaries=bool(passive_auxiliary_positions),
+            )
             if head_index is None:
                 continue
             between = rows[head_index + 1:child_index]
-            if any(item.upos in {"VERB", "AUX", "CCONJ", "SCONJ", "PUNCT"} for item in between):
+            if any(
+                item.upos in {"VERB", "CCONJ", "SCONJ", "PUNCT"}
+                or (
+                    item.upos == "AUX"
+                    and index not in passive_auxiliary_positions
+                )
+                for index, item in enumerate(rows[head_index + 1:child_index], start=head_index + 1)
+            ):
                 continue
             markers = [item.surface.casefold() for item in between if item.upos == "ADP"]
             if len(markers) > 1 or any(
