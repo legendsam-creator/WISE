@@ -43,8 +43,8 @@ def _row(doc, split, args):
 
 def _prediction(first, second):
     return [
-        RolePrediction(((first, 0.51), ("A1" if first == "A0" else "A0", 0.49))),
-        RolePrediction(((second, 0.51), ("A1" if second == "A0" else "A0", 0.49))),
+        RolePrediction(((first, 0.51), ("A1" if first == "A0" else "A0", 0.49)), "role_candidate"),
+        RolePrediction(((second, 0.51), ("A1" if second == "A0" else "A0", 0.49)), "role_candidate"),
     ]
 
 
@@ -77,5 +77,5 @@ def test_no_role_candidates_do_not_receive_pairwise_role_bonus():
         for index in range(4)
     ]
     decoder = PredicateRoleDecoder().fit(train)
-    prediction = RolePrediction(((NO_ROLE, 0.8), ("A0", 0.2)))
+    prediction = RolePrediction(((NO_ROLE, 0.8), ("A0", 0.2)), "no_role_candidate")
     assert decoder.decode([prediction]) == (NO_ROLE,)
