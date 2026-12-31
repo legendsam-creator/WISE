@@ -18,7 +18,7 @@ from typing import Any, Iterable, Iterator, Mapping
 from wise_n.learning_memory_v1 import LearningExperience, LearningStore, canonical_json
 from wise_n.shared_learning_v1 import SharedLearningCoordinator, ValidationPolicy
 from wise_n.corpus_learning_v1 import (
-    SemCorWordSenseAdapter, gum_coreference_experiences,
+    SemCorWordSenseAdapter, SparseCategoricalCorpusAdapter, gum_coreference_experiences,
     gum_erst_experiences, masc_conll2008_experiences,
     read_corpus_split_manifest, semcor_experiences_from_document,
     ud_conllu_experiences,
@@ -427,6 +427,95 @@ def _store_split_summary(store: LearningStore) -> dict[str, dict[str, dict[str, 
     return {key: dict(value) for key, value in result.items()}
 
 
+
+
+def _sparse_categorical_validation_diagnostics(
+    adapter: SparseCategoricalCorpusAdapter,
+    model: Mapping[str, Any],
+    examples: tuple[LearningExperience, ...],
+) -> dict[str, Any]:
+    """Report train/dev label and feature coverage without exporting text features."""
+    train_labels = model.get("labels", {})
+    train_documents = model.get("documents", {})
+    supported = {
+        label for label in train_labels
+        if int(train_documents.get(label, 0)) >= adapter.min_support_documents
+    }
+    vocabulary = set(str(x) for x in model.get("vocabulary", ()))
+    by_label: dict[str, Counter[str]] = defaultdict(Counter)
+    feature_occurrences = seen_feature_occurrences = 0
+    examples_with_seen_features = 0
+
+    for item in examples:
+        gold = canonical_json(item.target)
+        stats = by_label[gold]
+        stats["examples"] += 1
+        features = {str(x) for x in item.inputs.get("features", ()) if str(x)}
+        seen = features.intersection(vocabulary)
+        feature_occurrences += len(features)
+        seen_feature_occurrences += len(seen)
+        examples_with_seen_features += bool(seen)
+        if gold not in train_labels:
+            stats["unseen_label_examples"] += 1
+        elif gold not in supported:
+            stats["below_support_examples"] += 1
+
+        prediction = adapter.predict(model, item.inputs)
+        if prediction is not None:
+            stats["answered"] += 1
+            if canonical_json(prediction) == gold:
+                stats["correct"] += 1
+
+    per_label = []
+    unseen_examples = below_support_examples = 0
+    for label, stats in sorted(by_label.items()):
+        train_examples = int(train_labels.get(label, 0))
+        train_docs = int(train_documents.get(label, 0))
+        dev_examples = int(stats["examples"])
+        answered = int(stats["answered"])
+        unseen_examples += int(stats["unseen_label_examples"])
+        below_support_examples += int(stats["below_support_examples"])
+        per_label.append({
+            "target": json.loads(label),
+            "train_examples": train_examples,
+            "train_documents": train_docs,
+            "development_examples": dev_examples,
+            "answered": answered,
+            "correct": int(stats["correct"]),
+            "coverage": answered / dev_examples if dev_examples else 0.0,
+            "selective_accuracy": (
+                int(stats["correct"]) / answered if answered else 0.0
+            ),
+        })
+
+    return {
+        "training_label_classes": len(train_labels),
+        "training_labels_meeting_document_support": len(supported),
+        "development_label_classes": len(by_label),
+        "development_labels_unseen_in_training": sum(
+            1 for label in by_label if label not in train_labels
+        ),
+        "development_labels_below_document_support": sum(
+            1 for label in by_label
+            if label in train_labels and label not in supported
+        ),
+        "development_examples_with_unseen_labels": unseen_examples,
+        "development_examples_with_labels_below_document_support": below_support_examples,
+        "development_feature_occurrences": feature_occurrences,
+        "development_feature_occurrences_seen_in_training": seen_feature_occurrences,
+        "development_feature_occurrence_coverage": (
+            seen_feature_occurrences / feature_occurrences
+            if feature_occurrences else 0.0
+        ),
+        "development_examples_with_no_seen_features": (
+            len(examples) - examples_with_seen_features
+        ),
+        "per_label": per_label,
+        "feature_values_exported": False,
+        "source_text_exported": False,
+    }
+
+
 def _objective_comparisons(
     store: LearningStore, coordinator: SharedLearningCoordinator,
 ) -> dict[str, Any]:
@@ -480,6 +569,12 @@ def _objective_comparisons(
         learner_receipt = coordinator.validate(learner_run, policy=policy)
         learner_metrics = dict(learner_receipt.metrics)
         fit_diagnostics = getattr(learner_run.model, "fit_stats", None)
+        learner_adapter = coordinator._adapter(adapter_name, objective)
+        if isinstance(learner_adapter, SparseCategoricalCorpusAdapter):
+            fit_diagnostics = _sparse_categorical_validation_diagnostics(
+                learner_adapter, learner_run.model,
+                store.experiences(objective, "dev"),
+            )
         record.update({
             "status": "evaluated",
             "baseline": {"name": baseline.name, "metrics": baseline_metrics},

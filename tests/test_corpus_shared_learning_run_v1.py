@@ -6,20 +6,22 @@ from benchmarks.run_corpus_shared_learning_v1 import (
     MajorityCorpusBaseline,
     _iter_ud_documents,
     stable_document_split,
+    _sparse_categorical_validation_diagnostics,
 )
+from wise_n.corpus_learning_v1 import SparseCategoricalCorpusAdapter
 from wise_n.learning_memory_v1 import LearningEvidence, LearningExperience
 
 
-def _experience(example_id, objective, inputs, target):
+def _experience(example_id, objective, inputs, target, document_id="doc", split="train"):
     return LearningExperience(
         example_id=example_id,
         objective=objective,
         inputs=inputs,
         target=target,
         source="human-fixture",
-        source_ref=f"doc/{example_id}",
-        document_id="doc",
-        split="train",
+        source_ref=f"{document_id}/{example_id}",
+        document_id=document_id,
+        split=split,
         evidence=(LearningEvidence(
             evidence_id=f"ev-{example_id}",
             kind="human_annotation",
@@ -28,6 +30,59 @@ def _experience(example_id, objective, inputs, target):
             confidence=1.0,
         ),),
     )
+
+
+def test_sparse_categorical_diagnostics_expose_coverage_without_feature_values():
+    train = (
+        _experience(
+            "diag-a1", "diagnostic", {"features": ["shared-cue", "PRIVATE-FEATURE"]},
+            {"label": "A"}, document_id="train-A",
+        ),
+        _experience(
+            "diag-a2", "diagnostic", {"features": ["shared-cue"]},
+            {"label": "A"}, document_id="train-B",
+        ),
+        _experience(
+            "diag-b1", "diagnostic", {"features": ["other-cue"]},
+            {"label": "B"}, document_id="train-C",
+        ),
+        _experience(
+            "diag-b2", "diagnostic", {"features": ["other-cue"]},
+            {"label": "B"}, document_id="train-D",
+        ),
+    )
+    dev = (
+        _experience(
+            "diag-dev-a", "diagnostic",
+            {"features": ["shared-cue", "unseen-private-token"]},
+            {"label": "A"}, document_id="dev-A", split="dev",
+        ),
+        _experience(
+            "diag-dev-new", "diagnostic",
+            {"features": ["dev-only-private-token"]},
+            {"label": "C"}, document_id="dev-B", split="dev",
+        ),
+    )
+    adapter = SparseCategoricalCorpusAdapter(
+        name="diagnostic-fixture", objective="diagnostic",
+        min_confidence=0.51, min_margin=0.0,
+    )
+    model = adapter.fit(train)
+    result = _sparse_categorical_validation_diagnostics(adapter, model, dev)
+
+    assert result["training_label_classes"] == 2
+    assert result["training_labels_meeting_document_support"] == 2
+    assert result["development_labels_unseen_in_training"] == 1
+    assert result["development_examples_with_unseen_labels"] == 1
+    assert result["development_feature_occurrences"] == 3
+    assert result["development_feature_occurrences_seen_in_training"] == 1
+    assert result["development_examples_with_no_seen_features"] == 1
+    assert result["feature_values_exported"] is False
+    assert result["source_text_exported"] is False
+    assert "PRIVATE-FEATURE" not in str(result)
+    assert "unseen-private-token" not in str(result)
+    assert any(item["target"] == {"label": "A"} and item["correct"] == 1
+               for item in result["per_label"])
 
 
 def test_stable_masc_document_split_is_reproducible_and_valid():
