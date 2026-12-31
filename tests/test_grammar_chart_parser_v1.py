@@ -327,7 +327,7 @@ def test_research_pos_ambiguity_is_not_truncated_before_chart_search():
 
     assert lexical_tags == set(POS)
     assert {tag for tag, _score in parser.pos_candidates("blend")} == set(POS)
-    assert {tag for tag, _score in parser.pos_candidates("blend", limit=4)}.__len__() == 4
+    assert len({tag for tag, _score in parser.pos_candidates("blend", limit=4)}) == 4
     assert parser.summary()["lexical_pos_candidates_unpruned_by_default"] is True
 
 def test_research_defaults_do_not_apply_deployment_search_caps():
