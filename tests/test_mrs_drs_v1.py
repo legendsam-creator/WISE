@@ -112,6 +112,13 @@ def test_mrs_projection_preserves_event_arguments_and_scope_without_fabricating_
     )
     assert parent_variable.source_id == "op-not:label"
     assert parent_argument.value_type == "handle"
+    event_handle = next(
+        item for item in mrs.predications if item.source_ids == ("e-leave",)
+    ).label
+    negation_ep = next(item for item in mrs.predications if item.source_ids == ("op-not",))
+    target_argument = next(item for item in negation_ep.arguments if item.role == "SCOPE_TARGET")
+    assert target_argument.value == event_handle
+    assert target_argument.value_type == "handle"
     assert scopes["quantifier"].value == "every"
     assert scopes["quantifier"].target_id == "m-student"
     assert scopes["quantifier"].source == "surface_adjacent_quantifier_candidate"
@@ -358,3 +365,43 @@ def test_drs_places_explicit_scope_under_reported_speech_context():
     event_ref = next(item for item in drs.referents if "e-leave" in item.source_ids)
     assert milo_ref.box_id == quote_box.box_id
     assert event_ref.box_id == scope_box.box_id
+
+
+
+def test_drs_preserves_paragraph_contexts_and_prior_candidate_memory():
+    first_text = "Ruth arrived."
+    ruth = _mention(
+        "m-ruth-paragraph", first_text, "Ruth",
+        entity_id="entity-ruth-paragraph", grounding_status="grounded",
+    )
+    first = UtteranceMeaning(
+        "u-paragraph-1", first_text,
+        mentions=(ruth,),
+        entities=(EntityNode("entity-ruth-paragraph", "Ruth"),),
+    )
+    second_text = "She waited."
+    second = UtteranceMeaning(
+        "u-paragraph-2", second_text,
+        mentions=(_mention("m-she-paragraph", second_text, "She"),),
+    )
+    document = compose_document(
+        (first, second), paragraph_breaks=(1,), document_id="drs-paragraphs"
+    )
+    drs = document.to_drs()
+
+    paragraph_boxes = [item for item in drs.boxes if item.kind == "paragraph_context"]
+    assert len(paragraph_boxes) == 2
+    main_boxes = {
+        item.source_utterance_id: item
+        for item in drs.boxes if item.kind == "main_utterance_candidate"
+    }
+    assert main_boxes["u-paragraph-1"].parent_box_id != main_boxes["u-paragraph-2"].parent_box_id
+    ruth_ref = next(item for item in drs.referents if "m-ruth-paragraph" in item.source_ids)
+    second_access = next(
+        item for item in drs.accessibility
+        if item.box_id == main_boxes["u-paragraph-2"].box_id
+    )
+    assert ruth_ref.referent_id in second_access.accessible_referent_ids
+    assert {item.box_id for item in drs.accessibility} == {
+        item.box_id for item in drs.boxes
+    }
