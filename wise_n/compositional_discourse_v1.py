@@ -782,93 +782,93 @@ def _clause_links(
         hi = int(matrix_token.index)
         if hi - lo > 12:
             continue
-            between_events = [
-                item for item in rows if lo < int(item.index) < hi
+        between_events = [
+            item for item in rows if lo < int(item.index) < hi
+        ]
+        if any(
+            str(getattr(item, "upos", "")).upper() == "PUNCT"
+            and _surface(item, meaning.text) in _HARD_BOUNDARIES
+            for item in between_events
+        ):
+            continue
+        for participant in matrix.participants:
+            if (participant.grammatical_role or "").split(":", 1)[0] not in {
+                "nsubj", "csubj", "obj", "iobj", "obl", "nmod",
+            }:
+                continue
+            antecedent = mention_by_id.get(participant.mention_id)
+            if antecedent is None or antecedent.mention_type == "predicate":
+                continue
+            antecedent_surface = antecedent.surface.casefold().strip(
+                ".,!?;:()[]{}\\\"'“”‘’"
+            )
+            if antecedent_surface in _PRONOUNS:
+                continue
+            if antecedent.end >= int(subordinate_token.start):
+                continue
+            antecedent_tokens = [
+                item for item in rows
+                if int(item.start) < antecedent.end
+                and int(item.end) > antecedent.start
             ]
-            if any(
-                str(getattr(item, "upos", "")).upper() == "PUNCT"
-                and _surface(item, meaning.text) in _HARD_BOUNDARIES
-                for item in between_events
+            if not antecedent_tokens or antecedent_tokens[-1].upos not in {"NOUN", "PROPN"}:
+                continue
+            subject_candidates = [
+                subject for subject in subordinate_subjects
+                if subject.mention_id != antecedent.mention_id
+                and subject.start >= antecedent.end
+                and subject.end <= int(subordinate_token.start)
+            ]
+            if not subject_candidates:
+                continue
+            gap_tokens = [
+                item for item in rows
+                if antecedent.end <= int(item.start) < int(subordinate_token.start)
+            ]
+            marker_between = [
+                item for item in gap_tokens
+                if _surface(item, meaning.text).casefold() in relative_markers
+            ]
+            # A zero-relative gap cannot cross an overt clause marker,
+            # coordinator, or punctuation boundary. Those cues signal a
+            # different construction and should be handled separately.
+            if marker_between or any(
+                str(getattr(item, "upos", "")).upper()
+                in {"CCONJ", "SCONJ", "PUNCT"}
+                for item in gap_tokens
             ):
                 continue
-            for participant in matrix.participants:
-                if (participant.grammatical_role or "").split(":", 1)[0] not in {
-                    "nsubj", "csubj", "obj", "iobj", "obl", "nmod",
-                }:
-                    continue
-                antecedent = mention_by_id.get(participant.mention_id)
-                if antecedent is None or antecedent.mention_type == "predicate":
-                    continue
-                antecedent_surface = antecedent.surface.casefold().strip(
-                    ".,!?;:()[]{}\\\"'“”‘’"
-                )
-                if antecedent_surface in _PRONOUNS:
-                    continue
-                if antecedent.end >= int(subordinate_token.start):
-                    continue
-                antecedent_tokens = [
-                    item for item in rows
-                    if int(item.start) < antecedent.end
-                    and int(item.end) > antecedent.start
-                ]
-                if not antecedent_tokens or antecedent_tokens[-1].upos not in {"NOUN", "PROPN"}:
-                    continue
-                subject_candidates = [
-                    subject for subject in subordinate_subjects
-                    if subject.mention_id != antecedent.mention_id
-                    and subject.start >= antecedent.end
-                    and subject.end <= int(subordinate_token.start)
-                ]
-                if not subject_candidates:
-                    continue
-                gap_tokens = [
-                    item for item in rows
-                    if antecedent.end <= int(item.start) < int(subordinate_token.start)
-                ]
-                marker_between = [
-                    item for item in gap_tokens
-                    if _surface(item, meaning.text).casefold() in relative_markers
-                ]
-                # A zero-relative gap cannot cross an overt clause marker,
-                # coordinator, or punctuation boundary. Those cues signal a
-                # different construction and should be handled separately.
-                if marker_between or any(
-                    str(getattr(item, "upos", "")).upper()
-                    in {"CCONJ", "SCONJ", "PUNCT"}
-                    for item in gap_tokens
-                ):
-                    continue
-                evidence = add_evidence(MeaningEvidence(
-                    evidence_id=_stable_id(
-                        "evidence-implicit-relative", meaning.utterance_id,
+            evidence = add_evidence(MeaningEvidence(
+                evidence_id=_stable_id(
+                    "evidence-implicit-relative", meaning.utterance_id,
+                    matrix_id, subordinate_id, antecedent.mention_id,
+                ),
+                kind="implicit_relative_clause_hypothesis",
+                value=antecedent.surface,
+                source="wise_document_zero_relativizer_pattern",
+                confidence=0.54,
+                start=antecedent.start,
+                end=int(subordinate_token.end),
+                source_ref=f"utterance:{meaning.utterance_id}",
+            ))
+            if not any(
+                item.source_event_id == matrix_id
+                and item.target_event_id == subordinate_id
+                and item.relation == "relative_clause_candidate"
+                for item in links
+            ):
+                links.append(ClauseLink(
+                    link_id=_stable_id(
+                        "clause-link-implicit-relative", meaning.utterance_id,
                         matrix_id, subordinate_id, antecedent.mention_id,
                     ),
-                    kind="implicit_relative_clause_hypothesis",
-                    value=antecedent.surface,
-                    source="wise_document_zero_relativizer_pattern",
+                    source_event_id=matrix_id,
+                    target_event_id=subordinate_id,
+                    relation="relative_clause_candidate",
+                    marker="implicit_gap",
                     confidence=0.54,
-                    start=antecedent.start,
-                    end=int(subordinate_token.end),
-                    source_ref=f"utterance:{meaning.utterance_id}",
+                    evidence_ids=(evidence,),
                 ))
-                if not any(
-                    item.source_event_id == matrix_id
-                    and item.target_event_id == subordinate_id
-                    and item.relation == "relative_clause_candidate"
-                    for item in links
-                ):
-                    links.append(ClauseLink(
-                        link_id=_stable_id(
-                            "clause-link-implicit-relative", meaning.utterance_id,
-                            matrix_id, subordinate_id, antecedent.mention_id,
-                        ),
-                        source_event_id=matrix_id,
-                        target_event_id=subordinate_id,
-                        relation="relative_clause_candidate",
-                        marker="implicit_gap",
-                        confidence=0.54,
-                        evidence_ids=(evidence,),
-                    ))
     return links
 
 
