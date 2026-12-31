@@ -60,3 +60,42 @@ def test_first_and_second_person_pronouns_are_not_guessed_as_coreference():
 
     assert len(result.candidate_sets) == 1
     assert result.candidate_sets[0].anaphor.surface == "they"
+
+
+
+def test_default_coreference_candidates_are_not_truncated_at_eight():
+    names = [f"Person{index}" for index in range(10)]
+    tokens = names + ["they", "left"]
+    pos = ["PROPN"] * 10 + ["PRON", "VERB"]
+    np_spans = [(index, index + 1, "NP") for index in range(10)]
+    np_spans.append((10, 11, "NP"))
+    sentence = _sentence(tokens, pos, np_spans)
+
+    result = build_coreference_candidates("doc-unbounded", [sentence])
+
+    assert len(result.candidate_sets) == 1
+    assert len(result.candidate_sets[0].candidates) == 10
+
+
+def test_coreference_uses_packed_chart_nominals_not_only_best_parse():
+    tokens = ["Ruth", "met", "she"]
+    best_spans = frozenset({(2, 3, "NP")})
+    chart_spans = frozenset({(0, 1, "NP"), (2, 3, "NP")})
+    alternatives = (
+        SimpleNamespace(start=0, end=1, symbol="PROPN", score=0.0),
+        SimpleNamespace(start=2, end=3, symbol="PRON", score=0.0),
+    )
+    forest = SimpleNamespace(
+        best_spans=lambda: best_spans,
+        spans=lambda: chart_spans,
+        alternatives=alternatives,
+    )
+    sentence = CoreferenceSentence(
+        tuple(tokens), ((0, 4), (5, 8), (9, 12)), forest
+    )
+
+    result = build_coreference_candidates("doc-packed", [sentence])
+
+    assert len(result.mentions) == 2
+    assert len(result.candidate_sets) == 1
+    assert len(result.candidate_sets[0].candidates) == 1
