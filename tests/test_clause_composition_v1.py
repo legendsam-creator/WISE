@@ -2,7 +2,11 @@ from dataclasses import dataclass
 
 import pytest
 
-from wise_n.clause_composition_v1 import compose_clause_graph
+from wise_n.clause_composition_v1 import (
+    build_clause_dependency_forest,
+    compose_clause_graph,
+    compose_clause_graph_with_forest,
+)
 from wise_n.linguistic_transfer_v17 import (
     ArgumentHypothesis,
     LinguisticTransferAnalysis,
@@ -300,3 +304,54 @@ def test_ambiguous_subordinator_keeps_neutral_relation_type():
 
     assert result.relations[0].relation_type == "ambiguous_subordination"
     assert result.relations[0].label == "while"
+
+
+
+def test_packed_clause_forest_preserves_competing_attachments_and_abstains():
+    text = "Ruth said Ben believed she left."
+    meaning = _graph(text, [
+        ("said", "say", 5, 9),
+        ("believed", "believe", 14, 22),
+        ("left", "leave", 27, 31),
+    ])
+    analysis = _analysis(text, [
+        _token(0, "Ruth", 0, 4, "PROPN"),
+        _token(1, "said", 5, 9, "VERB"),
+        _token(2, "Ben", 10, 13, "PROPN"),
+        _token(3, "believed", 14, 22, "VERB"),
+        _token(4, "she", 23, 26, "PRON"),
+        _token(5, "left", 27, 31, "VERB"),
+        _token(6, ".", 31, 32, "PUNCT"),
+    ], [
+        ArgumentHypothesis(1, 5, "ccomp", 0.81, "candidate_a", "that"),
+        ArgumentHypothesis(3, 5, "advcl", 0.78, "candidate_b", "while"),
+    ])
+
+    forest = build_clause_dependency_forest(analysis)
+    result, returned_forest = compose_clause_graph_with_forest(meaning, analysis)
+
+    assert returned_forest == forest
+    assert len(forest.groups) == 1
+    assert forest.groups[0].status == "ambiguous"
+    assert len(forest.groups[0].alternatives) == 2
+    assert result.relations == ()
+    assert any(
+        item.surface == "left" and item.reason == "ambiguous_clause_attachment"
+        for item in result.unresolved
+    )
+
+
+def test_single_clause_dependency_is_not_marked_ambiguous():
+    text = "Ruth said she left."
+    analysis = _analysis(text, [
+        _token(0, "Ruth", 0, 4, "PROPN"),
+        _token(1, "said", 5, 9, "VERB"),
+        _token(2, "she", 10, 13, "PRON"),
+        _token(3, "left", 14, 18, "VERB"),
+    ], [ArgumentHypothesis(1, 3, "ccomp", 0.91, "ud_gold")])
+
+    forest = build_clause_dependency_forest(analysis)
+
+    assert len(forest.groups) == 1
+    assert forest.groups[0].status == "single"
+    assert len(forest.groups[0].alternatives) == 1
