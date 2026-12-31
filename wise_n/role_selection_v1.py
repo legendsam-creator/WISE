@@ -61,14 +61,7 @@ def _wilson_lower_bound(successes: int, total: int, z: float = 1.96) -> float:
 
 
 class CalibratedPredicateRoleSelectorV1:
-    """Select only validation-calibrated, uniquely ranked exact role candidates.
-
-    The calibration unit is the parser-discovered predicate/participant pair.
-    Only its top-ranked candidate is considered. Backoff candidates are never
-    selected by this initial selector. A threshold is accepted only when its
-    Wilson lower confidence bound meets the configured precision target and
-    the validation sample meets the minimum size.
-    """
+    """Select only validation-calibrated, uniquely ranked exact role candidates."""
 
     def __init__(
         self,
@@ -111,12 +104,10 @@ class CalibratedPredicateRoleSelectorV1:
                 row.rank, -row.support_documents, -row.support_count,
                 row.roleset, row.role, row.candidate_id,
             ))
-            # Ties at the top are ambiguous, not a license to choose by label.
             best = ordered[0]
             tied = [
                 row for row in ordered
-                if row.rank == best.rank
-                and row.support_documents == best.support_documents
+                if row.support_documents == best.support_documents
                 and row.support_count == best.support_count
             ]
             if len(tied) == 1:
@@ -129,19 +120,11 @@ class CalibratedPredicateRoleSelectorV1:
         if any(not isinstance(row, RoleCandidateCalibrationRow) for row in rows):
             raise TypeError("fit accepts RoleCandidateCalibrationRow values only")
         top = tuple(self._top_rows(rows))
-        eligible = tuple(
-            row for row in top
-            if row.match_level == "exact"
-        )
-        thresholds = sorted({
-            row.support_documents for row in eligible
-        })
+        eligible = tuple(row for row in top if row.match_level == "exact")
+        thresholds = sorted({row.support_documents for row in eligible})
         choices = []
         for threshold in thresholds:
-            selected = tuple(
-                row for row in eligible
-                if row.support_documents >= threshold
-            )
+            selected = tuple(row for row in eligible if row.support_documents >= threshold)
             if len(selected) < self.minimum_calibration_examples:
                 continue
             correct = sum(row.is_correct for row in selected)
@@ -158,11 +141,7 @@ class CalibratedPredicateRoleSelectorV1:
             self.calibrated = False
             self.status = "insufficient_validation_evidence"
             return self
-        # Maximize validation coverage among thresholds satisfying the
-        # pre-registered precision floor; tie-break toward stronger support.
-        count, threshold, correct, lower = max(
-            choices, key=lambda item: (item[0], item[1])
-        )
+        count, threshold, correct, lower = max(choices, key=lambda item: (item[0], item[1]))
         self.minimum_support_documents = threshold
         self.validation_examples = count
         self.validation_correct = correct
@@ -181,37 +160,25 @@ class CalibratedPredicateRoleSelectorV1:
         evidence_linked: bool,
     ) -> RoleSelectionDecision:
         if not self.calibrated or self.minimum_support_documents is None:
-            return RoleSelectionDecision(
-                candidate_id, False, "uncalibrated_abstention", None
-            )
+            return RoleSelectionDecision(candidate_id, False, "uncalibrated_abstention", None)
         if not evidence_linked:
-            return RoleSelectionDecision(
-                candidate_id, False, "missing_evidence_abstention",
-                self.validation_precision_lower_bound,
-            )
+            return RoleSelectionDecision(candidate_id, False, "missing_evidence_abstention",
+                                         self.validation_precision_lower_bound)
         if match_level != "exact":
-            return RoleSelectionDecision(
-                candidate_id, False, "backoff_candidate_abstention",
-                self.validation_precision_lower_bound,
-            )
+            return RoleSelectionDecision(candidate_id, False, "backoff_candidate_abstention",
+                                         self.validation_precision_lower_bound)
         if not uniquely_top_ranked:
-            return RoleSelectionDecision(
-                candidate_id, False, "ambiguous_candidate_abstention",
-                self.validation_precision_lower_bound,
-            )
+            return RoleSelectionDecision(candidate_id, False, "ambiguous_candidate_abstention",
+                                         self.validation_precision_lower_bound)
         if (
             isinstance(support_documents, bool)
             or not isinstance(support_documents, int)
             or support_documents < self.minimum_support_documents
         ):
-            return RoleSelectionDecision(
-                candidate_id, False, "insufficient_training_support",
-                self.validation_precision_lower_bound,
-            )
-        return RoleSelectionDecision(
-            candidate_id, True, "selected_predicate_specific_role",
-            self.validation_precision_lower_bound,
-        )
+            return RoleSelectionDecision(candidate_id, False, "insufficient_training_support",
+                                         self.validation_precision_lower_bound)
+        return RoleSelectionDecision(candidate_id, True, "selected_predicate_specific_role",
+                                     self.validation_precision_lower_bound)
 
     def summary(self) -> dict:
         return {

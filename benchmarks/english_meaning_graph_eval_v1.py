@@ -34,6 +34,10 @@ from wise_n.utterance_rulebook_v1 import UtteranceRuleReasoner
 from wise_n.linguistic_analysis_v15 import read_conllu
 from wise_n.linguistic_transfer_v17 import EnglishLinguisticTransfer
 from wise_n.wordnet_semantics_v15 import WordNetLexicalGraph, normalize_lemma
+from wise_n.role_selection_v1 import (
+    CalibratedPredicateRoleSelectorV1,
+    RoleCandidateCalibrationRow,
+)
 
 SCHEMA = "WISE.EnglishMeaningGraphEvaluation.v1"
 _PENN_POS = {"N": "n", "V": "v", "J": "a", "R": "r"}
@@ -476,6 +480,124 @@ def _graph_predictions(sentence: GoldSentence, meaning) -> tuple[set, set, set]:
     return predicted_predicates, predicted_attachments, predicted_roles
 
 
+def _role_candidate_calibration_rows(sentence: GoldSentence, meaning) -> tuple[RoleCandidateCalibrationRow, ...]:
+    """Align parser-discovered role proposals to gold only for offline scoring."""
+    offsets = _token_offsets(sentence)
+    offset_to_index = {span: index for index, span in enumerate(offsets)}
+    mentions = {item.mention_id: item for item in meaning.mentions}
+    predicates = {item.predicate_id: item for item in meaning.predicates}
+    predicate_index = {}
+    for predicate in meaning.predicates:
+        mention = mentions.get(predicate.mention_id) if predicate.mention_id else None
+        if mention is not None:
+            predicate_index[predicate.predicate_id] = offset_to_index.get(
+                (mention.start, mention.end), -1
+            )
+    event_to_predicate = {
+        event.event_id: predicate_index.get(event.predicate_id, -1)
+        for event in meaning.events
+    }
+    evidence = {item.evidence_id: item for item in meaning.evidence}
+    gold = set()
+    for predicate in sentence.predicates:
+        for argument in predicate.arguments:
+            head = _gold_argument_head(sentence, argument)
+            if head is not None:
+                gold.add((
+                    predicate.token_index, head, predicate.roleset, argument.role
+                ))
+
+    grouped = defaultdict(list)
+    for relation in meaning.relations:
+        if relation.relation_type != "predicate_specific_role_candidate":
+            continue
+        predicate_token = event_to_predicate.get(relation.source_id, -1)
+        participant = mentions.get(relation.target_id)
+        if predicate_token < 0 or participant is None:
+            continue
+        participant_token = offset_to_index.get((participant.start, participant.end))
+        if participant_token is None:
+            continue
+        prefix = "candidate_propbank_role:"
+        if not relation.label.startswith(prefix):
+            continue
+        roleset_and_role = relation.label[len(prefix):]
+        if ":" not in roleset_and_role:
+            continue
+        roleset, role = roleset_and_role.rsplit(":", 1)
+        support = next((
+            evidence[evidence_id]
+            for evidence_id in relation.evidence_ids
+            if evidence_id in evidence
+            and evidence[evidence_id].kind == "predicate_specific_role_frame_candidate"
+        ), None)
+        if support is None:
+            continue
+        fields = dict(
+            part.split("=", 1) for part in support.value.split(";")
+            if "=" in part
+        )
+        try:
+            support_documents = int(fields["support_documents"])
+            support_count = int(fields["support_count"])
+        except (KeyError, ValueError):
+            continue
+        group_id = (
+            f"{sentence.document_id}:{sentence.sentence_id}:"
+            f"{predicate_token}:{participant_token}"
+        )
+        grouped[group_id].append({
+            "candidate_id": relation.relation_id,
+            "roleset": roleset,
+            "role": role,
+            "support_documents": support_documents,
+            "support_count": support_count,
+            "match_level": fields.get("participant_pos_match", "exact"),
+            "gold_key": (predicate_token, participant_token, roleset, role),
+        })
+
+    rows = []
+    for group_id, candidates in grouped.items():
+        ordered = sorted(candidates, key=lambda item: (
+            -item["support_documents"], -item["support_count"],
+            item["roleset"], item["role"], item["candidate_id"],
+        ))
+        for rank, item in enumerate(ordered, 1):
+            rows.append(RoleCandidateCalibrationRow(
+                group_id=group_id,
+                candidate_id=item["candidate_id"],
+                roleset=item["roleset"],
+                role=item["role"],
+                support_documents=item["support_documents"],
+                support_count=item["support_count"],
+                match_level=item["match_level"],
+                rank=rank,
+                is_correct=item["gold_key"] in gold,
+            ))
+    return tuple(rows)
+
+
+def _top_role_candidates(rows):
+    grouped = defaultdict(list)
+    for row in rows:
+        grouped[row.group_id].append(row)
+    for candidates in grouped.values():
+        ordered = sorted(candidates, key=lambda item: (
+            item.rank, -item.support_documents, -item.support_count,
+            item.roleset, item.role, item.candidate_id,
+        ))
+        if not ordered:
+            continue
+        best = ordered[0]
+        tied = [
+            item for item in ordered
+            if item.rank == best.rank
+            and item.support_documents == best.support_documents
+            and item.support_count == best.support_count
+        ]
+        yield best, len(tied) == 1
+
+
 def _enforce_predicted_graph_evidence_contract(meaning, reasoning) -> None:
     """Fail the corpus benchmark if a runtime graph violates evidence safeguards."""
     audit = reasoning.evidence_audit
@@ -538,10 +660,30 @@ def evaluate_masc(
     unseen_gold_roles = set()
     unseen_role_candidates = set()
     per_sentence = 0
-    # The frame learner and document summaries now contain everything needed
-    # from train/validation. Release their source sentence objects before the
-    # expensive held-out graph pass.
-    del sentences, train, validation
+    role_selection_test_candidates = 0
+    role_selection_test_selected = 0
+    role_selection_test_correct = 0
+    role_selection_test_abstentions = Counter()
+    # Calibrate only on parser-discovered candidates from document-disjoint
+    # MASC validation documents. Gold spans are used only to label proposals.
+    validation_role_rows = []
+    for sentence in validation:
+        validation_meaning = build_utterance_meaning_v2(
+            sentence.text, analyzer, role_frames=role_frames,
+            sense_disambiguator=sense_disambiguator,
+            sense_model_parameters=sense_model_parameters,
+        )
+        validation_role_rows.extend(
+            _role_candidate_calibration_rows(sentence, validation_meaning)
+        )
+    role_selector = CalibratedPredicateRoleSelectorV1(
+        target_precision=0.95, confidence_z=1.96,
+        minimum_calibration_examples=20,
+    ).fit(validation_role_rows)
+    validation_candidate_groups = len({row.group_id for row in validation_role_rows})
+    # Keep only the compact selector calibration state; source validation
+    # sentences and temporary meaning graphs are released before held-out test.
+    del sentences, train, validation, validation_role_rows, validation_meaning
     gc.collect()
     for sentence in test:
         meanings = build_utterance_meaning_v2(
@@ -550,6 +692,24 @@ def evaluate_masc(
             sense_model_parameters=sense_model_parameters,
         )
         pred, attach, roles = _graph_predictions(sentence, meanings)
+        test_role_rows = _role_candidate_calibration_rows(sentence, meanings)
+        for row, unique_top in _top_role_candidates(test_role_rows):
+            decision = role_selector.decide(
+                candidate_id=row.candidate_id,
+                support_documents=row.support_documents,
+                match_level=row.match_level,
+                uniquely_top_ranked=unique_top,
+                evidence_linked=bool(next((
+                    relation.evidence_ids for relation in meanings.relations
+                    if relation.relation_id == row.candidate_id
+                ), ())),
+            )
+            role_selection_test_candidates += 1
+            if decision.selected:
+                role_selection_test_selected += 1
+                role_selection_test_correct += int(row.is_correct)
+            else:
+                role_selection_test_abstentions[decision.status] += 1
         reasoning = evidence_reasoner.reason(meanings)
         _enforce_predicted_graph_evidence_contract(meanings, reasoning)
         audit = reasoning.evidence_audit
@@ -679,6 +839,26 @@ def evaluate_masc(
             )
         },
         "predicate_specific_role_candidates": _scores(gold_roles, predicted_roles),
+        "semantic_role_selection_calibration": {
+            **role_selector.summary(),
+            "validation_candidate_groups": validation_candidate_groups,
+            "calibration_source": "MASC document-disjoint validation split",
+            "test_split_used_for_calibration": False,
+        },
+        "semantic_role_selection_test": {
+            "top_candidate_groups": role_selection_test_candidates,
+            "selected_roles": role_selection_test_selected,
+            "correct_selected_roles": role_selection_test_correct,
+            "precision": (
+                role_selection_test_correct / role_selection_test_selected
+                if role_selection_test_selected else 0.0
+            ),
+            "coverage_of_gold_roles": (
+                role_selection_test_correct / len(gold_roles) if gold_roles else 0.0
+            ),
+            "abstentions_by_reason": dict(role_selection_test_abstentions),
+            "unseen_predicates_remain_unselected": True,
+        },
         "unseen_predicate_lemmas": {
             "count": len(unseen_predicate_lemmas),
             "gold_role_count_for_sentences_containing_unseen_predicates": len(unseen_gold_roles),
