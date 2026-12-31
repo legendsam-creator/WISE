@@ -66,8 +66,8 @@ jobs:
             --archive "$RUNNER_TEMP/wise-masc/masc-conll.zip" \
             --report results/grammar-composition-masc-validation.json \
             --max-errors-per-family 200 \
-            --top-k 32 \
-            --max-chart-items 30000
+            --top-k 64 \
+            --max-chart-items 120000
       - name: Run full regression suite
         run: python -m pytest -q
       - name: Upload aggregate MASC validation diagnostics
