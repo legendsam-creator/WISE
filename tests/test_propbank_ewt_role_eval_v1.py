@@ -61,3 +61,18 @@ def test_gold_skeleton_rejects_wise_tokenizer_split():
     ]
     with pytest.raises(ValueError, match="wise_tokenizer_mismatch"):
         _parse_gold_skel_rows(rows, ud, document_id="opaque-doc", sentence_index=0, split="dev")
+
+
+def test_gold_skeleton_rows_without_predicates_are_valid_not_malformed():
+    ud = UDRecord(("weblog", "sample"), "weblog-sample", 0,
+                  ("Maya", "arrived", "."), ("NNP", "VBD", "."),
+                  (1, -1, 1), ("nsubj", "root", "punct"))
+    rows = [
+        ["google/ewt/weblog/00/sample.xml", "0", "0", "[WORD]", "NNP", "(TOP(S(NP*)", "-", "-"],
+        ["google/ewt/weblog/00/sample.xml", "0", "1", "[WORD]", "VBD", "(VP*)", "-", "-"],
+        ["google/ewt/weblog/00/sample.xml", "0", "2", "[WORD]", ".", "*))", "-", "-"],
+    ]
+    sentence = _parse_gold_skel_rows(
+        rows, ud, document_id="opaque-doc", sentence_index=0, split="dev"
+    )
+    assert sentence.predicates == ()

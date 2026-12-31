@@ -199,6 +199,7 @@ def load_propbank_ewt(archive_path: Path, ud_paths: dict[str, Path]):
         grouped = defaultdict(list)
         skeleton_doc_keys = set()
         diagnostics = Counter()
+        rows_without_argument_columns = 0
         for name in skeletons:
             doc_key = _gold_skel_doc_key(name)
             skeleton_doc_keys.add(doc_key)
@@ -206,9 +207,11 @@ def load_propbank_ewt(archive_path: Path, ud_paths: dict[str, Path]):
                 if not raw.strip():
                     continue
                 fields = raw.split()
-                if len(fields) < 9:
+                if len(fields) < 8:
                     diagnostics["malformed_gold_skel_rows"] += 1
                     continue
+                if len(fields) == 8:
+                    rows_without_argument_columns += 1
                 try:
                     sentence_index, token_index = int(fields[1]), int(fields[2])
                 except ValueError:
@@ -255,6 +258,7 @@ def load_propbank_ewt(archive_path: Path, ud_paths: dict[str, Path]):
                 s: sum(len(x.predicates) for x in parsed if x.split == s) for s in ("train", "dev", "test")
             },
             "alignment_exclusions_by_reason": dict(sorted(diagnostics.items())),
+            "gold_skeleton_rows_without_argument_columns": rows_without_argument_columns,
             "ud_sentences_loaded": len(ud_records),
             "official_document_overlap": overlap,
             "raw_text_exported": False,
@@ -273,6 +277,83 @@ def _gold_role_keys(sentence):
             if head is not None:
                 result.add((predicate.token_index, head, predicate.roleset, argument.role))
     return result
+
+def _wilson_lower_bound(successes: int, total: int, z: float = 1.96) -> float:
+    if total <= 0:
+        return 0.0
+    p = successes / total
+    z2 = z * z
+    denominator = 1.0 + z2 / total
+    center = p + z2 / (2.0 * total)
+    margin = z * ((p * (1.0 - p) + z2 / (4.0 * total)) / total) ** 0.5
+    return max(0.0, (center - margin) / denominator)
+
+
+def _calibration_diagnostics(rows):
+    eligible = [
+        row for row, unique in _top_role_candidates(rows)
+        if unique and row.match_level == "exact"
+    ]
+    thresholds = sorted({row.support_documents for row in eligible})
+    sweep = []
+    for threshold in thresholds:
+        selected = [row for row in eligible if row.support_documents >= threshold]
+        by_document = defaultdict(list)
+        for row in selected:
+            by_document[row.document_id].append(row.is_correct)
+        document_count = len(by_document)
+        if len(selected) < 20 or document_count < 10:
+            continue
+        correct_documents = sum(all(values) for values in by_document.values())
+        correct_rows = sum(row.is_correct for row in selected)
+        lower = _wilson_lower_bound(correct_documents, document_count)
+        sweep.append({
+            "minimum_support_documents": threshold,
+            "selected_examples": len(selected),
+            "validation_documents": document_count,
+            "correct_examples": correct_rows,
+            "row_precision": correct_rows / len(selected),
+            "documents_all_selected_correct": correct_documents,
+            "document_precision_lower_bound": lower,
+            "meets_95_percent_gate": lower >= 0.95,
+        })
+    best = max(
+        sweep,
+        key=lambda item: (item["document_precision_lower_bound"], item["selected_examples"]),
+        default=None,
+    )
+    by_role = defaultdict(lambda: [0, 0, set()])
+    for row in eligible:
+        item = by_role[row.role]
+        item[0] += 1
+        item[1] += int(row.is_correct)
+        item[2].add(row.document_id)
+    role_breakdown = [
+        {
+            "role": role,
+            "examples": values[0],
+            "correct": values[1],
+            "row_precision": values[1] / values[0],
+            "documents": len(values[2]),
+        }
+        for role, values in sorted(by_role.items(), key=lambda item: (-item[1][0], item[0]))
+    ]
+    return {
+        "eligible_top_exact_groups": len(eligible),
+        "eligible_top_exact_documents": len({row.document_id for row in eligible}),
+        "eligible_top_exact_correct": sum(row.is_correct for row in eligible),
+        "eligible_top_exact_row_precision": (
+            sum(row.is_correct for row in eligible) / len(eligible) if eligible else 0.0
+        ),
+        "sample_eligible_threshold_count": len(sweep),
+        "best_sample_eligible_threshold": best,
+        "precision_gate_met_at_any_threshold": any(
+            item["meets_95_percent_gate"] for item in sweep
+        ),
+        "support_threshold_sweep": sweep,
+        "by_propbank_role": role_breakdown,
+    }
+
 
 def evaluate(sentences, analyzer):
     train = tuple(x for x in sentences if x.split == "train")
@@ -296,6 +377,9 @@ def evaluate(sentences, analyzer):
         target_precision=0.95, confidence_z=1.96,
         minimum_calibration_examples=20, minimum_calibration_documents=10,
     ).fit(validation_rows)
+    calibration_diagnostics = _calibration_diagnostics(validation_rows)
+    if calibration_diagnostics["precision_gate_met_at_any_threshold"] != selector.calibrated:
+        raise RuntimeError("selector and diagnostic threshold sweep disagree")
     candidate_groups = candidate_rows = gold_roles = selected = selected_correct = 0
     candidate_correct = set()
     abstentions = Counter()
@@ -366,6 +450,7 @@ def evaluate(sentences, analyzer):
             "candidate_rows": len(validation_rows),
             "candidate_groups": len({r.group_id for r in validation_rows}),
             "documents_with_candidate_rows": len({r.document_id for r in validation_rows}),
+            **calibration_diagnostics,
             "split": "official PropBank EWT development",
             "test_split_used_for_calibration": False,
         },
