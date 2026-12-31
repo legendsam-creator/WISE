@@ -308,7 +308,7 @@ def test_gum_erst_import_preserves_relname_and_nuclearity():
     assert "relation_family=" not in " ".join(rows[0].inputs["features"])
     assert "unit_nuclearity_context=" not in " ".join(rows[0].inputs["nuclearity_features"])
     assert "previous_sibling_token=first" in rows[0].inputs["relation_features"]
-    assert "parent_child_count=2" in rows[0].inputs["relation_features"]
+    assert "parent_child_count=2-3" in rows[0].inputs["relation_features"]
     assert "child_position=last" in rows[0].inputs["relation_features"]
     assert rows[0].document_id == "GUM_bio_example"
     assert rows[0].split == "dev"

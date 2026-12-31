@@ -15,7 +15,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Mapping, Iterable
 
-from .learning_memory_v1 import LearningEvidence, LearningExperience, stable_digest
+from .learning_memory_v1 import LearningEvidence, LearningExperience, canonical_json, stable_digest
 
 
 def _evidence(source: str, ref: str) -> tuple[LearningEvidence, ...]:
