@@ -6,6 +6,7 @@ used once for evaluation and are never fed back into grammar construction.
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import json
 import zipfile
 from pathlib import PurePosixPath
@@ -93,6 +94,7 @@ def main() -> int:
             "best_parse_f1": evaluation.f1,
             "packed_forest_oracle_span_recall": evaluation.oracle_span_recall,
         },
+        "predicate_argument_candidate_coverage": evaluation.argument_candidate_coverage,
         "source_parse_failures": parse_failures,
         "raw_text_in_report": False,
         "independent_test_evaluation_performed": args.evaluation_split == "test",

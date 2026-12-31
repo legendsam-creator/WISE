@@ -60,3 +60,22 @@ def test_first_and_second_person_pronouns_are_not_guessed_as_coreference():
 
     assert len(result.candidate_sets) == 1
     assert result.candidate_sets[0].anaphor.surface == "they"
+
+
+
+def test_prior_third_person_pronouns_remain_possible_chain_antecedents():
+    sentence = _sentence(
+        ["Ruth", "arrived", "and", "she", "spoke", "before", "they", "left"],
+        ["PROPN", "VERB", "CCONJ", "PRON", "VERB", "ADP", "PRON", "VERB"],
+        [(0, 1, "NP"), (3, 4, "NP"), (6, 7, "NP")],
+    )
+    result = build_coreference_candidates("doc-chain", [sentence])
+
+    they_set = next(item for item in result.candidate_sets if item.anaphor.surface == "they")
+    antecedent_surfaces = {
+        mention.surface for mention in result.mentions
+        if mention.mention_id in {item.antecedent_id for item in they_set.candidates}
+    }
+    assert "she" in antecedent_surfaces
+    assert "Ruth" in antecedent_surfaces
+    assert they_set.selected_antecedent_id is None
