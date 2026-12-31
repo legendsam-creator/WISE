@@ -2295,7 +2295,10 @@ def _clause_links(
         target_subjects = event_subject_mentions(target_id)
         if not matrix_subjects:
             continue
-        if target_subjects and not set(matrix_subjects).intersection(target_subjects):
+        # A separately expressed embedded subject belongs to a different
+        # clause construction (often an ACL or absolute clause), not this
+        # controlled participial-adverbial path.
+        if target_subjects:
             continue
         target_oblique_or_object = any(
             (participant.grammatical_role or "").split(":", 1)[0]
