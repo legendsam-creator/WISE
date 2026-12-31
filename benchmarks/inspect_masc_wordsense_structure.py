@@ -136,20 +136,24 @@ def _xml_summary(name: str, raw: bytes) -> dict:
 
 
 def _feature_scalar(element: ET.Element) -> str | None:
+    """Read scalar GrAF values using namespace-insensitive attribute names."""
+    attrs = {_local_name(key).casefold(): str(value) for key, value in element.attrib.items()}
     for key in ("value", "val", "v"):
-        if key in element.attrib:
-            return element.attrib[key].strip()
+        if key in attrs:
+            return attrs[key].strip()
     values = []
     for child in element.iter():
         if child is element:
             continue
-        for key in ("value", "val", "v"):
-            if key in child.attrib:
-                values.append(child.attrib[key].strip())
-                break
-        else:
-            if not list(child) and child.text and child.text.strip():
-                values.append(child.text.strip())
+        child_attrs = {
+            _local_name(key).casefold(): str(value)
+            for key, value in child.attrib.items()
+        }
+        found = next((child_attrs[key].strip() for key in ("value", "val", "v") if key in child_attrs), None)
+        if found is not None:
+            values.append(found)
+        elif not list(child) and child.text and child.text.strip():
+            values.append(child.text.strip())
     if not values and element.text and element.text.strip():
         values.append(element.text.strip())
     unique = list(dict.fromkeys(values))
