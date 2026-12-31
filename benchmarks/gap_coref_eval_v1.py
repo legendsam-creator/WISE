@@ -118,7 +118,9 @@ def _model_candidate_links(text: str, analyzer: EnglishLinguisticTransfer,
     for link in document.discourse_references:
         source = mentions[link.source_mention_id]
         target = mentions[link.target_mention_id]
-        output.append((source.start, source.end, target.start, target.end, link.rank))
+        output.append((
+            source.start, source.end, target.start, target.end, link.rank, link.relation
+        ))
     return {
         "mention_spans": tuple((item.start, item.end) for item in meaning.mentions),
         "links": tuple(output),
@@ -136,6 +138,15 @@ def evaluate(records: Iterable[dict],
     source_with_gold_candidate = source_abstained = source_only_wrong = 0
     both_true = neither_true = source_span_missing = 0
     pronoun_forms: dict[str, Counter] = defaultdict(Counter)
+    gold_pair_directions: Counter = Counter()
+    gold_covered_by_direction: Counter = Counter()
+    gold_pair_rank_counts: Counter = Counter()
+    candidate_links_by_relation: Counter = Counter()
+    candidate_name_mentions_total = 0
+    candidate_name_mentions_detected = 0
+    gold_candidate_mentions_detected = 0
+    gold_candidate_mentions_not_detected = 0
+    gold_candidate_mentions_detected_but_unlinked = 0
     row_count = 0
 
     for record in records:
@@ -150,6 +161,7 @@ def evaluate(records: Iterable[dict],
             link for link in links
             if (link[0], link[1]) == pronoun_span
         ]
+        candidate_links_by_relation.update(str(link[5]) for link in source_links)
         pronoun_source_count += 1
         pronoun = str(record["pronoun"]).casefold()
         stats = pronoun_forms[pronoun]
@@ -167,27 +179,49 @@ def evaluate(records: Iterable[dict],
 
         row_gold = set()
         row_predicted = set()
-        candidate_ranks: dict[str, int] = {}
         for label, span, is_gold in (
             ("A", tuple(record["a_span"]), bool(record["a_coref"])),
             ("B", tuple(record["b_span"]), bool(record["b_coref"])),
         ):
             pair = (identifier, label)
+            candidate_name_mentions_total += 1
+            mention_detected = any(
+                _overlaps(span, tuple(mention_span))
+                for mention_span in mention_spans
+            )
+            if mention_detected:
+                candidate_name_mentions_detected += 1
+            direction = (
+                "prior" if span[1] <= pronoun_span[0]
+                else "future" if span[0] >= pronoun_span[1]
+                else "overlap"
+            )
             if is_gold:
                 gold_pairs.add(pair)
                 row_gold.add(pair)
+                gold_pair_directions[direction] += 1
+                if mention_detected:
+                    gold_candidate_mentions_detected += 1
+                else:
+                    gold_candidate_mentions_not_detected += 1
             ranks = [
                 int(link[4]) for link in source_links
                 if _overlaps((int(link[2]), int(link[3])), span)
             ]
             if ranks:
                 rank = min(ranks)
-                candidate_ranks[label] = rank
                 predicted_pairs.add(pair)
                 row_predicted.add(pair)
+                if is_gold:
+                    gold_covered_by_direction[direction] += 1
+                    gold_pair_rank_counts[str(rank)] += 1
                 for cutoff in ranked_gold_hits:
                     if is_gold and rank <= cutoff:
                         ranked_gold_hits[cutoff].add(pair)
+            elif is_gold and mention_detected:
+                gold_candidate_mentions_detected_but_unlinked += 1
+            elif is_gold:
+                gold_pair_rank_counts["not_generated"] += 1
 
         if row_gold:
             if row_gold & row_predicted:
@@ -227,6 +261,35 @@ def evaluate(records: Iterable[dict],
         "pronoun_sources": pronoun_source_count,
         "candidate_pairs": _prf(predicted_pairs, gold_pairs),
         "candidate_ranking": candidate_ranking,
+        "candidate_mention_detection": {
+            "candidate_name_mentions": candidate_name_mentions_total,
+            "candidate_name_mentions_detected": candidate_name_mentions_detected,
+            "candidate_name_mention_coverage": (
+                candidate_name_mentions_detected / candidate_name_mentions_total
+                if candidate_name_mentions_total else 0.0
+            ),
+            "gold_candidate_mentions_detected": gold_candidate_mentions_detected,
+            "gold_candidate_mentions_not_detected": gold_candidate_mentions_not_detected,
+            "gold_candidate_mentions_detected_but_not_linked": (
+                gold_candidate_mentions_detected_but_unlinked
+            ),
+            "gold_candidate_mention_coverage": (
+                gold_candidate_mentions_detected / len(gold_pairs) if gold_pairs else 0.0
+            ),
+        },
+        "gold_candidate_direction": {
+            direction: {
+                "gold_pairs": gold_pair_directions[direction],
+                "covered_gold_pairs": gold_covered_by_direction[direction],
+                "candidate_coverage": (
+                    gold_covered_by_direction[direction] / gold_pair_directions[direction]
+                    if gold_pair_directions[direction] else 0.0
+                ),
+            }
+            for direction in ("prior", "future", "overlap")
+        },
+        "gold_candidate_rank_counts": dict(sorted(gold_pair_rank_counts.items())),
+        "candidate_links_by_relation": dict(sorted(candidate_links_by_relation.items())),
         "coverage_and_abstention": {
             "sources_with_any_candidate": source_with_any_candidate,
             "sources_with_a_gold_candidate": source_with_gold_candidate,
