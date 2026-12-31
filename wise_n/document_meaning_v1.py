@@ -552,7 +552,15 @@ def compose_document(utterances: Sequence[UtteranceMeaning], *,
             if candidate_ranker is None else candidate_ranker
         )
         ranker_weights = _candidate_ranker_weights(ranker_payload)
-        ranker_blend = float(ranker_payload.get("blend", 0.2))
+        ranker_blend = ranker_payload.get("blend", 0.2)
+        if (
+            isinstance(ranker_blend, bool)
+            or not isinstance(ranker_blend, (int, float))
+            or not math.isfinite(float(ranker_blend))
+            or not 0.0 <= float(ranker_blend) <= 0.5
+        ):
+            raise ValueError("candidate-ranker blend must be between zero and 0.5")
+        ranker_blend = float(ranker_blend)
     items = tuple(utterances)
     if not items:
         raise ValueError("document composition requires at least one utterance")
