@@ -324,7 +324,7 @@ def test_document_candidate_budget_can_expand_for_offline_diagnostics_only():
 
     device_document = compose_document((first, second))
     diagnostic_document = compose_document(
-        (first, second), candidate_budget=128
+        (first, second), candidate_budget=128, offline_diagnostics=True
     )
     device_links = [
         item for item in device_document.discourse_references
@@ -410,3 +410,9 @@ def test_document_can_preserve_predicate_name_as_entity_candidate_with_later_sub
     ]
     assert any(item.target_mention_id == "m-hope" for item in links)
     assert all(item.status == "candidate" for item in links)
+
+
+def test_document_expanded_candidate_budget_requires_explicit_offline_mode():
+    meaning = _utterance("u1", "Ruth arrived.")
+    with pytest.raises(ValueError, match="offline_diagnostics=True"):
+        compose_document((meaning,), candidate_budget=128)
