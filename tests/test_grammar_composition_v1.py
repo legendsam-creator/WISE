@@ -106,13 +106,12 @@ def test_embedded_xcomp_preserves_multiple_controller_candidates():
 
     # The object belongs to the matrix predicate, not the xcomp. Add it as
     # a separate relation-marked child in a packed path for the test fixture.
+    matrix_left = _alt("matrix-left", "@matrix-left", 0, 4, 2, team, researchers)
     matrix_with_object = _alt(
-        "matrix-with-object", "S", 0, 7, 2,
-        _alt("matrix-left", "@matrix-left", 0, 4, 2, team, researchers),
-        vp,
+        "matrix-with-object", "S", 0, 7, 2, matrix_left, vp,
     )
     forest = _forest([word[0] for word in words], matrix_with_object, [
-        team, researchers, mark, leave_word, xcomp, verb, vp,
+        team, researchers, mark, leave_word, xcomp, verb, vp, matrix_left,
     ])
     result = compose_grammar_meaning(meaning, analysis, forest)
 
