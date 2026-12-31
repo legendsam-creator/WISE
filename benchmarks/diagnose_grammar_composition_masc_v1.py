@@ -1,9 +1,10 @@
 """Construction-level grammar attachment diagnostics on MASC validation only.
 
-The grammar is induced from MASC training documents. This evaluator scores
-chart-derived attachment candidates against the held-out MASC validation
-dependency edges. It never reads, parses, or scores the reserved test split
-and never acquires the independent PUD corpus.
+The archive loader parses supported MASC files before rows are assigned to
+document-level train/validation/test splits. The grammar is induced from train
+rows and attachment candidates are scored only against validation rows. Test
+rows are parsed for split partitioning but are not fitted, scored, or selected.
+The evaluator never acquires the independent PUD corpus.
 """
 from __future__ import annotations
 
@@ -180,6 +181,29 @@ def evaluate_validation(
 
     all_predicted = set().union(*predicted_by_family.values())
     all_gold = set().union(*gold_by_family.values())
+
+    per_relation = {}
+    for relation in sorted(TARGET_RELATIONS):
+        relation_predicted = {edge for edge in all_predicted if edge[3] == relation}
+        relation_gold = {edge for edge in all_gold if edge[3] == relation}
+        summary = _metrics(relation_predicted, relation_gold)
+        false_positives = sorted(relation_predicted - relation_gold)
+        missed = sorted(relation_gold - relation_predicted)
+        summary["false_positive_examples"] = [
+            _error_record(edge, metadata)
+            for edge in false_positives[:max_errors_per_family]
+        ]
+        summary["missed_attachment_examples"] = [
+            _error_record(edge, metadata)
+            for edge in missed[:max_errors_per_family]
+        ]
+        summary["examples_truncated"] = (
+            len(false_positives) > max_errors_per_family
+            or len(missed) > max_errors_per_family
+        )
+        per_relation[relation] = summary
+    # Rebuild the placeholder after computing relation-level examples.
+    result["per_relation"] = per_relation
     return {
         "schema": "WISE.MASCGrammarCompositionValidation.v1",
         "split": "validation",
@@ -189,8 +213,10 @@ def evaluate_validation(
             "human basic dependency edges. These are attachment-candidate metrics, "
             "not independent constituency or semantic-role accuracy."
         ),
+        "test_split_parsed_for_partitioning": True,
+        "test_split_used_for_fitting": False,
+        "test_split_scored": False,
         "test_split_used_for_selection": False,
-        "test_split_parsed_or_scored": False,
         "raw_text_or_token_surfaces_in_report": False,
         "source_token_indices_are_zero_based": True,
         "parser": parser.summary(),
@@ -209,17 +235,8 @@ def evaluate_validation(
         },
         "overall": _metrics(all_predicted, all_gold),
         "per_construction": result,
-        "per_relation": {
-            relation: _metrics(
-                {
-                    edge for edge in all_predicted if edge[3] == relation
-                },
-                {
-                    edge for edge in all_gold if edge[3] == relation
-                },
-            )
-            for relation in sorted(TARGET_RELATIONS)
-        },
+        "per_relation": {},
+        "per_relation_examples_cap": max_errors_per_family,
         "selection_guidance": (
             "Use only this validation report to change grammar induction, rule "
             "coverage or ranking. Do not inspect or score PUD until grammar choices "
@@ -251,6 +268,25 @@ def main() -> int:
         max_errors_per_family=args.max_errors_per_family,
     )
     report["source_parse_failures"] = parse_failures
+    split_rows = {
+        split: [row for row in sentences if row.split == split]
+        for split in ("train", "validation", "test")
+    }
+    report["source_split_accounting"] = {
+        "archive_rows_parsed": len(sentences),
+        "rows_by_split": {
+            split: {
+                "sentences": len(split_rows[split]),
+                "documents": len({row.document_id for row in split_rows[split]}),
+            }
+            for split in ("train", "validation", "test")
+        },
+        "test_rows_parsed_for_partitioning": len(split_rows["test"]),
+        "test_rows_used_for_fitting": False,
+        "test_rows_scored": False,
+        "test_rows_used_for_selection": False,
+        "parse_failures_scope": "all supported archive members before split partitioning",
+    }
     Path(args.report).write_text(
         json.dumps(report, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
