@@ -16,7 +16,9 @@ from pathlib import Path
 from typing import Any, Iterable, Iterator, Mapping
 
 from wise_n.learning_memory_v1 import LearningExperience, LearningStore, canonical_json
-from wise_n.shared_learning_v1 import SharedLearningCoordinator, ValidationPolicy
+from wise_n.shared_learning_v1 import (
+    SharedLearningCoordinator, ValidationPolicy,
+)
 from wise_n.corpus_learning_v1 import (
     SemCorWordSenseAdapter, SparseCategoricalCorpusAdapter, gum_coreference_experiences,
     gum_erst_experiences, masc_conll2008_experiences,
@@ -199,7 +201,7 @@ def _read_ud(
             )
             rows = ud_conllu_experiences(
                 text, source="UD-English-EWT", split=split,
-                document_namespace=f"UD-EWT-{split}", negatives_per_token=1,
+                document_namespace=f"UD-EWT-{split}", negatives_per_token=2,
             )
             objective_counts[split].update(row.objective for row in rows)
             inserted += _ingest_rows(store, rows, batch)
@@ -232,7 +234,11 @@ def _read_ud(
         "imported_experiences": {
             split: dict(objective_counts[split]) for split in ("train", "dev")
         },
-        "negative_candidate_budget": 1,
+        "negative_candidate_budget": 2,
+        "dependency_supervision": {
+            "attachment": "binary candidate-head examples with deterministic ROOT and lexical distractors",
+            "relation": "one example per dependent conditioned on the gold HEAD",
+        },
         "test_split_imported": False,
         "test_document_handling": "counted #newdoc IDs only; no tokens, heads, labels, or examples read",
         "annotation_boundary": (
@@ -274,7 +280,7 @@ def _read_masc(path: Path, store: LearningStore) -> dict[str, Any]:
             text = archive.read(name).decode("iso-8859-1")
             rows = masc_conll2008_experiences(
                 text, document_id=name, split=split,
-                source="MASC-CONLL-2008", negatives_per_token=1,
+                source="MASC-CONLL-2008", negatives_per_token=2,
             )
             if not rows:
                 raise ValueError(f"MASC-CONLL document produced no labels: {name}")
@@ -294,6 +300,11 @@ def _read_masc(path: Path, store: LearningStore) -> dict[str, Any]:
             key: dict(examples[key]) for key in ("train", "dev")
         },
         "rows_inserted": inserted,
+        "negative_candidate_budget": 2,
+        "dependency_supervision": {
+            "attachment": "binary candidate-head examples with deterministic ROOT and lexical distractors",
+            "relation": "one example per dependent conditioned on the gold HEAD",
+        },
         "test_documents_parsed": 0,
         "annotation_scheme": (
             "CoNLL-2008 gold HEAD/DEPREL + predicate-indexed PropBank/NomBank ARG"
@@ -523,7 +534,9 @@ def _objective_comparisons(
         "word_sense": "semcor-contextual-wsd-v1",
         "morphology": "morpheme-rules-v1",
         "ud_dependency_attachment": "ud-dependency-attachment-v1",
+        "ud_dependency_relation": "ud-dependency-relation-v1",
         "masc_dependency_attachment": "masc-dependency-attachment-v1",
+        "masc_dependency_relation": "masc-dependency-relation-v1",
         "masc_predicate_role": "masc-propbank-role-frames-v1",
         "coreference_link": "document-coreference-link-v1",
         "bridging_relation": "document-bridging-relation-v1",
@@ -570,10 +583,13 @@ def _objective_comparisons(
         learner_metrics = dict(learner_receipt.metrics)
         fit_diagnostics = getattr(learner_run.model, "fit_stats", None)
         learner_adapter = coordinator._adapter(adapter_name, objective)
-        if isinstance(learner_adapter, SparseCategoricalCorpusAdapter):
+        development_examples = store.experiences(objective, "dev")
+        diagnostics_method = getattr(learner_adapter, "validation_diagnostics", None)
+        if callable(diagnostics_method):
+            fit_diagnostics = diagnostics_method(learner_run.model, development_examples)
+        elif isinstance(learner_adapter, SparseCategoricalCorpusAdapter):
             fit_diagnostics = _sparse_categorical_validation_diagnostics(
-                learner_adapter, learner_run.model,
-                store.experiences(objective, "dev"),
+                learner_adapter, learner_run.model, development_examples,
             )
         record.update({
             "status": "evaluated",

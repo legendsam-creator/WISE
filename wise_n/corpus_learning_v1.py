@@ -11,6 +11,7 @@ import json
 import re
 import xml.etree.ElementTree as ET
 from collections import Counter, defaultdict
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Mapping, Iterable
 
@@ -87,18 +88,70 @@ def _distance_bucket(distance: int) -> str:
     return "1" if distance <= 1 else "2-3" if distance <= 3 else "4-7" if distance <= 7 else "8+"
 
 
+def _position_bucket(index: int, length: int) -> str:
+    if length <= 1:
+        return "only"
+    if index == 0:
+        return "first"
+    if index == length - 1:
+        return "last"
+    return "middle"
+
+
 def _arc_features(head: Mapping[str, Any], dep: Mapping[str, Any],
-                  head_id: int, dep_id: int) -> list[str]:
+                  head_id: int, dep_id: int,
+                  sentence_rows: list[dict[str, Any]] | None = None) -> list[str]:
     direction = "root" if head_id == 0 else "left" if head_id < dep_id else "right"
     distance = 0 if head_id == 0 else abs(head_id - dep_id)
     hl, dl = str(head["lemma"]).casefold(), str(dep["lemma"]).casefold()
     hu, du = str(head["upos"]), str(dep["upos"])
-    return _feature_set(
-        [f"head_upos={hu}", f"dependent_upos={du}",
-         f"direction={direction}", f"distance={_distance_bucket(distance)}"],
-        [f"head_lemma={hl}", f"dependent_lemma={dl}",
-         f"lexical_pair={hl}:{dl}", f"upos_pair={hu}:{du}"],
-    )
+    features = [
+        f"head_upos={hu}", f"dependent_upos={du}",
+        f"direction={direction}", f"distance={_distance_bucket(distance)}",
+        f"head_lemma={hl}", f"dependent_lemma={dl}",
+        f"lexical_pair={hl}:{dl}", f"upos_pair={hu}:{du}",
+    ]
+    if not sentence_rows:
+        return _feature_set(features)
+    ordered = sorted(sentence_rows, key=lambda row: int(row["id"]))
+    position = {int(row["id"]): index for index, row in enumerate(ordered)}
+    sentence_length = len(ordered)
+    dep_position = position.get(dep_id)
+    head_position = position.get(head_id)
+    features.extend([
+        f"sentence_length={_distance_bucket(sentence_length)}",
+        f"dependent_position={_position_bucket(dep_position or 0, sentence_length)}",
+    ])
+    if head_id == 0 or head_position is None:
+        features.append("head_position=root")
+    else:
+        features.append(f"head_position={_position_bucket(head_position, sentence_length)}")
+    for role, token_id in (("head", head_id), ("dependent", dep_id)):
+        token_position = position.get(token_id)
+        if token_position is None:
+            continue
+        for offset in (-2, -1, 1, 2):
+            neighbour_position = token_position + offset
+            if 0 <= neighbour_position < sentence_length:
+                neighbour = ordered[neighbour_position]
+                features.extend([
+                    f"{role}_context_{offset}_upos={neighbour['upos']}",
+                    f"{role}_context_{offset}_lemma={str(neighbour['lemma']).casefold()}",
+                ])
+        morph = str(ordered[token_position].get("features", ""))
+        if morph not in {"", "_"}:
+            features.extend(f"{role}_morph={value}" for value in morph.split("|") if value)
+        secondary_upos = str(ordered[token_position].get("secondary_upos", ""))
+        if secondary_upos not in {"", "_"}:
+            features.append(f"{role}_secondary_upos={secondary_upos}")
+    if head_position is not None and dep_position is not None:
+        low, high = sorted((head_position, dep_position))
+        between = ordered[low + 1:high]
+        features.extend([
+            f"between_length={_distance_bucket(len(between))}",
+            f"between_upos={'+'.join(str(row['upos']) for row in between[:4]) or 'none'}",
+        ])
+    return _feature_set(features)
 
 
 def _dependency_examples(rows: list[dict[str, Any]], *, source: str,
@@ -107,10 +160,30 @@ def _dependency_examples(rows: list[dict[str, Any]], *, source: str,
                          negatives_per_token: int = 2) -> list[LearningExperience]:
     by_id = {int(x["id"]): x for x in rows}
     output = []
+    relation_objective = objective.removesuffix("_attachment") + "_relation"
     for dep in rows:
         dep_id, gold_head = int(dep["id"]), int(dep["head"])
         if gold_head and gold_head not in by_id:
             raise ValueError("dependency HEAD refers to a missing token")
+        gold_head_row = by_id.get(gold_head, {
+            "form": "ROOT", "lemma": "ROOT", "upos": "ROOT", "id": 0,
+        })
+        gold_features = _arc_features(
+            gold_head_row, dep, gold_head, dep_id, sentence_rows=rows,
+        )
+        relation_ref = f"{prefix}/dependent-{dep_id}/gold-relation"
+        output.append(_row(
+            objective=relation_objective,
+            inputs={
+                "features": gold_features,
+                "head_id": gold_head, "dependent_id": dep_id,
+                "annotation_scheme": objective.removesuffix("_attachment"),
+            },
+            target={"relation": str(dep["relation"])},
+            source=source, ref=relation_ref, document_id=document_id, split=split,
+            metadata={"sentence_id": sentence_id, "gold_head_id": gold_head,
+                      "dependent_id": dep_id, "gold_arc_only": True},
+        ))
         distractors = sorted(
             (x for x in by_id if x != dep_id and x != gold_head),
             key=lambda x: (abs(x - dep_id),
@@ -129,12 +202,11 @@ def _dependency_examples(rows: list[dict[str, Any]], *, source: str,
             output.append(_row(
                 objective=objective,
                 inputs={
-                    "features": _arc_features(head, dep, head_id, dep_id),
+                    "features": _arc_features(head, dep, head_id, dep_id, sentence_rows=rows),
                     "head_id": head_id, "dependent_id": dep_id,
-                    "annotation_scheme": objective.removesuffix("_dependency_attachment"),
+                    "annotation_scheme": objective.removesuffix("_attachment"),
                 },
-                target={"attached": positive,
-                        "relation": str(dep["relation"]) if positive else "__NO_ARC__"},
+                target={"attached": positive},
                 source=source, ref=ref, document_id=document_id, split=split,
                 metadata={"sentence_id": sentence_id, "gold_head_id": gold_head,
                           "candidate_head_id": head_id, "dependent_id": dep_id},
@@ -293,7 +365,9 @@ def masc_conll2008_experiences(
                 raise ValueError("invalid MASC token ID or gold HEAD") from exc
             arc_rows.append({
                 "id": token_id, "form": row[1], "lemma": row[2],
-                "upos": _penn_upos(row[3]), "head": head, "relation": row[9],
+                "upos": _penn_upos(row[3]),
+                "secondary_upos": _penn_upos(row[7]),
+                "head": head, "relation": row[9],
             })
         prefix = f"{document_id}/{sentence_ordinal}/{resolved_sentence_id}"
         output.extend(_dependency_examples(
@@ -312,14 +386,36 @@ def masc_conll2008_experiences(
                 if role in {"", "_", "*", "V"}:
                     continue
                 ref = f"{prefix}/predicate-{pred[0]}-{roleset}/argument-{arg[0]}"
+                predicate_lemma = lemma.casefold()
+                grammatical_relation = arg[9] if arg[9] != "_" else "unknown"
+                participant_upos = _penn_upos(arg[3])
+                predicate_upos = _penn_upos(pred[3])
+                relative_distance = abs(pred_index - arg_index)
+                role_features = _feature_set(
+                    [f"predicate_lemma={predicate_lemma}",
+                     f"grammatical_relation={grammatical_relation}",
+                     f"participant_upos={participant_upos}",
+                     f"predicate_upos={predicate_upos}",
+                     f"predicate_position={_position_bucket(pred_index, len(current))}",
+                     f"argument_position={_position_bucket(arg_index, len(current))}",
+                     f"predicate_argument_order={'predicate_before_argument' if pred_index < arg_index else 'argument_before_predicate'}",
+                     f"predicate_argument_distance={_distance_bucket(relative_distance)}",
+                     f"sentence_length={_distance_bucket(len(current))}"],
+                    [f"participant_token={token}" for token in _tokens(arg[1])],
+                    [f"predicate_left_context={token}" for token in _tokens(" ".join(x[1] for x in current[max(0, pred_index-2):pred_index]))],
+                    [f"predicate_right_context={token}" for token in _tokens(" ".join(x[1] for x in current[pred_index+1:pred_index+3]))],
+                    [f"argument_left_context={token}" for token in _tokens(" ".join(x[1] for x in current[max(0, arg_index-2):arg_index]))],
+                    [f"argument_right_context={token}" for token in _tokens(" ".join(x[1] for x in current[arg_index+1:arg_index+3]))],
+                )
                 output.append(_row(
                     objective="masc_predicate_role",
                     inputs={
-                        "lemma": lemma.casefold(),
-                        "grammatical_relation": arg[9] if arg[9] != "_" else "unknown",
-                        "participant_upos": _penn_upos(arg[3]),
+                        "features": role_features,
+                        "lemma": predicate_lemma,
+                        "grammatical_relation": grammatical_relation,
+                        "participant_upos": participant_upos,
                         "participant_surface": arg[1],
-                        "predicate_upos": _penn_upos(pred[3]),
+                        "predicate_upos": predicate_upos,
                     },
                     target={"roleset": roleset, "role": role},
                     source=source, ref=ref, document_id=document_id, split=split,
@@ -450,24 +546,58 @@ def gum_coreference_experiences(
                           "human_gold": True, "source_mention_id": source_id,
                           "target_mention_id": target_id},
             ))
+    bridge_by_source: dict[str, dict[str, str]] = defaultdict(dict)
     for source_id, target_id, relation in bridge_edges:
-        src, tgt = surfaces[source_id], surfaces[target_id]
-        a, b = mentions[source_id]["utterance_index"], mentions[target_id]["utterance_index"]
-        ref = f"{document_id}/bridge/{source_id}/{target_id}/{relation}"
-        output.append(_row(
-            objective="bridging_relation",
-            inputs={"features": _feature_set(
-                [f"source_surface={src.casefold()}", f"target_surface={tgt.casefold()}",
-                 f"sentence_distance={_distance_bucket(abs(a-b))}"],
-                [f"source_token={x}" for x in _tokens(src)],
-                [f"target_token={x}" for x in _tokens(tgt)],
-            )},
-            target={"relation": relation},
-            source="GUM-WebAnno-Bridging", ref=ref,
-            document_id=document_id, split=split,
-            metadata={"annotation_scheme": "GUM typed bridging relation",
-                      "source_mention_id": source_id, "target_mention_id": target_id},
-        ))
+        if source_id not in mentions or target_id not in mentions:
+            raise ValueError("GUM bridging edge references an unknown mention")
+        bridge_by_source[source_id][target_id] = relation
+    ordered_ids = [mention_id for mention_id, _ in ordered]
+    mention_position = {mention_id: index for index, mention_id in enumerate(ordered_ids)}
+    for source_id, source_record in ordered:
+        source_index = mention_position[source_id]
+        prior_ids = ordered_ids[:source_index]
+        positive_targets = bridge_by_source.get(source_id, {})
+        negative_ids = [
+            target_id for target_id in prior_ids
+            if target_id not in positive_targets
+        ][-max_negative_antecedents:]
+        candidates = [
+            (target_id, relation) for target_id, relation in positive_targets.items()
+        ]
+        candidates.extend((target_id, "__NO_BRIDGE__") for target_id in negative_ids)
+        for target_id, relation in candidates:
+            src, tgt = surfaces[source_id], surfaces[target_id]
+            source_utterance = source_record["utterance_index"]
+            target_utterance = mentions[target_id]["utterance_index"]
+            distance = source_utterance - target_utterance
+            same_para = (
+                paragraph_for[source_utterance] == paragraph_for[target_utterance]
+            )
+            source_tokens, target_tokens = set(_tokens(src)), set(_tokens(tgt))
+            overlap = source_tokens.intersection(target_tokens)
+            features = _feature_set(
+                [f"source_surface={src.casefold()}",
+                 f"target_surface={tgt.casefold()}",
+                 f"sentence_distance={_distance_bucket(abs(distance))}",
+                 f"same_paragraph={str(same_para).lower()}",
+                 f"source_pronoun={str(src.casefold() in pronouns).lower()}",
+                 f"source_target_token_overlap={str(bool(overlap)).lower()}",
+                 f"source_target_order={'source_after_target' if distance >= 0 else 'source_before_target'}"],
+                [f"source_token={x}" for x in source_tokens],
+                [f"target_token={x}" for x in target_tokens],
+            )
+            ref = f"{document_id}/bridge/{source_id}/{target_id}/{relation}"
+            output.append(_row(
+                objective="bridging_relation",
+                inputs={"features": features,
+                        "source_mention": source_id, "target_mention": target_id},
+                target={"relation": relation},
+                source="GUM-WebAnno-Bridging", ref=ref,
+                document_id=document_id, split=split,
+                metadata={"annotation_scheme": "GUM typed bridging relation",
+                          "source_mention_id": source_id, "target_mention_id": target_id,
+                          "negative_candidate": relation == "__NO_BRIDGE__"},
+            ))
     return tuple(sorted(output, key=lambda x: x.example_id))
 
 
@@ -523,6 +653,29 @@ def gum_erst_experiences(
                 f"signal={signal.get('type', 'unknown')}:{signal.get('subtype', 'unknown')}"
             )
     leaves = [x for x in order if nodes[x]["kind"] == "segment"]
+    children_by_parent: dict[str, list[str]] = defaultdict(list)
+    for child_id in order:
+        parent = nodes[child_id]["parent"]
+        if parent in nodes:
+            children_by_parent[str(parent)].append(child_id)
+    child_positions = {
+        child_id: (index, len(children))
+        for children in children_by_parent.values()
+        for index, child_id in enumerate(children)
+    }
+    leaf_positions = {leaf_id: index for index, leaf_id in enumerate(leaves)}
+
+    def depth(node_id: str) -> int:
+        seen: set[str] = set()
+        value, result = node_id, 0
+        while value in nodes and nodes[value]["parent"] in nodes:
+            value = str(nodes[value]["parent"])
+            if value in seen:
+                raise ValueError("cycle in GUM eRST node hierarchy")
+            seen.add(value)
+            result += 1
+        return result
+
     output = []
     for node_id in order:
         node = nodes[node_id]
@@ -534,27 +687,56 @@ def gum_erst_experiences(
         unit, parent = node_text(node_id), node_text(parent_id)
         if not unit:
             continue
-        position = leaves.index(node_id) if node_id in leaves else -1
-        neighbours = (leaves[max(0, position-1):position] + leaves[position+1:position+2]) if position >= 0 else []
+        siblings = children_by_parent.get(parent_id, [])
+        child_index, child_count = child_positions.get(node_id, (0, 1))
+        previous_sibling = nodes[siblings[child_index - 1]] if child_index > 0 else None
+        next_sibling = nodes[siblings[child_index + 1]] if child_index + 1 < len(siblings) else None
+        leaf_position = leaf_positions.get(node_id, -1)
+        neighbours = (
+            leaves[max(0, leaf_position - 1):leaf_position]
+            + leaves[leaf_position + 1:leaf_position + 2]
+        ) if leaf_position >= 0 else []
+        structure_features = [
+            f"unit_kind={node['kind']}",
+            f"parent_kind={nodes[parent_id]['kind']}",
+            f"parent_nuclearity={nodes[parent_id]['nuclearity']}",
+            f"unit_depth={_distance_bucket(depth(node_id))}",
+            f"parent_child_count={_distance_bucket(child_count)}",
+            f"child_position={_position_bucket(child_index, child_count)}",
+            f"previous_sibling_kind={previous_sibling['kind'] if previous_sibling else 'none'}",
+            f"next_sibling_kind={next_sibling['kind'] if next_sibling else 'none'}",
+        ]
+        relation_features = _feature_set(
+            structure_features,
+            [f"unit_token={x}" for x in _tokens(unit)],
+            [f"parent_token={x}" for x in _tokens(parent)],
+            [f"previous_sibling_token={x}" for x in _tokens(previous_sibling["text"] if previous_sibling else "")],
+            [f"next_sibling_token={x}" for x in _tokens(next_sibling["text"] if next_sibling else "")],
+            [f"context_token={t}" for n in neighbours for t in _tokens(nodes[n]["text"])],
+            signals.get(node_id, []),
+        )
+        nuclearity_features = _feature_set(
+            structure_features,
+            [f"parent_context_token={x}" for x in _tokens(parent)],
+            [f"sibling_context_token={x}" for sibling in (previous_sibling, next_sibling)
+             if sibling for x in _tokens(sibling["text"])],
+            signals.get(node_id, []),
+        )
         ref = f"{document_id}/erst/{node_id}"
         output.append(_row(
             objective="discourse_relation",
-            inputs={"features": _feature_set(
-                [f"unit_kind={node['kind']}",
-                 f"parent_kind={nodes[parent_id]['kind']}",
-                 f"parent_nuclearity={nodes[parent_id]['nuclearity']}",
-                 f"relation_family={rel_types.get(relation, 'unknown')}"],
-                [f"unit_token={x}" for x in _tokens(unit)],
-                [f"parent_token={x}" for x in _tokens(parent)],
-                [f"context_token={t}" for n in neighbours for t in _tokens(nodes[n]["text"])],
-                signals.get(node_id, []),
-            )},
+            inputs={
+                "features": relation_features,
+                "relation_features": relation_features,
+                "nuclearity_features": nuclearity_features,
+            },
             target={"relation": relation, "relation_type": rel_types.get(relation, "unknown"),
                     "nuclearity": node["nuclearity"]},
             source=source, ref=ref, document_id=document_id, split=split,
             metadata={"annotation_scheme": "GUM eRST .rs4",
                       "node_id": node_id, "parent_id": parent_id,
-                      "signal_count": len(signals.get(node_id, []))},
+                      "signal_count": len(signals.get(node_id, [])),
+                      "tree_depth": depth(node_id), "parent_child_count": child_count},
         ))
     return tuple(sorted(output, key=lambda x: x.example_id))
 
@@ -634,10 +816,22 @@ class UDDependencyAttachmentAdapter(SparseCategoricalCorpusAdapter):
                          objective="ud_dependency_attachment", **kwargs)
 
 
+class UDDependencyRelationAdapter(SparseCategoricalCorpusAdapter):
+    def __init__(self, **kwargs):
+        super().__init__(name="ud-dependency-relation-v1",
+                         objective="ud_dependency_relation", **kwargs)
+
+
 class MASCDependencyAttachmentAdapter(SparseCategoricalCorpusAdapter):
     def __init__(self, **kwargs):
         super().__init__(name="masc-dependency-attachment-v1",
                          objective="masc_dependency_attachment", **kwargs)
+
+
+class MASCDependencyRelationAdapter(SparseCategoricalCorpusAdapter):
+    def __init__(self, **kwargs):
+        super().__init__(name="masc-dependency-relation-v1",
+                         objective="masc_dependency_relation", **kwargs)
 
 
 class CoreferenceLinkAdapter(SparseCategoricalCorpusAdapter):
@@ -653,9 +847,118 @@ class BridgingRelationAdapter(SparseCategoricalCorpusAdapter):
 
 
 class DiscourseRelationAdapter(SparseCategoricalCorpusAdapter):
+    """Predict rhetorical relation and nuclearity as distinct structured heads."""
+
     def __init__(self, **kwargs):
         super().__init__(name="document-discourse-relation-v1",
                          objective="discourse_relation", **kwargs)
+
+    def fit(self, examples: tuple[LearningExperience, ...]) -> dict[str, Any]:
+        composite = super().fit(examples)
+        heads: dict[str, dict[str, Any]] = {}
+        for field, feature_key in (
+            ("relation", "relation_features"),
+            ("nuclearity", "nuclearity_features"),
+        ):
+            projected = tuple(
+                replace(
+                    item,
+                    inputs={
+                        **item.inputs,
+                        "features": item.inputs.get(feature_key, item.inputs.get("features", ())),
+                    },
+                    target=item.target[field],
+                )
+                for item in examples
+            )
+            heads[field] = super().fit(projected)
+        relation_types: dict[str, Counter[str]] = defaultdict(Counter)
+        for item in examples:
+            relation_types[str(item.target["relation"])][
+                str(item.target["relation_type"])
+            ] += 1
+        relation_type_by_relation = {
+            relation: min(counts, key=lambda value: (-counts[value], value))
+            for relation, counts in relation_types.items()
+        }
+        return {
+            **composite,
+            "heads": heads,
+            "relation_type_by_relation": relation_type_by_relation,
+            "head_feature_views": {
+                "relation": "relation_features",
+                "nuclearity": "nuclearity_features",
+            },
+        }
+
+    def predict(self, model: dict[str, Any], inputs: Mapping[str, Any]) -> Any | None:
+        relation_inputs = {
+            **inputs, "features": inputs.get("relation_features", inputs.get("features", ())),
+        }
+        nuclearity_inputs = {
+            **inputs, "features": inputs.get("nuclearity_features", inputs.get("features", ())),
+        }
+        relation = super().predict(model["heads"]["relation"], relation_inputs)
+        nuclearity = super().predict(model["heads"]["nuclearity"], nuclearity_inputs)
+        if relation is None or nuclearity is None:
+            return None
+        relation_type = model["relation_type_by_relation"].get(str(relation))
+        if relation_type is None:
+            return None
+        return {"relation": relation, "relation_type": relation_type, "nuclearity": nuclearity}
+
+    def validation_diagnostics(
+        self, model: Mapping[str, Any],
+        examples: tuple[LearningExperience, ...],
+    ) -> dict[str, Any]:
+        output: dict[str, Any] = {}
+        for field, feature_key in (
+            ("relation", "relation_features"),
+            ("nuclearity", "nuclearity_features"),
+        ):
+            total = answered = correct = 0
+            head = model["heads"][field]
+            for item in examples:
+                inputs = {
+                    **item.inputs,
+                    "features": item.inputs.get(feature_key, item.inputs.get("features", ())),
+                }
+                prediction = super().predict(head, inputs)
+                total += 1
+                if prediction is not None:
+                    answered += 1
+                    correct += canonical_json(prediction) == canonical_json(item.target[field])
+            output[field] = {
+                "examples": total, "answered": answered, "correct": correct,
+                "accuracy": correct / total if total else 0.0,
+                "coverage": answered / total if total else 0.0,
+                "selective_accuracy": correct / answered if answered else 0.0,
+                "training_label_classes": len(head["labels"]),
+            }
+        type_correct = type_answered = 0
+        for item in examples:
+            relation = super().predict(
+                model["heads"]["relation"],
+                {**item.inputs, "features": item.inputs.get("relation_features", item.inputs.get("features", ()))},
+            )
+            relation_type = model["relation_type_by_relation"].get(str(relation)) if relation is not None else None
+            if relation_type is not None:
+                type_answered += 1
+                type_correct += relation_type == item.target["relation_type"]
+        total = len(examples)
+        output["relation_type"] = {
+            "examples": total, "answered": type_answered, "correct": type_correct,
+            "accuracy": type_correct / total if total else 0.0,
+            "coverage": type_answered / total if total else 0.0,
+            "selective_accuracy": type_correct / type_answered if type_answered else 0.0,
+        }
+        output["feature_values_exported"] = False
+        output["source_text_exported"] = False
+        return output
+
+    @staticmethod
+    def fingerprint(model: dict[str, Any]) -> dict[str, Any]:
+        return model
 
 
 class SemCorWordSenseAdapter:

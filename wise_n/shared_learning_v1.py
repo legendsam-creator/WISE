@@ -12,7 +12,9 @@ from .learning_memory_v1 import (
 from .linguistic_analysis_v15 import MorphemeRuleLearner
 from .english_meaning_graph_v2 import PredicateRoleFrameLearner
 from .corpus_learning_v1 import (
-    UDDependencyAttachmentAdapter, MASCDependencyAttachmentAdapter,
+    SparseCategoricalCorpusAdapter,
+    UDDependencyAttachmentAdapter, UDDependencyRelationAdapter,
+    MASCDependencyAttachmentAdapter, MASCDependencyRelationAdapter,
     CoreferenceLinkAdapter, BridgingRelationAdapter, DiscourseRelationAdapter,
 )
 
@@ -245,10 +247,115 @@ class PredicateRoleLearningAdapter:
 
 
 class MASCPropBankRoleLearningAdapter(PredicateRoleLearningAdapter):
-    """MASC-specific PropBank/NomBank adapter; labels stay in their source scheme."""
+    """Contextual MASC role classifier with legacy frame-ambiguity diagnostics.
+
+    The frame learner is retained as an auditable support baseline. A separate
+    categorical head can use predicate/argument context to distinguish rolesets
+    instead of abstaining whenever more than one frame candidate survives.
+    """
 
     name = "masc-propbank-role-frames-v1"
     objective = "masc_predicate_role"
+
+    def __init__(
+        self, *, min_support_documents: int = 2, max_candidates: int = 5,
+        min_confidence: float = 0.55, min_margin: float = 0.08,
+    ) -> None:
+        super().__init__(
+            min_support_documents=min_support_documents,
+            max_candidates=max_candidates,
+        )
+        self.classifier = SparseCategoricalCorpusAdapter(
+            name=self.name, objective=self.objective,
+            min_support_documents=min_support_documents,
+            min_confidence=min_confidence, min_margin=min_margin,
+        )
+
+    def fit(self, examples: tuple[LearningExperience, ...]) -> dict[str, Any]:
+        frame_model = super().fit(examples)
+        classifier_model = self.classifier.fit(examples)
+        return {
+            "frame_model": frame_model,
+            "classifier_model": classifier_model,
+            "training_examples": len(examples),
+            "training_documents": len({item.document_id for item in examples}),
+        }
+
+    def predict(self, model: Mapping[str, Any], inputs: Mapping[str, Any]) -> dict | None:
+        prediction = self.classifier.predict(model["classifier_model"], inputs)
+        if not isinstance(prediction, Mapping):
+            return None
+        if not {"roleset", "role"}.issubset(prediction):
+            return None
+        return {"roleset": str(prediction["roleset"]), "role": str(prediction["role"])}
+
+    def fingerprint(self, model: Mapping[str, Any]) -> dict[str, Any]:
+        return {
+            "schema": "WISE.MASCContextualPropBankRoleModel.v1",
+            "frame_support_model": model["frame_model"].to_compact_dict(),
+            "contextual_classifier": self.classifier.fingerprint(
+                model["classifier_model"]
+            ),
+            "training_examples": int(model["training_examples"]),
+            "training_documents": int(model["training_documents"]),
+        }
+
+    def validation_diagnostics(
+        self, model: Mapping[str, Any],
+        examples: tuple[LearningExperience, ...],
+    ) -> dict[str, Any]:
+        legacy_counts = {"zero": 0, "one": 0, "multiple": 0}
+        legacy_unique_answered = legacy_unique_correct = 0
+        predictions = answered = correct = 0
+        vocabulary = set(model["classifier_model"].get("vocabulary", ()))
+        feature_occurrences = seen_feature_occurrences = 0
+        for item in examples:
+            candidates = model["frame_model"].candidates(
+                str(item.inputs["lemma"]),
+                str(item.inputs["grammatical_relation"]),
+                str(item.inputs.get("participant_upos", "X")),
+            )
+            bucket = "zero" if not candidates else "one" if len(candidates) == 1 else "multiple"
+            legacy_counts[bucket] += 1
+            if len(candidates) == 1:
+                legacy_unique_answered += 1
+                legacy_unique_correct += (
+                    candidates[0].roleset == item.target["roleset"]
+                    and candidates[0].role == item.target["role"]
+                )
+            features = {str(value) for value in item.inputs.get("features", ())}
+            feature_occurrences += len(features)
+            seen_feature_occurrences += len(features.intersection(vocabulary))
+            prediction = self.classifier.predict(model["classifier_model"], item.inputs)
+            if prediction is not None:
+                answered += 1
+                predictions += 1
+                if canonical_json(prediction) == canonical_json(item.target):
+                    correct += 1
+        total = len(examples)
+        return {
+            "legacy_frame_candidate_counts": legacy_counts,
+            "legacy_frame_unique_candidate_coverage": (
+                legacy_unique_answered / total if total else 0.0
+            ),
+            "legacy_frame_unique_candidate_accuracy": (
+                legacy_unique_correct / legacy_unique_answered
+                if legacy_unique_answered else 0.0
+            ),
+            "contextual_classifier": {
+                "examples": total, "answered": answered, "correct": correct,
+                "accuracy": correct / total if total else 0.0,
+                "coverage": answered / total if total else 0.0,
+                "selective_accuracy": correct / answered if answered else 0.0,
+                "training_label_classes": len(model["classifier_model"].get("labels", {})),
+                "development_feature_occurrence_coverage": (
+                    seen_feature_occurrences / feature_occurrences
+                    if feature_occurrences else 0.0
+                ),
+            },
+            "feature_values_exported": False,
+            "source_text_exported": False,
+        }
 
 
 class SharedLearningCoordinator:
@@ -270,7 +377,9 @@ class SharedLearningCoordinator:
             PredicateRoleLearningAdapter(),
             MASCPropBankRoleLearningAdapter(),
             UDDependencyAttachmentAdapter(),
+            UDDependencyRelationAdapter(),
             MASCDependencyAttachmentAdapter(),
+            MASCDependencyRelationAdapter(),
             CoreferenceLinkAdapter(),
             BridgingRelationAdapter(),
             DiscourseRelationAdapter(),

@@ -45,7 +45,7 @@ The first shared adapters connect existing WISE components:
 | morpheme-rules-v1 | MorphemeRuleLearner | Suffixal morphology and lemma recovery |
 | predicate-role-frames-v1 | PredicateRoleFrameLearner | Predicate-specific PropBank/NomBank role candidates |
 
-The predicate-role learner preserves frame-specific rolesets. It does not rewrite ARG0 as agent or ARG1 as patient. If several candidates remain, the adapter abstains rather than choosing one.
+The WISE-native predicate-role learner preserves frame-specific rolesets and abstains when candidates remain ambiguous. The MASC-specific PropBank/NomBank adapter now retains that frame learner as a diagnostic baseline and adds a contextual classifier over predicate/argument position, local token context, grammatical relation and POS. It reports how often the previous frame-only rule saw zero, one or multiple candidates; it still predicts only source-scheme roleset/role pairs and never rewrites ARG0 as agent or ARG1 as patient.
 
 ## English meaning integration
 
@@ -110,7 +110,7 @@ research gates.
 - The first three adapters are narrow. They do not provide a universal learner, autonomous curriculum design or arbitrary program induction.
 - The meaning-graph bridge requires trusted annotation provenance and explicit frame IDs. It will not infer gold roles from grammatical syntax alone.
 - A correct validation result establishes only the adapter/task/source split being tested. It does not certify general English understanding.
-- The current learning API does not yet learn discourse/coreference rules or use chart-forest alternatives as training targets. Those should be added only after separate annotated evaluation gates are defined.
+- Document coreference, typed bridging and eRST discourse are now separate train/dev adapter objectives. They remain research classifiers, not runtime assertions or a general discourse reasoner. Chart-forest alternatives are still not training targets; they require separate human-reviewed evaluation gates.
 
 Next gates:
 1. Run the full branch regression and resolve integration failures.
@@ -131,15 +131,16 @@ one target vocabulary.
 | Corpus layer | Shared objective | Ingestion and guardrails |
 |---|---|---|
 | Global WordNet SemCor | `word_sense` | Reuses WISE's existing Teanga YAML / OEWN token, Penn POS and contextual feature extraction. Stable Brown-document split is rechecked at ingestion. `SemCorWordSenseAdapter` wraps the existing WordNet-constrained sparse WSD learner and is registered explicitly after the matching WordNet graph is loaded. |
-| UD English-EWT | `morphology`, `ud_dependency_attachment` | CoNLL-U rows retain `# newdoc id` grouping. Morphology examples use visible FORM/LEMMA/FEATS; attachment examples pair each gold head with deterministic negative head candidates and keep gold UD DEPREL in the target. The caller supplies the official train/dev/test partition. |
-| MASC-CONLL | `masc_dependency_attachment`, `masc_predicate_role` | Reads the actual CoNLL-2008 layout: columns 1–10 carry ID/FORM/LEMMA/GPOS/PPOS/SPLIT_FORM/SPLIT_LEMMA/PPOSS/HEAD/DEPREL, column 11 is the PRED roleset, and columns 12+ are predicate-indexed ARG labels. It does not use the later CoNLL-2009 PHEAD/PDEPREL/FILLPRED layout. Gold HEAD/DEPREL and GPOS are used. Optional trailing empty PRED/ARG columns are padded without changing present labels. Predicate-specific ARG labels and rolesets are preserved verbatim, including adjunct/continuation/reference labels. No universal ARG0=agent or ARG1=patient rewrite is performed. MASC dependency relations remain a separate objective from UD. |
-| GUM WebAnno TSV3 | `coreference_link`, `bridging_relation` | Reads one document at a time, validates relation target IDs and sentence alignment, derives positive links from annotated clusters and bounded negative antecedent candidates. Coreference and typed bridging are separate objectives. The document must occur in the requested official `splits.md` partition. |
-| GUM eRST .rs4 | `discourse_relation` | Reads segment/group hierarchy, relation name/type, nuclearity and available signal annotations. The requested document must occur in the supplied official split manifest. |
+| UD English-EWT | `morphology`, `ud_dependency_attachment`, `ud_dependency_relation` | CoNLL-U rows retain `# newdoc id` grouping. Morphology examples use FORM/LEMMA/FEATS. Attachment is a binary candidate-head task with a positive gold head and deterministic ROOT/lexical distractors, using sentence length, token position, head/dependent windows and intervening-token POS context. A separate relation task receives one gold-arc example per dependent and predicts UD DEPREL conditioned on the gold HEAD; it is not presented as end-to-end parse accuracy. The caller supplies the official train/dev/test partition. |
+| MASC-CONLL | `masc_dependency_attachment`, `masc_dependency_relation`, `masc_predicate_role` | Reads the actual CoNLL-2008 layout: columns 1–10 carry ID/FORM/LEMMA/GPOS/PPOS/SPLIT_FORM/SPLIT_LEMMA/PPOSS/HEAD/DEPREL, column 11 is the PRED roleset, and columns 12+ are predicate-indexed ARG labels. It does not use the later CoNLL-2009 PHEAD/PDEPREL/FILLPRED layout. Binary attachment candidates use sentence context and deterministic ROOT/lexical distractors; a separate DEPREL classifier is trained/evaluated on gold HEAD arcs. Predicate-role classification adds predicate/argument context while preserving PropBank/NomBank rolesets and ARG labels verbatim. The legacy frame-only candidate count is reported to separate zero-support from ambiguous-frame abstentions. No universal ARG0=agent or ARG1=patient rewrite is performed. |
+| GUM WebAnno TSV3 | `coreference_link`, `bridging_relation` | Reads one document at a time and validates relation target IDs and sentence alignment. Coreference identity examples are derived from identity clusters and their own negative antecedents. Typed bridging is independent: explicit typed edges are positive examples and bounded prior-mention candidates without a bridge edge receive the `__NO_BRIDGE__` target. Bridging features do not include coreference-cluster identity. The document must occur in the requested official `splits.md` partition. |
+| GUM eRST .rs4 | `discourse_relation` | Reads segment/group hierarchy, relation name/type, nuclearity and signal annotations. Relation prediction and nuclearity prediction use separate feature views/heads; relation type is reconstructed from the training-only relation-to-type map. Features include parent/child structure, child position/count, tree depth, sibling text/kind, parent text and nearby segment context. The current node's gold relation, relation family and gold nuclearity are not copied into input features. The requested document must occur in the supplied official split manifest. |
 
 ### Adapter registration
 
-UD attachment, MASC attachment, document coreference, bridging and eRST
-relation adapters are registered by default with `SharedLearningCoordinator`.
+UD attachment/relation, MASC attachment/relation, document coreference,
+bridging and structured eRST relation adapters are registered by default with
+`SharedLearningCoordinator`.
 The SemCor adapter requires an explicitly loaded Open English WordNet graph:
 
     from wise_n.corpus_learning_v1 import SemCorWordSenseAdapter
@@ -147,9 +148,12 @@ The SemCor adapter requires an explicitly loaded Open English WordNet graph:
 
 The SemCor adapter uses the current WISE `SparseSenseDisambiguator`; it does
 not invent synsets, and an unsupported or untrained candidate can still abstain.
-MASC PropBank/NomBank roles use a source-specific subclass of the existing
-`PredicateRoleLearningAdapter`. This keeps MASC role labels separate from
-WISE-native semantic-role labels while reusing the same frame learner.
+MASC PropBank/NomBank roles use a source-specific contextual classifier and a
+parallel frame-support baseline. This keeps MASC labels separate from
+WISE-native semantic-role labels while allowing local predicate/argument
+context to disambiguate frame candidates. Development diagnostics report the
+legacy candidate-count histogram (zero, one or multiple) and the new
+classifier's accuracy/coverage without exporting corpus text or feature values.
 
 ### Annotation and leakage boundaries
 
@@ -167,9 +171,16 @@ WISE-native semantic-role labels while reusing the same frame learner.
 - All adapters keep corpus name, source reference, annotation family and
   document ID in the shared evidence record. Deterministic negative examples
   are derived from each document's annotated gold parse/coreference structure.
-- Grammatical dependency labels are never treated as semantic roles. Coreference
-  candidates are training links, not asserted facts in the runtime meaning graph.
-  eRST relations, bridging and identity/coreference links remain distinct tasks.
+- Dependency relation labels are evaluated as syntax, never semantic roles.
+  Attachment prediction and relation classification are separate tasks, with
+  relation accuracy conditioned on the gold head.
+- Coreference and typed bridging use separate candidate spaces and targets;
+  bridge negatives are explicitly `__NO_BRIDGE__`, not coreference negatives.
+- eRST relation and nuclearity inputs use observable tree/context features;
+  target labels are not repeated as input features. Relation type mappings use
+  training data only.
+- Coreference, bridging and eRST predictions remain learning outputs, not
+  asserted facts in the runtime meaning graph.
 
 ### What this integration validates—and does not
 

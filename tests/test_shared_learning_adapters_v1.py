@@ -3,8 +3,10 @@ from __future__ import annotations
 from wise_n.learning_memory_v1 import LearningEvidence, LearningExperience, LearningStore
 from wise_n.shared_learning_v1 import (
     ContextualLexiconAdapter, MorphologyLearningAdapter,
-    PredicateRoleLearningAdapter, SharedLearningCoordinator,
+    PredicateRoleLearningAdapter, MASCPropBankRoleLearningAdapter,
+    SharedLearningCoordinator,
 )
+from wise_n.corpus_learning_v1 import DiscourseRelationAdapter
 
 
 def row(example_id, objective, split, document, inputs, target):
@@ -85,3 +87,89 @@ def test_predicate_role_adapter_preserves_frame_specific_roles(tmp_path):
     })
     assert prediction == {"roleset": "give.01", "role": "ARG0"}
     store.close()
+
+
+def test_discourse_adapter_predicts_relation_and_nuclearity_as_separate_heads():
+    training = (
+        row("disc-a1", "discourse_relation", "train", "train-1",
+            {"features": ["cue=because", "parent_kind=group"],
+             "relation_features": ["cue=because", "parent_kind=group"],
+             "nuclearity_features": ["parent_kind=group", "parent_nuclearity=span"]},
+            {"relation": "elaboration", "relation_type": "rst", "nuclearity": "segment"}),
+        row("disc-a2", "discourse_relation", "train", "train-2",
+            {"features": ["cue=because", "parent_kind=group"],
+             "relation_features": ["cue=because", "parent_kind=group"],
+             "nuclearity_features": ["parent_kind=group", "parent_nuclearity=span"]},
+            {"relation": "elaboration", "relation_type": "rst", "nuclearity": "segment"}),
+        row("disc-b1", "discourse_relation", "train", "train-3",
+            {"features": ["cue=however", "parent_kind=group"],
+             "relation_features": ["cue=however", "parent_kind=group"],
+             "nuclearity_features": ["parent_kind=group", "parent_nuclearity=span"]},
+            {"relation": "contrast", "relation_type": "rst", "nuclearity": "segment"}),
+        row("disc-b2", "discourse_relation", "train", "train-4",
+            {"features": ["cue=however", "parent_kind=group"],
+             "relation_features": ["cue=however", "parent_kind=group"],
+             "nuclearity_features": ["parent_kind=group", "parent_nuclearity=span"]},
+            {"relation": "contrast", "relation_type": "rst", "nuclearity": "segment"}),
+    )
+    adapter = DiscourseRelationAdapter()
+    model = adapter.fit(training)
+    prediction = adapter.predict(model, {
+        "features": ["cue=because", "parent_kind=group"],
+        "relation_features": ["cue=because", "parent_kind=group"],
+        "nuclearity_features": ["parent_kind=group", "parent_nuclearity=span"],
+    })
+    assert prediction == {
+        "relation": "elaboration", "relation_type": "rst", "nuclearity": "segment",
+    }
+    dev = (
+        row("disc-dev", "discourse_relation", "dev", "dev-1",
+            {"features": ["cue=because", "parent_kind=group"],
+             "relation_features": ["cue=because", "parent_kind=group"],
+             "nuclearity_features": ["parent_kind=group", "parent_nuclearity=span"]},
+            {"relation": "elaboration", "relation_type": "rst", "nuclearity": "segment"}),
+    )
+    diagnostics = adapter.validation_diagnostics(model, dev)
+    assert diagnostics["relation"]["correct"] == 1
+    assert diagnostics["nuclearity"]["correct"] == 1
+    assert "source_text_exported" in diagnostics
+
+
+def test_masc_role_classifier_uses_context_to_resolve_legacy_frame_ambiguity():
+    training = (
+        row("masc-a1", "masc_predicate_role", "train", "train-a1",
+            {"lemma": "drive", "grammatical_relation": "nsubj",
+             "participant_upos": "NOUN",
+             "features": ["lemma=drive", "relation=nsubj", "participant=NOUN", "frame_cue=vehicle"]},
+            {"roleset": "drive.01", "role": "ARG0"}),
+        row("masc-a2", "masc_predicate_role", "train", "train-a2",
+            {"lemma": "drive", "grammatical_relation": "nsubj",
+             "participant_upos": "NOUN",
+             "features": ["lemma=drive", "relation=nsubj", "participant=NOUN", "frame_cue=vehicle"]},
+            {"roleset": "drive.01", "role": "ARG0"}),
+        row("masc-b1", "masc_predicate_role", "train", "train-b1",
+            {"lemma": "drive", "grammatical_relation": "nsubj",
+             "participant_upos": "NOUN",
+             "features": ["lemma=drive", "relation=nsubj", "participant=NOUN", "frame_cue=decision"]},
+            {"roleset": "drive.02", "role": "ARG1"}),
+        row("masc-b2", "masc_predicate_role", "train", "train-b2",
+            {"lemma": "drive", "grammatical_relation": "nsubj",
+             "participant_upos": "NOUN",
+             "features": ["lemma=drive", "relation=nsubj", "participant=NOUN", "frame_cue=decision"]},
+            {"roleset": "drive.02", "role": "ARG1"}),
+    )
+    adapter = MASCPropBankRoleLearningAdapter()
+    model = adapter.fit(training)
+    dev = (
+        row("masc-dev", "masc_predicate_role", "dev", "dev-a",
+            {"lemma": "drive", "grammatical_relation": "nsubj",
+             "participant_upos": "NOUN",
+             "features": ["lemma=drive", "relation=nsubj", "participant=NOUN", "frame_cue=vehicle"]},
+            {"roleset": "drive.01", "role": "ARG0"}),
+    )
+    prediction = adapter.predict(model, dev[0].inputs)
+    assert prediction == {"roleset": "drive.01", "role": "ARG0"}
+    diagnostics = adapter.validation_diagnostics(model, dev)
+    assert diagnostics["legacy_frame_candidate_counts"]["multiple"] == 1
+    assert diagnostics["legacy_frame_unique_candidate_coverage"] == 0.0
+    assert diagnostics["contextual_classifier"]["correct"] == 1
