@@ -552,10 +552,14 @@ class UtteranceRuleReasoner:
         referenced_ids: set[str] = set()
         for item in meaning.mentions:
             referenced_ids.update(item.evidence_ids)
+            for candidate in item.candidates:
+                referenced_ids.update(candidate.evidence_ids)
         for item in meaning.entities:
             referenced_ids.update(item.evidence_ids)
         for item in meaning.predicates:
             referenced_ids.update(item.evidence_ids)
+            for candidate in item.sense_candidates:
+                referenced_ids.update(candidate.evidence_ids)
         for item in meaning.events:
             referenced_ids.update(item.evidence_ids)
             for participant in item.participants:
