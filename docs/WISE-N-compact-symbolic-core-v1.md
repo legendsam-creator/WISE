@@ -76,18 +76,24 @@ without changing the `UtteranceMeaning.v1` contract:
 
 - Clause links connect matrix and embedded event frames for complement,
   infinitival, conditional, causal, concessive, temporal and coordinated
-  clauses, including detected relative clauses. Fronted conditionals and relative
-  clauses are linked in matrix-to-subordinate direction. Bare complements after
-  selected reporting/attitude predicates remain weaker
-  hypotheses. Connector-based attachments are never treated as verified
+  clauses, plus overt-marker relative clauses. Fronted conditionals and
+  relative clauses are linked in matrix-to-subordinate direction. Bare
+  complements after selected reporting/attitude predicates remain weaker
+  hypotheses. Zero-relativizer object-gap clauses (for example, "the book I
+  read") are currently left unresolved: a development-only heuristic was
+  tested, produced too few correct links to justify its false positives, and
+  was removed. Connector-based attachments are never treated as verified
   dependency parses.
 - Coreference candidates are built across the current document window from
-  grounded antecedent mentions, pronoun class, entity type, recency and
-  grammatical prominence. A unique, strongly typed non-person reference such
-  as an unambiguous `it` may be selected; personal pronouns are not
-  assigned gender from names or person-type alone. Competing people stay
-  ambiguous, and first-/second-person deixis remains unresolved without a
-  speaker model. No uncertain entity identities are merged.
+  grounded antecedent mentions, pronoun class, entity type, recency and a
+  small grammatical argument-family compatibility cue (subject versus
+  non-subject argument). This cue only reorders hypotheses; it does not
+  convert grammatical roles into semantic roles or resolve a reference.
+  A unique, strongly typed non-person reference such as an unambiguous `it`
+  may be selected; personal pronouns are not assigned gender from names or
+  person-type alone. Competing people stay ambiguous, and first-/second-person
+  deixis remains unresolved without a speaker model. No uncertain entity
+  identities are merged.
 - Speech-act frames distinguish statements, questions, commands and
   exclamations. Quoted spans receive separate frames with `claim_status=reported`,
   and an identified reporting-subject mention is attached as a speaker
