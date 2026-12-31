@@ -92,7 +92,7 @@ def _parse_expression(source: str) -> _Expr:
     if len(source) > _MAX_EXPRESSION_LENGTH:
         raise MathReasoningError("expression exceeds the supported length limit")
     # Caret is accepted as conventional mathematical exponentiation.
-    source = source.replace("^", "**")
+    source = source.strip().replace("^", "**")
     try:
         root = ast.parse(source, mode="eval")
     except SyntaxError as exc:
@@ -448,9 +448,13 @@ def _differentiate_polynomial(
     result: dict[tuple[tuple[str, int], ...], Fraction] = {}
     for monomial, coefficient in poly.items():
         powers = dict(monomial)
-        exponent = powers.pop(variable, 0)
+        exponent = powers.get(variable, 0)
         if exponent == 0:
             continue
+        if exponent == 1:
+            powers.pop(variable)
+        else:
+            powers[variable] = exponent - 1
         remaining = tuple(sorted((name, power) for name, power in powers.items() if power))
         result[remaining] = result.get(remaining, Fraction(0)) + coefficient * exponent
     return _clean(result)
