@@ -642,23 +642,24 @@ def _clause_links(
             )
             if mapped is None:
                 continue
-            relation_name, _benchmark_relation = mapped
+            relation_name, expected_dependency = mapped
             child_attachment_relations = {
                 relation.split(":", 1)[0]
                 for _head_index, relation, _confidence
                 in incoming_dependencies.get(child_index, ())
             }
-            # A clause predicate cannot simultaneously be a case-marked
-            # adposition, an argument nominal, an adjectival modifier, or an
-            # ACL modifier. Abstain rather than mapping such an event frame
-            # onto a nearby VERB-looking token (e.g. "including", "attrition",
-            # "meant", or "measured").
+            # The dependent token must be the child of the same UD clause
+            # relation. A VERB-looking token that is actually a case-marked
+            # preposition, nominal argument, ACL modifier, xcomp or conjunct
+            # is not accepted as an advcl/parataxis/csubj predicate.
             non_clause_child_roles = {
-                "case", "nsubj", "csubj", "obj", "iobj", "obl",
-                "nmod", "amod", "advmod", "det", "compound", "acl",
-                "conj",
+                "case", "nsubj", "obj", "iobj", "obl", "nmod",
+                "amod", "advmod", "det", "compound", "acl", "conj",
             }
-            if child_attachment_relations.intersection(non_clause_child_roles):
+            if (
+                expected_dependency not in child_attachment_relations
+                or child_attachment_relations.intersection(non_clause_child_roles)
+            ):
                 continue
             parent_event_ids = verbal_events_by_token_index.get(parent_index, ())
             for parent_event_id in parent_event_ids:
@@ -958,12 +959,23 @@ def _clause_links(
                 for _parent_index, dependency_relation, _confidence
                 in incoming_dependencies.get(int(right[1].index), ())
             }
+            expected_target_relation = {
+                "conditional_clause_candidate": "advcl",
+                "causal_clause_candidate": "advcl",
+                "concessive_clause_candidate": "advcl",
+                "temporal_clause_candidate": "advcl",
+                "adverbial_clause_candidate": "advcl",
+                "adverbial_infinitive_candidate": "advcl",
+                "infinitival_complement_candidate": "xcomp",
+            }[relation]
             non_clause_target_roles = {
-                "case", "nsubj", "csubj", "obj", "iobj", "obl",
-                "nmod", "amod", "advmod", "det", "compound", "acl",
-                "conj",
+                "case", "nsubj", "obj", "iobj", "obl", "nmod",
+                "amod", "advmod", "det", "compound", "acl", "conj",
             }
-            if target_attachment_relations.intersection(non_clause_target_roles):
+            if (
+                target_attachment_relations
+                and expected_target_relation not in target_attachment_relations
+            ) or target_attachment_relations.intersection(non_clause_target_roles):
                 continue
         if (
             relation == "infinitival_complement_candidate"
