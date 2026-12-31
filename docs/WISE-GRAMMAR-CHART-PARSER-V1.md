@@ -31,11 +31,20 @@
 ## Evaluation contract
 
 `benchmarks/evaluate_grammar_chart_parser_v1.py` loads the official
-MASC-CONLL archive, uses its deterministic document split, induces grammar
-only from train documents, and evaluates once on held-out test documents.
-It reports complete-parse coverage, best-derivation span precision/recall/F1,
-and packed-forest oracle span recall. It rejects train/test document overlap.
-The report contains aggregate metrics only.
+MASC-CONLL archive, induces grammar only from train documents, and evaluates
+on the held-out validation documents by default. The reserved test split is
+not parsed by the chart parser or used for tuning. It reports complete-parse
+coverage, best-derivation span precision/recall/F1, packed-forest oracle span
+recall, truncation rate, and missed/extra phrase-label categories. It rejects
+train/evaluation document overlap. Reports contain aggregate diagnostics only.
+
+`benchmarks/tune_grammar_chart_parser_v1.py` compares a fixed, documented grid
+of per-sentence packed-node budgets, beam sizes, and lexical/grammar score
+weights on a deterministic sample stratified across validation documents. It
+then evaluates the selected configuration over the full validation split.
+Selection prioritizes best-parse F1, then packed-forest recall, then fewer
+truncated sentences, then the smaller budget. This is development tuning, not
+an independent final result; the test split remains reserved.
 
 **Important annotation boundary:** MASC-CONLL provides human-annotated
 dependency trees and PropBank/NomBank argument spans, not independent
@@ -61,17 +70,19 @@ annotations must be acquired, split by document, and evaluated independently.
 - The parser currently scores phrase-span recovery. Predicate/argument
   attachment and coreference need their own metrics and source-aligned gold.
 - Per-cell top-K pruning and the global packed-node budget are explicit. Oracle
-  coverage must always be reported alongside best-parse metrics so a narrow
-  beam or exhausted budget cannot hide lost alternatives. The parser summary
-  records the configured global node budget; every result marks truncation.
+  coverage and truncation rate are reported alongside best-parse metrics so a
+  narrow beam or exhausted budget cannot hide lost alternatives. Lexical and
+  grammar log-probability contributions have separately tunable weights; these
+  weights are selected only on validation data.
 - No test-set errors may be used to update grammar rules or thresholds. Rule
   changes must be justified using training/development documents, followed by
   one independent test evaluation.
 
 ## Next gates
 
-1. Run the MASC validation chart benchmark and inspect structural error classes.
-2. Use development-only errors to improve grammar induction and attachment
+1. Run the validation-only budget/ranking sweep and inspect missed/extra span
+   categories and truncation by configuration.
+2. Use validation-only errors to improve grammar induction and attachment
    hypotheses; preserve high-recall alternatives and abstention.
 3. Acquire a licensed, human-annotated document-level coreference corpus
    (for example, GUM) and add quotation/speaker-aware evaluation before
