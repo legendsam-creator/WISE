@@ -260,7 +260,11 @@ def masc_conll2008_experiences(
         # column per predicate. MASC exports may omit trailing empty APRED
         # fields, and predicate-free sentences legitimately have 14 columns.
         if any(len(row) < 14 for row in current):
-            raise ValueError("MASC CoNLL row is missing one of the 14 structural columns")
+            widths = dict(sorted(Counter(len(row) for row in current).items()))
+            raise ValueError(
+                f"MASC CoNLL row is missing one of the 14 structural columns; "
+                f"observed whitespace-column widths={widths}"
+            )
         predicates = [
             (i, row[13]) for i, row in enumerate(current)
             if row[12] == "Y"
@@ -328,7 +332,7 @@ def masc_conll2008_experiences(
         elif line.startswith("#"):
             continue
         else:
-            current.append(line.split("\t"))
+            current.append(line.split())
     return tuple(sorted(output, key=lambda x: x.example_id))
 
 
