@@ -292,3 +292,35 @@ The next research stage is specified in [the v1.6 open-English research plan](do
 ## WISE-N v1.6-B — SemCor word-sense-selection prototype
 
 The `development` branch now contains an initial non-neural contextual WSD prototype. It compares most-frequent-sense, WordNet gloss overlap and sparse contextual Naive Bayes using document-held-out SemCor annotations aligned to Open English WordNet 2026. Confidence thresholds are selected on the development split, not the held-out test split. The CI job uploads aggregate metrics only; the corpus text is not committed or distributed by WISE. See [the v1.6-B evaluation protocol](docs/WISE-N-v1.6-semcor-wsd.md). This stage does not establish universal or human-level word-sense selection.
+
+
+---
+
+# WISE-N v1.8 — example-driven semantic connection learning
+
+The experimental v1.8 branch adds a separate learner for reusable
+subject–relation–object patterns and validated two-edge composition. WordNet
+is optional upstream evidence rather than the learning engine. The subsystem
+requires grounded category profiles and labeled examples; it does not yet
+parse arbitrary English or claim open-domain understanding.
+
+See [the v1.8 design and limitations](docs/WISE-N-v1.8-connection-learning.md).
+
+
+## v1.8 linguistic-to-connection integration (experimental)
+
+The separate linguistic adapter aligns annotated entity mentions with WISE's
+English sentence analysis, grounds concepts using train-fitted entity-type
+evidence plus WISE POS/morphology evidence, and optionally adds unambiguous
+Open English WordNet taxonomy evidence. It generates relation examples and
+bounded two-edge composition examples with document IDs, evidence provenance,
+and contrastive negatives.
+
+The first natural-text benchmark uses the document-separated SciER scientific
+entity/relation corpus. It uses gold mention spans to isolate connection
+learning; it does **not** measure end-to-end named-entity recognition. The
+SciER out-of-distribution split evaluates new paper documents and unseen
+entity combinations, but uses the same nine relation labels as training.
+The benchmark does not establish broad open-domain English understanding.
+
+See [the v1.8 linguistic connection integration design](docs/WISE-N-v1.8-linguistic-connection-integration.md).

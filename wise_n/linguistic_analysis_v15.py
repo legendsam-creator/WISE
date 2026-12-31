@@ -146,6 +146,7 @@ class MorphemeRuleLearner:
         self.min_confidence = min_confidence
         self.min_margin = min_margin
         self._pairs: dict[tuple[str, str, str], set[tuple[str, str]]] = defaultdict(set)
+        self._exact_lemmas: dict[str, Counter[tuple[str, str]]] = defaultdict(Counter)
         self._training_forms: set[str] = set()
         self._training_lemmas: set[str] = set()
         self.fit(observations)
@@ -183,11 +184,23 @@ class MorphemeRuleLearner:
         base = self._word(lemma, "lemma")
         self._training_forms.add(surface)
         self._training_lemmas.add(base)
+        family = _feature_family(features)
+
+        # Exact unchanged forms are always safe to retain. A changed lemma is
+        # retained only when CoNLL-U explicitly labels an inflectional family;
+        # arbitrary form/lemma differences (including malformed rows or
+        # derivational changes) must not become productive suffix rules.
+        if surface == base or family not in {"other", "unspecified"}:
+            self._exact_lemmas[surface][(base, family)] += 1
+        else:
+            return
+
+        if surface == base:
+            return
         edit = self._suffix_edit(surface, base)
         if edit is None:
             return
         surface_suffix, lemma_suffix = edit
-        family = _feature_family(features)
         self._pairs[(surface_suffix, lemma_suffix, family)].add((surface, base))
 
     def fit(self, observations) -> "MorphemeRuleLearner":
@@ -263,7 +276,41 @@ class MorphemeRuleLearner:
         )
 
     def predict(self, form: str) -> MorphologyCandidate | None:
-        candidates = self.candidates(form)
+        surface = self._word(form, "form")
+        exact = self._exact_lemmas.get(surface)
+        if exact:
+            lemma_counts: Counter[str] = Counter()
+            family_counts: dict[str, Counter[str]] = defaultdict(Counter)
+            for (lemma, family), count in exact.items():
+                lemma_counts[lemma] += count
+                family_counts[lemma][family] += count
+            ranked_exact = lemma_counts.most_common()
+            first_lemma, first_count = ranked_exact[0]
+            total_exact = sum(lemma_counts.values())
+            confidence = first_count / total_exact if total_exact else 0.0
+            second_confidence = (
+                ranked_exact[1][1] / total_exact if len(ranked_exact) > 1 and total_exact else 0.0
+            )
+            if (
+                confidence < self.min_confidence
+                or confidence - second_confidence < self.min_margin
+            ):
+                return None
+            family = family_counts[first_lemma].most_common(1)[0][0]
+            # Exact annotated forms take precedence over general suffix rules.
+            # Empty rewrite suffixes mark this as a lexical lookup, not a new
+            # productive morphology rule.
+            return MorphologyCandidate(
+                surface=surface,
+                lemma=first_lemma,
+                confidence=confidence,
+                support=first_count,
+                surface_suffix="",
+                lemma_suffix="",
+                feature_family=family,
+            )
+
+        candidates = self.candidates(surface)
         if not candidates:
             return None
         first = candidates[0]

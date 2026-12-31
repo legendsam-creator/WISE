@@ -147,3 +147,40 @@ def test_syntactic_memory_learns_dependency_constructions_from_conllu():
 def test_conllu_rejects_malformed_rows():
     with pytest.raises(ValueError, match="10 tab-separated"):
         parse_conllu("1\tbad\tbad\tNOUN")
+
+
+def test_known_forms_use_observed_lemmas_before_general_suffix_rules():
+    learner = MorphemeRuleLearner([
+        ("cats", "cat", "Number=Plur"),
+        ("dogs", "dog", "Number=Plur"),
+        ("series", "series", "Number=Sing"),
+        ("species", "species", "Number=Sing"),
+        ("went", "go", "Tense=Past"),
+    ], min_support=2, min_confidence=0.55, min_margin=0.05)
+
+    # The productive s -> empty rule would incorrectly turn "series" into
+    # "serie" if it overrode an exact observed surface-form/lemma pair.
+    assert learner.predict("series").lemma == "series"
+    # Exact training evidence also preserves observed irregular mappings.
+    assert learner.predict("went").lemma == "go"
+
+
+def test_productive_morphology_requires_explicit_inflection_features():
+    learner = MorphemeRuleLearner([
+        # Valid inflectional evidence remains productive.
+        ("walked", "walk", "Tense=Past"),
+        ("played", "play", "Tense=Past"),
+        ("worked", "work", "Tense=Past"),
+        # These malformed/unlicensed changes must not become rewrite rules.
+        ("for", "fo", "_"),
+        ("generation", "generat", "Gender=Neut"),
+        ("models", "model", "_"),
+    ], min_support=2, min_confidence=0.55, min_margin=0.05)
+
+    assert learner.predict("walked").lemma == "walk"
+    assert learner.predict("played").lemma == "play"
+    assert learner.predict("for") is None
+    assert learner.predict("generation") is None
+    # Unannotated surface/lemma differences are not admitted as productive
+    # morphology even when they share a plausible suffix.
+    assert all(rule.feature_family not in {"other", "unspecified"} for rule in learner.rules)

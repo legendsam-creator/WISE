@@ -168,7 +168,9 @@ class EnglishLinguisticTransfer:
         # Predicate-specific valency learned only from explicit UD dependencies.
         self.verb_occurrences: Counter[str] = Counter()
         self.verb_relation_counts: Counter[tuple[str, str]] = Counter()
+        self.verb_relation_child_pos_counts: Counter[tuple[str, str, str]] = Counter()
         self.verb_oblique_marker_counts: Counter[tuple[str, str]] = Counter()
+        self.verb_oblique_marker_totals: Counter[str] = Counter()
 
     def fit(self, sentences: Sequence[ConlluSentence]) -> "EnglishLinguisticTransfer":
         if not sentences:
@@ -191,7 +193,11 @@ class EnglishLinguisticTransfer:
                     if relation not in {"nsubj", "obj", "obl"}:
                         continue
                     self.verb_relation_counts[(verb_lemma, relation)] += 1
+                    self.verb_relation_child_pos_counts[
+                        (verb_lemma, relation, child.upos)
+                    ] += 1
                     if relation == "obl":
+                        self.verb_oblique_marker_totals[verb_lemma] += 1
                         for marker in children_by_head.get(child.token_id, ()):
                             if marker.deprel.split(":", 1)[0] == "case":
                                 self.verb_oblique_marker_counts[
@@ -288,6 +294,33 @@ class EnglishLinguisticTransfer:
             return 0.0
         prevalence = min(1.0, count / observations)
         return min(0.12, 0.025 + 0.07 * prevalence + min(0.025, log(1.0 + count) / 100.0))
+
+    def _ud_argument_adjustment(
+        self, lemma: str, relation: str, child_upos: str,
+        marker: str | None = None,
+    ) -> tuple[float, str]:
+        """Score argument candidates using predicate-specific UD frame evidence."""
+        verb = normalize_lemma(lemma)
+        observations = self.verb_relation_counts.get((verb, relation), 0)
+        if observations < 2:
+            return 0.0, "bounded_order_heuristic"
+        pos_count = self.verb_relation_child_pos_counts.get(
+            (verb, relation, child_upos), 0
+        )
+        pos_reliability = pos_count / observations
+        # Shrink sparse observations; the cap prevents a frequent treebank
+        # frame from overpowering local syntax.
+        adjustment = min(0.14, 0.14 * pos_reliability * observations / (observations + 5))
+        source = "ud_predicate_frame"
+        if relation == "obl" and marker:
+            marker = normalize_lemma(marker)
+            marker_count = self.verb_oblique_marker_counts.get((verb, marker), 0)
+            marker_total = self.verb_oblique_marker_totals.get(verb, 0)
+            if marker_count >= 2 and marker_total:
+                marker_reliability = marker_count / marker_total
+                adjustment += min(0.10, 0.10 * marker_reliability)
+                source = "ud_verb_frame_plus_order"
+        return min(0.20, adjustment), source if adjustment else "bounded_order_heuristic"
 
     def _arguments(
         self, tokens: Sequence[TransferToken]
@@ -405,10 +438,10 @@ class EnglishLinguisticTransfer:
                 index for index in range(span_start, span_end)
                 if tokens[index].upos == "VERB"
             ]
-            if not predicates:
-                continue
 
-            # Mark PP heads before extracting direct arguments.
+            # Mark every nominal inside a PP, not just its head. Otherwise
+            # "for image classification" can incorrectly yield "image" as a
+            # direct object while also yielding "classification" as an oblique.
             pp_targets: set[int] = set()
             pp_by_marker: dict[int, int] = {}
             for prep_index in range(span_start, span_end):
@@ -432,8 +465,105 @@ class EnglishLinguisticTransfer:
                         nominal_positions.append(candidate_index)
                 if nominal_positions:
                     target_index = nominal_positions[-1]
-                    pp_targets.add(target_index)
+                    pp_targets.update(nominal_positions)
                     pp_by_marker[prep_index] = target_index
+
+            # English copular clauses commonly place the semantic predicate
+            # in a noun/adjective ("A is part of B", "A is similar to B"),
+            # while the AUX copula is absent from ordinary VERB-only frames.
+            # Build explicit, provenance-tagged hypotheses on the copula so
+            # subject, complement and PP participant can share one predicate.
+            for copula_index in range(span_start, span_end):
+                copula = tokens[copula_index]
+                if not (
+                    copula.upos == "AUX"
+                    and (
+                        normalize_lemma(copula.lemma) == "be"
+                        or copula.surface.casefold() in {
+                            "am", "is", "are", "was", "were", "been", "being"
+                        }
+                    )
+                ):
+                    continue
+
+                next_verb = next((
+                    index for index in range(copula_index + 1, span_end)
+                    if tokens[index].upos == "VERB"
+                    or tokens[index].upos in {"PUNCT", "CCONJ", "SCONJ"}
+                ), span_end)
+                complement_candidates = [
+                    index for index in range(copula_index + 1, next_verb)
+                    if tokens[index].upos in {"NOUN", "PROPN", "ADJ"}
+                    and index not in pp_targets
+                ]
+                if not complement_candidates:
+                    continue
+                noun_complements = [
+                    index for index in complement_candidates
+                    if tokens[index].upos in {"NOUN", "PROPN"}
+                ]
+                complement_index = (
+                    noun_complements[-1] if noun_complements
+                    else complement_candidates[0]
+                )
+                complement = tokens[complement_index]
+
+                subject_candidates = []
+                for candidate_index in range(copula_index - 1, span_start - 1, -1):
+                    candidate = tokens[candidate_index]
+                    if candidate.upos in {"PUNCT", "CCONJ", "SCONJ", "VERB"}:
+                        break
+                    if candidate.upos not in nominal or candidate_index in pp_targets:
+                        continue
+                    score, _source = self._edge_confidence(
+                        complement.upos, candidate.upos, "nsubj", "left", 0.48
+                    )
+                    subject_candidates.append((score, candidate))
+                subject = max(
+                    subject_candidates,
+                    key=lambda item: (item[0], item[1].index),
+                    default=None,
+                )
+                if subject is None:
+                    continue
+
+                arguments[(copula_index, subject[1].index, "nsubj")] = ArgumentHypothesis(
+                    copula_index, subject[1].index, "nsubj",
+                    min(0.90, max(0.48, subject[0])),
+                    "copular_predicate_frame",
+                )
+                complement_relation = (
+                    "attr" if complement.upos in {"NOUN", "PROPN"} else "acomp"
+                )
+                arguments[(copula_index, complement_index, complement_relation)] = ArgumentHypothesis(
+                    copula_index, complement_index, complement_relation,
+                    0.72, "copular_predicate_frame",
+                )
+
+                # Project a PP attached to the nominal/adjectival complement
+                # onto the same copular frame, but never cross a following
+                # lexical verb into its own argument structure.
+                for prep_index, target_index in pp_by_marker.items():
+                    if not (complement_index < prep_index < next_verb):
+                        continue
+                    prep = tokens[prep_index]
+                    target = tokens[target_index]
+                    relation = (
+                        "nmod" if complement.upos in {"NOUN", "PROPN"} else "obl"
+                    )
+                    confidence, _source = self._edge_confidence(
+                        complement.upos, target.upos, relation, "right", 0.46
+                    )
+                    if confidence >= 0.42:
+                        arguments[(copula_index, target_index, "obl")] = ArgumentHypothesis(
+                            copula_index, target_index, "obl",
+                            min(0.90, confidence),
+                            "copular_predicate_frame",
+                            prep.lemma,
+                        )
+
+            if not predicates:
+                continue
 
             for predicate_offset, verb_index in enumerate(predicates):
                 verb = tokens[verb_index]
@@ -446,7 +576,7 @@ class EnglishLinguisticTransfer:
                     if predicate_offset + 1 < len(predicates) else span_end
                 )
 
-                subject = None
+                subject_candidates = []
                 for candidate_index in range(verb_index - 1, left_start - 1, -1):
                     candidate = tokens[candidate_index]
                     if candidate.upos in {"PUNCT", "CCONJ", "SCONJ", "VERB"}:
@@ -456,44 +586,45 @@ class EnglishLinguisticTransfer:
                         and candidate_index + 1 < verb_index
                         and tokens[candidate_index + 1].upos == "VERB"
                     )
-                    if (
-                        candidate.upos in nominal or relative_that
-                    ) and candidate_index not in pp_targets:
-                        subject = candidate
-                        break
-
+                    if (candidate.upos in nominal or relative_that) and candidate_index not in pp_targets:
+                        base, base_source = self._edge_confidence(
+                            verb.upos, candidate.upos, "nsubj", "left", 0.38
+                        )
+                        learned, learned_source = self._ud_argument_adjustment(
+                            verb.lemma, "nsubj", candidate.upos
+                        )
+                        subject_candidates.append((
+                            base + learned, candidate, learned_source if learned else base_source
+                        ))
+                subject = max(subject_candidates, key=lambda item: (item[0], item[1].index), default=None)
                 if subject is not None:
-                    confidence, source = self._edge_confidence(
-                        verb.upos, subject.upos, "nsubj", "left", 0.38
-                    )
-                    adjustment = self._verb_frame_adjustment(verb.lemma, "nsubj")
-                    confidence = min(0.95, confidence + adjustment)
-                    if adjustment:
-                        source = "ud_verb_frame_plus_order"
+                    confidence = min(0.95, subject[0] + self._verb_frame_adjustment(verb.lemma, "nsubj"))
                     if confidence >= 0.42:
-                        arguments[(verb_index, subject.index, "nsubj")] = ArgumentHypothesis(
-                            verb_index, subject.index, "nsubj", confidence, source
+                        arguments[(verb_index, subject[1].index, "nsubj")] = ArgumentHypothesis(
+                            verb_index, subject[1].index, "nsubj", confidence, subject[2]
                         )
 
-                obj = None
+                object_candidates = []
                 for candidate_index in range(verb_index + 1, right_end):
                     candidate = tokens[candidate_index]
                     if candidate.upos in {"PUNCT", "CCONJ", "SCONJ", "VERB"}:
                         break
                     if candidate.upos in nominal and candidate_index not in pp_targets:
-                        obj = candidate
-                        break
+                        base, base_source = self._edge_confidence(
+                            verb.upos, candidate.upos, "obj", "right", 0.35
+                        )
+                        learned, learned_source = self._ud_argument_adjustment(
+                            verb.lemma, "obj", candidate.upos
+                        )
+                        object_candidates.append((
+                            base + learned, candidate, learned_source if learned else base_source
+                        ))
+                obj = max(object_candidates, key=lambda item: (item[0], -item[1].index), default=None)
                 if obj is not None:
-                    confidence, source = self._edge_confidence(
-                        verb.upos, obj.upos, "obj", "right", 0.35
-                    )
-                    adjustment = self._verb_frame_adjustment(verb.lemma, "obj")
-                    confidence = min(0.95, confidence + adjustment)
-                    if adjustment:
-                        source = "ud_verb_frame_plus_order"
+                    confidence = min(0.95, obj[0] + self._verb_frame_adjustment(verb.lemma, "obj"))
                     if confidence >= 0.42:
-                        arguments[(verb_index, obj.index, "obj")] = ArgumentHypothesis(
-                            verb_index, obj.index, "obj", confidence, source
+                        arguments[(verb_index, obj[1].index, "obj")] = ArgumentHypothesis(
+                            verb_index, obj[1].index, "obj", confidence, obj[2]
                         )
 
                 for prep_index, target_index in pp_by_marker.items():
@@ -509,6 +640,9 @@ class EnglishLinguisticTransfer:
                     confidence, source = self._edge_confidence(
                         verb.upos, target.upos, "obl", "right", 0.28
                     )
+                    learned, learned_source = self._ud_argument_adjustment(
+                        verb.lemma, "obl", target.upos, prep.lemma
+                    )
                     adjustment = self._verb_frame_adjustment(verb.lemma, "obl")
                     if marker_support >= 2:
                         adjustment += min(
@@ -516,8 +650,10 @@ class EnglishLinguisticTransfer:
                         )
                     elif obj is not None:
                         confidence -= 0.05
-                    confidence = min(0.95, confidence + adjustment)
-                    if adjustment:
+                    confidence = min(0.95, confidence + adjustment + learned)
+                    if learned:
+                        source = learned_source
+                    elif adjustment:
                         source = "ud_verb_frame_plus_order"
                     if confidence >= 0.42:
                         arguments[(verb_index, target.index, "obl")] = ArgumentHypothesis(
@@ -1302,6 +1438,7 @@ class EnglishLinguisticTransfer:
             "learned_verb_frame_lemmas": len(self.verb_occurrences),
             "learned_verb_relation_observations": sum(self.verb_relation_counts.values()),
             "learned_verb_oblique_marker_observations": sum(self.verb_oblique_marker_counts.values()),
+            "learned_verb_relation_child_pos_patterns": len(self.verb_relation_child_pos_counts),
             "root_pos_counts": dict(self.root_pos),
             "semantic_graph_release": self.graph.version if self.graph else None,
             "argument_parser": {
