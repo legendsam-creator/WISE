@@ -2,7 +2,7 @@ import pytest
 
 from wise_n.document_meaning_v1 import DocumentMeaning, compose_document, reason_document
 from wise_n.utterance_meaning_v1 import (
-    EventFrame, MeaningMention, PredicateNode, UtteranceMeaning,
+    EventFrame, MeaningMention, PredicateNode, RoleAssignment, UtteranceMeaning,
 )
 
 
@@ -155,3 +155,29 @@ def test_document_rejects_invalid_paragraph_breaks():
     second = _utterance("u2", "She waited.")
     with pytest.raises(ValueError, match="paragraph breaks"):
         compose_document((first, second), paragraph_breaks=(2,))
+
+
+
+def test_document_candidate_ranking_uses_predicate_participant_prominence():
+    mentions = (
+        _mention("m-ruth", "Ruth", 0, 4),
+        _mention("m-called", "called", 5, 11, "predicate"),
+        _mention("m-ben", "Ben", 12, 15),
+    )
+    predicates = (PredicateNode("p-call", "call", mention_id="m-called"),)
+    events = (EventFrame(
+        "e-call", "p-call", (
+            RoleAssignment("m-ruth", "Agent", "nsubj"),
+            RoleAssignment("m-ben", "Patient", "obj"),
+        )
+    ),)
+    first = _utterance("u1", "Ruth called Ben.", mentions, predicates, events)
+    second = _utterance("u2", "She answered.", (_mention("m-she", "She", 0, 3),))
+    document = compose_document((first, second))
+
+    links = sorted(document.discourse_references, key=lambda item: item.rank)
+    assert [item.target_mention_id for item in links] == ["m-ruth", "m-ben"]
+    evidence = {item.evidence_id: item.value for item in document.evidence}
+    assert "target_role=nsubj" in evidence[links[0].evidence_ids[0]]
+    assert "not_a_probability" in evidence[links[0].evidence_ids[0]]
+    assert all(item.status == "candidate" for item in links)
