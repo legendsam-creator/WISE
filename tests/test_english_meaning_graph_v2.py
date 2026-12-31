@@ -218,6 +218,81 @@ def test_predicate_role_frames_do_not_cross_contaminate_different_verbs():
     assert [item.role for item in learner.candidates("admire", "obj", "NOUN")] == ["ARG0"]
 
 
+def test_coordinated_nominal_participants_are_preserved_as_hypotheses():
+    analyzer = _analyzer(_graph())
+
+    subject_meaning = build_utterance_meaning_v2(
+        "Nora and Milo repair engine", analyzer
+    )
+    subject_event = subject_meaning.events[0]
+    subject_surfaces = {item.mention_id: item.surface for item in subject_meaning.mentions}
+    subject_participants = {
+        subject_surfaces[item.mention_id]: item for item in subject_event.participants
+    }
+    assert {"Nora", "Milo"}.issubset(subject_participants)
+    assert all(
+        subject_participants[value].grammatical_role == "nsubj"
+        and subject_participants[value].semantic_role == "unresolved"
+        and subject_participants[value].evidence_ids
+        for value in ("Nora", "Milo")
+    )
+    evidence = {item.evidence_id: item for item in subject_meaning.evidence}
+    assert any(
+        "source=nominal_coordination_shared_argument" in evidence[evidence_id].value
+        for evidence_id in subject_participants["Nora"].evidence_ids
+    )
+
+    object_meaning = build_utterance_meaning_v2(
+        "Nora repairs engine and machine", analyzer
+    )
+    object_event = object_meaning.events[0]
+    object_surfaces = {item.mention_id: item.surface for item in object_meaning.mentions}
+    object_participants = {
+        object_surfaces[item.mention_id]: item for item in object_event.participants
+    }
+    assert {"engine", "machine"}.issubset(object_participants)
+    assert all(
+        object_participants[value].grammatical_role == "obj"
+        and object_participants[value].semantic_role == "unresolved"
+        and object_participants[value].evidence_ids
+        for value in ("engine", "machine")
+    )
+    assert subject_meaning.executable is False
+    assert object_meaning.executable is False
+
+
+def test_predicate_relation_pos_backoff_is_document_counted_and_exportable():
+    learner = PredicateRoleFrameLearner(min_support_documents=2)
+    learner.observe(
+        lemma="repair", roleset="repair.01", role="ARG1",
+        grammatical_relation="obj", participant_upos="NOUN", document_id="doc-a",
+    )
+    learner.observe(
+        lemma="repair", roleset="repair.01", role="ARG1",
+        grammatical_relation="obj", participant_upos="PROPN", document_id="doc-b",
+    )
+    candidates = learner.candidates("repair", "obj", "PRON")
+    assert len(candidates) == 1
+    assert candidates[0].role == "ARG1"
+    assert candidates[0].match_level == "predicate_relation_backoff"
+    assert candidates[0].participant_upos == "ANY"
+    assert candidates[0].support_documents == 2
+    assert len(candidates[0].support_evidence_refs) == 2
+    assert learner.candidates("invent", "obj", "PRON") == ()
+
+    compact = learner.to_compact_dict()
+    assert "doc-a" not in repr(compact) and "doc-b" not in repr(compact)
+    restored = PredicateRoleFrameLearner.from_compact_dict(compact)
+    assert restored.candidates("repair", "obj", "PRON") == candidates
+    assert restored.summary()["training_documents"] == 2
+
+    corrupted = dict(compact)
+    corrupted["frames"] = [dict(compact["frames"][0])]
+    corrupted["frames"][0]["support_documents"] = 3
+    with pytest.raises(ValueError):
+        PredicateRoleFrameLearner.from_compact_dict(corrupted)
+
+
 def test_negation_is_retained_as_a_local_scope_hypothesis():
     meaning = build_utterance_meaning_v2(
         "Nora not repairs engine", _analyzer()

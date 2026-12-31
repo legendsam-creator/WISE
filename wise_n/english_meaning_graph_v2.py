@@ -204,6 +204,7 @@ class PredicateRoleCandidate:
     support_count: int
     support_documents: int
     support_evidence_refs: tuple[str, ...] = ()
+    match_level: str = "exact"
 
 
 class PredicateRoleFrameLearner:
@@ -320,28 +321,156 @@ class PredicateRoleFrameLearner:
             _base_relation(grammatical_relation),
             str(participant_upos).upper(),
         )
-        counts = self._counts.get(key, Counter())
-        rows = []
-        for (roleset, role), count in counts.items():
-            documents = len(self._documents[key][(roleset, role)])
-            if documents < self.min_support_documents:
-                continue
-            rows.append(PredicateRoleCandidate(
-                lemma=key[0],
-                roleset=roleset,
-                role=role,
-                grammatical_relation=key[1],
-                participant_upos=key[2],
-                support_count=count,
-                support_documents=documents,
-                support_evidence_refs=tuple(sorted(
-                    self._evidence_refs[key][(roleset, role)]
-                )),
+
+        def build_rows(source_keys, match_level, matched_upos):
+            counts = Counter()
+            documents_by_label = defaultdict(set)
+            references_by_label = defaultdict(set)
+            for source_key in source_keys:
+                for label, count in self._counts.get(source_key, {}).items():
+                    counts[label] += count
+                    documents_by_label[label].update(self._documents[source_key][label])
+                    references_by_label[label].update(self._evidence_refs[source_key][label])
+            rows = []
+            for (roleset, role), count in counts.items():
+                documents = len(documents_by_label[(roleset, role)])
+                if documents < self.min_support_documents:
+                    continue
+                rows.append(PredicateRoleCandidate(
+                    lemma=key[0], roleset=roleset, role=role,
+                    grammatical_relation=key[1], participant_upos=matched_upos,
+                    support_count=count, support_documents=documents,
+                    support_evidence_refs=tuple(sorted(references_by_label[(roleset, role)])),
+                    match_level=match_level,
+                ))
+            rows.sort(key=lambda item: (
+                -item.support_documents, -item.support_count, item.roleset, item.role
             ))
-        rows.sort(key=lambda item: (
-            -item.support_documents, -item.support_count, item.roleset, item.role
+            return rows
+
+        exact_rows = build_rows((key,), "exact", key[2])
+        if exact_rows:
+            return tuple(exact_rows[:self.max_candidates])
+
+        # Back off only across participant POS values for this exact predicate
+        # lemma and grammatical relation. Never transfer roles across verbs,
+        # rolesets, or dependency relations; keep the independent-document gate.
+        related_keys = tuple(sorted(
+            item for item in self._counts
+            if item[0] == key[0] and item[1] == key[1]
         ))
-        return tuple(rows[:self.max_candidates])
+        backed_off = build_rows(related_keys, "predicate_relation_backoff", "ANY")
+        return tuple(backed_off[:self.max_candidates])
+
+    def to_compact_dict(self) -> dict:
+        """Export counts and opaque evidence references, never raw document IDs."""
+        frames = []
+        for key in sorted(self._counts):
+            for (roleset, role), count in sorted(self._counts[key].items()):
+                refs = sorted(self._evidence_refs[key][(roleset, role)])
+                document_refs = {value.split(".", 1)[0] for value in refs if "." in value}
+                support_documents = len(self._documents[key][(roleset, role)])
+                if len(document_refs) != support_documents:
+                    raise ValueError("role-frame evidence does not cover support documents")
+                frames.append({
+                    "lemma": key[0], "grammatical_relation": key[1],
+                    "participant_upos": key[2], "roleset": roleset, "role": role,
+                    "support_count": count, "support_documents": support_documents,
+                    "support_evidence_refs": refs,
+                })
+        document_refs = sorted({
+            hashlib.sha256(value.encode("utf-8")).hexdigest()[:24]
+            for value in self.training_documents
+        })
+        return {
+            "schema": "WISE.PredicateRoleFrameModel.v1",
+            "min_support_documents": self.min_support_documents,
+            "max_candidates": self.max_candidates,
+            "training_documents": len(document_refs),
+            "training_document_refs": document_refs,
+            "training_examples": self.training_examples,
+            "frames": frames,
+        }
+
+    @classmethod
+    def from_compact_dict(cls, payload: dict) -> "PredicateRoleFrameLearner":
+        """Load a compact model after checking schema, limits and opaque support refs."""
+        if not isinstance(payload, dict) or payload.get("schema") != "WISE.PredicateRoleFrameModel.v1":
+            raise ValueError("unsupported predicate role-frame model schema")
+        min_support = payload.get("min_support_documents")
+        max_candidates = payload.get("max_candidates")
+        if (
+            isinstance(min_support, bool) or not isinstance(min_support, int)
+            or isinstance(max_candidates, bool) or not isinstance(max_candidates, int)
+        ):
+            raise ValueError("invalid predicate role-frame model limits")
+        model = cls(min_support_documents=min_support, max_candidates=max_candidates)
+        frames = payload.get("frames")
+        raw_docs = payload.get("training_document_refs")
+        examples = payload.get("training_examples")
+        if not isinstance(frames, list) or len(frames) > 500_000:
+            raise ValueError("invalid or oversized predicate role-frame inventory")
+        if not isinstance(raw_docs, list) or len(raw_docs) > 100_000:
+            raise ValueError("invalid predicate role-frame document inventory")
+        if isinstance(examples, bool) or not isinstance(examples, int) or examples < 0:
+            raise ValueError("invalid predicate role-frame example count")
+
+        def valid_hash(value):
+            return (
+                isinstance(value, str) and len(value) == 24
+                and all(character in "0123456789abcdef" for character in value)
+            )
+
+        training_docs = set(raw_docs)
+        if (
+            any(not valid_hash(value) for value in training_docs)
+            or len(training_docs) != len(raw_docs)
+            or payload.get("training_documents") != len(training_docs)
+        ):
+            raise ValueError("invalid opaque training document references")
+
+        observed_examples = 0
+        for frame in frames:
+            if not isinstance(frame, dict):
+                raise ValueError("invalid predicate role-frame entry")
+            lemma = normalize_lemma(frame.get("lemma", ""))
+            relation = _base_relation(frame.get("grammatical_relation", ""))
+            upos = str(frame.get("participant_upos", "")).upper()
+            roleset, role = str(frame.get("roleset", "")), str(frame.get("role", ""))
+            count, docs, refs = (
+                frame.get("support_count"), frame.get("support_documents"),
+                frame.get("support_evidence_refs"),
+            )
+            if not all((lemma, relation, upos, roleset, role)):
+                raise ValueError("predicate role-frame entry has an empty key")
+            if (
+                isinstance(count, bool) or not isinstance(count, int) or count < 1
+                or isinstance(docs, bool) or not isinstance(docs, int)
+                or docs < 1 or docs > count
+            ):
+                raise ValueError("invalid predicate role-frame support counts")
+            if not isinstance(refs, list):
+                raise ValueError("invalid predicate role-frame evidence references")
+            doc_refs = set()
+            for reference in refs:
+                parts = reference.split(".") if isinstance(reference, str) else ()
+                if len(parts) != 2 or not all(valid_hash(part) for part in parts):
+                    raise ValueError("predicate role-frame evidence reference is not opaque")
+                doc_refs.add(parts[0])
+            if len(doc_refs) != docs or not doc_refs.issubset(training_docs):
+                raise ValueError("role-frame evidence does not match its document support")
+            key, label = (lemma, relation, upos), (roleset, role)
+            if label in model._counts[key]:
+                raise ValueError("duplicate predicate role-frame entry")
+            model._counts[key][label] = count
+            model._documents[key][label].update(doc_refs)
+            model._evidence_refs[key][label].update(refs)
+            observed_examples += count
+        if observed_examples != examples:
+            raise ValueError("predicate role-frame example total does not match entries")
+        model.training_documents.update(training_docs)
+        model.training_examples = examples
+        return model
 
     def summary(self) -> dict:
         return {
@@ -1224,6 +1353,7 @@ def build_utterance_meaning_v2(
                         f"roleset={candidate.roleset};role={candidate.role};"
                         f"support_count={candidate.support_count};"
                         f"support_documents={candidate.support_documents};"
+                        f"participant_pos_match={candidate.match_level};"
                         f"grammatical_relation={candidate.grammatical_relation}",
                         "MASC-CONLL/CoNLL-2008 training split",
                         token=child,

@@ -348,6 +348,16 @@ class EnglishLinguisticTransfer:
                     return index
             return None
 
+        def nearest_nominal(start: int, end: int, reverse: bool = False) -> int | None:
+            indices = range(end - 1, start - 1, -1) if reverse else range(start, end)
+            for index in indices:
+                upos = tokens[index].upos
+                if upos in nominal:
+                    return index
+                if upos in {"PUNCT", "CCONJ", "SCONJ", "ADP", "AUX", "VERB"}:
+                    return None
+            return None
+
         # Each separator stores the last token in the left clause and the first
         # token in the right clause. Connector tokens themselves are not candidates.
         separators: list[tuple[int, int, str, int | None, int | None]] = []
@@ -422,6 +432,7 @@ class EnglishLinguisticTransfer:
         separators.sort(key=lambda item: (item[0], item[1]))
         spans: list[tuple[int, int]] = []
         coordination_pairs: list[tuple[int, int]] = []
+        nominal_coordination_pairs: list[tuple[int, int, tuple[int, ...]]] = []
         cursor = 0
         for left_end, right_start, kind, left_verb, right_verb in separators:
             left_end = max(cursor, left_end)
@@ -442,6 +453,18 @@ class EnglishLinguisticTransfer:
                 index for index in range(span_start, span_end)
                 if tokens[index].upos == "VERB"
             ]
+
+            # Keep both members of a coordinated nominal phrase as separate
+            # attachment candidates. Predicate coordination remains separate.
+            for connector_index in range(span_start, span_end):
+                if tokens[connector_index].upos != "CCONJ":
+                    continue
+                left_nominal = nearest_nominal(span_start, connector_index, reverse=True)
+                right_nominal = nearest_nominal(connector_index + 1, span_end)
+                if left_nominal is not None and right_nominal is not None:
+                    nominal_coordination_pairs.append((
+                        left_nominal, right_nominal, tuple(predicates)
+                    ))
 
             # Mark every nominal inside a PP, not just its head. Otherwise
             # "for image classification" can incorrectly yield "image" as a
@@ -663,6 +686,30 @@ class EnglishLinguisticTransfer:
                         arguments[(verb_index, target.index, "obl")] = ArgumentHypothesis(
                             verb_index, target.index, "obl", confidence, source, prep.lemma
                         )
+
+        # A coordinated nominal phrase can share one syntactic role while
+        # retaining both participants as distinct, evidence-backed hypotheses.
+        for left_nominal, right_nominal, clause_predicates in nominal_coordination_pairs:
+            left_predicates = [value for value in clause_predicates if value < left_nominal]
+            right_predicates = [value for value in clause_predicates if value > right_nominal]
+            if not left_predicates and right_predicates:
+                predicate_index, relation = right_predicates[0], "nsubj"
+                seed_index, inherited_index = right_nominal, left_nominal
+            elif left_predicates and not right_predicates:
+                predicate_index, relation = left_predicates[-1], "obj"
+                seed_index, inherited_index = left_nominal, right_nominal
+            else:
+                continue
+            seed = arguments.get((predicate_index, seed_index, relation))
+            if seed is None:
+                continue
+            confidence = min(0.90, seed.confidence * 0.95)
+            if confidence < 0.42:
+                continue
+            arguments[(predicate_index, inherited_index, relation)] = ArgumentHypothesis(
+                predicate_index, inherited_index, relation, confidence,
+                "nominal_coordination_shared_argument", seed.marker,
+            )
 
         # Coordinated predicates can share an unexpressed subject or object.
         # Inferred arcs remain available as semantic evidence and are tagged so

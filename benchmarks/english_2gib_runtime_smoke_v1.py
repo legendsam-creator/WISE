@@ -1,0 +1,152 @@
+"""Low-memory English meaning-graph smoke test for 2 GiB devices.
+
+This profile deliberately excludes Open English WordNet and SemCor loading.
+"""
+from __future__ import annotations
+
+import argparse
+import gc
+import json
+import os
+import sys
+import time
+
+from wise_n.english_meaning_graph_v2 import PredicateRoleFrameLearner, build_utterance_meaning_v2
+from wise_n.linguistic_analysis_v15 import ConlluSentence, ConlluToken
+from wise_n.linguistic_transfer_v17 import EnglishLinguisticTransfer
+from wise_n.utterance_rulebook_v1 import UtteranceRuleReasoner
+
+
+def _training_sentences():
+    examples = (
+        (
+            (1, "Nora", "Nora", "PROPN", "Number=Sing", 2, "nsubj"),
+            (2, "repairs", "repair", "VERB", "Tense=Pres", 0, "root"),
+            (3, "engine", "engine", "NOUN", "Number=Sing", 2, "obj"),
+        ),
+        (
+            (1, "Milo", "Milo", "PROPN", "Number=Sing", 2, "nsubj"),
+            (2, "plays", "play", "VERB", "Tense=Pres", 0, "root"),
+            (3, "music", "music", "NOUN", "Number=Sing", 2, "obj"),
+        ),
+        (
+            (1, "Nora", "Nora", "PROPN", "Number=Sing", 2, "nsubj"),
+            (2, "repairs", "repair", "VERB", "Tense=Pres", 0, "root"),
+            (3, "machine", "machine", "NOUN", "Number=Sing", 2, "obj"),
+        ),
+    )
+    return tuple(ConlluSentence(tuple(ConlluToken(*row) for row in rows)) for rows in examples)
+
+
+def _peak_rss_mib() -> float:
+    if os.name == "nt":
+        import ctypes
+
+        class Counters(ctypes.Structure):
+            _fields_ = [
+                ("cb", ctypes.c_ulong), ("PageFaultCount", ctypes.c_ulong),
+                ("PeakWorkingSetSize", ctypes.c_size_t), ("WorkingSetSize", ctypes.c_size_t),
+                ("QuotaPeakPagedPoolUsage", ctypes.c_size_t), ("PagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t), ("NonPagedPoolUsage", ctypes.c_size_t),
+                ("PagefileUsage", ctypes.c_size_t), ("PeakPagefileUsage", ctypes.c_size_t),
+            ]
+
+        values = Counters()
+        values.cb = ctypes.sizeof(values)
+        if not ctypes.windll.psapi.GetProcessMemoryInfo(
+            ctypes.windll.kernel32.GetCurrentProcess(), ctypes.byref(values), values.cb
+        ):
+            raise OSError("GetProcessMemoryInfo failed")
+        return values.PeakWorkingSetSize / (1024 * 1024)
+    import resource
+    value = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return value / (1024 * 1024) if sys.platform == "darwin" else value / 1024
+
+
+def run(iterations: int = 250, max_rss_mib: float = 512.0) -> dict:
+    if isinstance(iterations, bool) or not isinstance(iterations, int) or iterations < 1:
+        raise ValueError("iterations must be a positive integer")
+    if max_rss_mib <= 0:
+        raise ValueError("peak RSS budget must be positive")
+
+    started = time.perf_counter()
+    analyzer = EnglishLinguisticTransfer(graph=None).fit(_training_sentences())
+    frames = PredicateRoleFrameLearner(min_support_documents=2, max_candidates=8)
+    for document in ("device-a", "device-b"):
+        frames.observe(
+            lemma="repair", roleset="repair.01", role="ARG0",
+            grammatical_relation="nsubj", participant_upos="PROPN", document_id=document,
+        )
+        frames.observe(
+            lemma="repair", roleset="repair.01", role="ARG1",
+            grammatical_relation="obj", participant_upos="NOUN", document_id=document,
+        )
+    frames = PredicateRoleFrameLearner.from_compact_dict(frames.to_compact_dict())
+    reasoner = UtteranceRuleReasoner()
+    examples = (
+        "Nora and Milo repair engine",
+        "Nora repairs engine and machine",
+        "Milo plays music",
+    )
+    attachment_count = role_candidate_count = evidence_count = 0
+    for index in range(iterations):
+        example = examples[index % len(examples)]
+        meaning = build_utterance_meaning_v2(example, analyzer, role_frames=frames)
+        result = reasoner.reason(meaning)
+        if meaning.executable or result.executable or result.semantic_roles:
+            raise RuntimeError("device profile promoted or executed a candidate")
+        if result.evidence_audit.orphan_evidence_ids:
+            raise RuntimeError("device profile emitted orphan evidence")
+        if any(not relation.evidence_ids for relation in meaning.relations):
+            raise RuntimeError("device profile emitted an evidence-free relation")
+        surfaces = {item.mention_id: item.surface for item in meaning.mentions}
+        participants = {
+            surfaces[item.mention_id]: item
+            for event in meaning.events for item in event.participants
+        }
+        if example == examples[0] and not {"Nora", "Milo"}.issubset(participants):
+            raise RuntimeError("device profile lost a coordinated subject")
+        if example == examples[1] and not {"engine", "machine"}.issubset(participants):
+            raise RuntimeError("device profile lost coordinated objects")
+        attachment_count += sum(len(event.participants) for event in meaning.events)
+        role_candidate_count += sum(
+            relation.relation_type == "predicate_specific_role_candidate"
+            for relation in meaning.relations
+        )
+        evidence_count += len(meaning.evidence)
+        del meaning, result
+        if (index + 1) % 32 == 0:
+            gc.collect()
+
+    peak = _peak_rss_mib()
+    report = {
+        "schema": "WISE.EnglishMeaning2GiBRuntimeSmoke.v1",
+        "iterations": iterations,
+        "peak_rss_mib": round(peak, 2),
+        "peak_rss_budget_mib": max_rss_mib,
+        "elapsed_seconds": round(time.perf_counter() - started, 3),
+        "wordnet_loaded": False,
+        "semcor_loaded": False,
+        "raw_corpora_loaded": False,
+        "compact_role_model_roundtrip": True,
+        "candidate_attachments": attachment_count,
+        "predicate_role_candidates": role_candidate_count,
+        "evidence_records": evidence_count,
+        "accepted_semantic_roles": 0,
+        "executable_results": 0,
+    }
+    if peak > max_rss_mib:
+        raise RuntimeError(f"peak RSS {peak:.2f} MiB exceeds {max_rss_mib:.2f} MiB")
+    return report
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--iterations", type=int, default=250)
+    parser.add_argument("--max-rss-mib", type=float, default=512.0)
+    args = parser.parse_args()
+    print(json.dumps(run(args.iterations, args.max_rss_mib), indent=2, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()

@@ -15,6 +15,8 @@ on:
       - "wise_n/__init__.py"
       - "docs/WISE-N-english-graph-construction-v2.md"
       - "benchmarks/english_meaning_graph_eval_v1.py"
+      - "benchmarks/english_2gib_runtime_smoke_v1.py"
+      - "docs/WISE-N-2GIB-device-profile-v1.md"
       - "benchmarks/human_authored_meaning_eval_v1.py"
       - "benchmarks/fetch_human_authored_eval_sources.py"
       - "tests/test_english_meaning_graph_v2.py"
@@ -36,6 +38,8 @@ on:
       - "tests/test_utterance_meaning_v1.py"
       - "benchmarks/semcor_wsd_v16.py"
       - "benchmarks/english_meaning_graph_eval_v1.py"
+      - "benchmarks/english_2gib_runtime_smoke_v1.py"
+      - "docs/WISE-N-2GIB-device-profile-v1.md"
       - "benchmarks/human_authored_meaning_eval_v1.py"
       - "benchmarks/fetch_human_authored_eval_sources.py"
       - "tests/test_english_meaning_graph_v2.py"
@@ -123,7 +127,13 @@ jobs:
             --semcor "$RUNNER_TEMP/wise-corpora/semcor.zip" \
             --ud-train "$RUNNER_TEMP/en_ewt-ud-train.conllu" \
             --wordnet "$RUNNER_TEMP/english-wordnet-2026.xml.gz" \
-            --output results/wise_english_meaning_graph_v1.json
+            --output results/wise_english_meaning_graph_v1.json \
+            --role-frame-model-output results/wise_predicate_role_frames_v1.json
+
+      - name: Verify the 2 GiB device inference profile
+        run: |
+          ulimit -v 1572864
+          python -m benchmarks.english_2gib_runtime_smoke_v1 --iterations 250 --max-rss-mib 512
 
       - name: Upload aggregate reports only
         uses: actions/upload-artifact@v4
@@ -132,4 +142,5 @@ jobs:
           path: |
             results/human_authored_source_inventory.json
             results/wise_english_meaning_graph_v1.json
+            results/wise_predicate_role_frames_v1.json
           if-no-files-found: error

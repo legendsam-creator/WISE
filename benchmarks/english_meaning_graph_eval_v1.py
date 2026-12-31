@@ -641,6 +641,7 @@ def evaluate_masc(
         "split_policy": "document-disjoint stable SHA-256; test split is never used for fitting",
         "document_split": masc_document_split,
         "role_frame_training": role_frames.summary(),
+        "compact_role_frame_model": role_frames.to_compact_dict(),
         "evidence_layer_audit": {
             **dict(evidence_totals),
             "evidence_reference_coverage": (
@@ -785,6 +786,7 @@ def run(
         sentences, analyzer, sense_disambiguator=sense_model,
         sense_model_parameters=sense_parameters,
     )
+    compact_role_frame_model = masc_report.pop("compact_role_frame_model")
     record_peak("after_masc_graph_evaluation")
     del sentences, ud_sentences
     gc.collect()
@@ -817,11 +819,17 @@ def run(
         "masc_predicate_argument_graph": masc_report,
         "semcor_lexical_sense_graph": semcor_report,
         "semcor_context_model_training": sense_training_report,
+        "deployment_assets": {
+            "predicate_role_frame_model": compact_role_frame_model,
+            "schema": "WISE.PredicateRoleFrameModel.v1",
+            "raw_training_document_ids_exported": False,
+        },
         "data_handling": {
             "raw_corpus_text_committed": False,
             "raw_corpus_text_exported": False,
             "document_ids_exported": False,
-            "only_aggregate_metrics_exported": True,
+            "opaque_role_frame_support_references_exported": True,
+            "only_aggregate_metrics_exported": False,
         },
         "claim_boundary": (
             "This measures candidate graph construction against held-out human annotation. "
@@ -840,6 +848,7 @@ def main() -> None:
         "--output", type=Path,
         default=Path("results/wise_english_meaning_graph_v1.json"),
     )
+    parser.add_argument("--role-frame-model-output", type=Path, default=None)
     args = parser.parse_args()
     report = run(args.masc_conll, args.semcor, args.ud_train, args.wordnet)
     args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -847,6 +856,15 @@ def main() -> None:
         json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
     )
+    if args.role_frame_model_output is not None:
+        args.role_frame_model_output.parent.mkdir(parents=True, exist_ok=True)
+        args.role_frame_model_output.write_text(
+            json.dumps(
+                report["deployment_assets"]["predicate_role_frame_model"],
+                ensure_ascii=False, indent=2, sort_keys=True,
+            ) + "\n",
+            encoding="utf-8",
+        )
     print(json.dumps({
         "schema": report["schema"],
         "resources": report["resources"],
