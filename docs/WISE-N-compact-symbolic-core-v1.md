@@ -33,6 +33,21 @@ The core reuses four independently developed components:
 
 ## What it can infer
 
+The syntax adapter now adds two layers of event interpretation before rule
+inference:
+
+- Clause-local event scope: tense, aspect, polarity, modality and explicit
+  negation/condition/modality/temporal scope operators are captured from nearby
+  auxiliaries, morphology and cue tokens. Scope is bounded by punctuation and
+  coordination; deeply nested scope and long-distance operator attachment remain
+  unresolved research problems.
+- Prepositional semantic-role hypotheses: markers such as `by`, `with`, `to`,
+  `from`, `in`, `on`, `during`, `for`, `through` and `about` can produce
+  role candidates such as agent, instrument, recipient, source, location, time,
+  beneficiary, path or topic. Ambiguous markers deliberately produce multiple
+  hypotheses. These are stored as hypothesized relations, not selected roles or
+  asserted facts.
+
 The starter English rule pack covers selected, typed relations:
 
 - dependency-backed copular statements such as “The dog is an animal” (common-noun
@@ -92,9 +107,13 @@ evidence, not silently converted into known facts.
 This is **not unrestricted English understanding or general intelligence**.
 The symbolic core reasons over a meaning graph; it does not itself tokenize or
 parse arbitrary raw English. It relies on WISE's current upstream linguistic
-pipeline to produce a `PreparedSentence`, and current rule coverage is limited
-to the rule pack. New language constructions and concepts need evidence-backed
-adapters/rules and independent held-out evaluation.
+pipeline to produce a `PreparedSentence`. The current argument parser uses
+bounded clause-aware hypotheses, not a complete English grammar or a trained
+general-purpose dependency parser. Preposition-role mappings are ambiguity
+candidates, not universal lexical rules. Scope extraction does not yet resolve
+all nested conditionals, quantifier scope, reported speech, discourse-wide
+anaphora or long-distance dependencies. These gaps must be evaluated on
+independently held-out natural English before broader claims are made.
 
 `UtteranceMeaning.v1` and `UtteranceReasoningResult` are non-executable
 representations. They do not create TaskIR, authorize an action or bypass the
