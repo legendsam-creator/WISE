@@ -180,6 +180,7 @@ def parse_graf_wordnet_xml(raw: bytes, *, source_path: str) -> dict:
     diagnostics = Counter()
     votes = []
     parent = {child: element for element in root.iter() for child in list(element)}
+    regions, node_regions = _region_node_links(root)
     slot_pattern = re.compile(r"^annotation\d+$", re.I)
     outer_occurrence_count = 0
     slot_count = Counter()
@@ -188,6 +189,12 @@ def parse_graf_wordnet_xml(raw: bytes, *, source_path: str) -> dict:
 
     all_fs = (element for element in root.iter() if _local(element.tag) == "fs")
     for outer_index, outer_fs in enumerate(all_fs, 1):
+        # A nested annotationN feature structure is a vote, not a new target.
+        immediate_parent = parent.get(outer_fs)
+        if immediate_parent is not None and _local(immediate_parent.tag) == "f":
+            parent_name = _attrs(immediate_parent).get("name") or _attrs(immediate_parent).get("key") or ""
+            if slot_pattern.fullmatch(parent_name):
+                continue
         slots = []
         for child in list(outer_fs):
             if _local(child.tag) != "f":
@@ -197,14 +204,16 @@ def parse_graf_wordnet_xml(raw: bytes, *, source_path: str) -> dict:
             if slot_pattern.fullmatch(name):
                 slots.append((name, child))
         direct = _direct_feature_values(outer_fs)
+        if not slots and direct.get("sense") and not direct.get("annotator"):
+            diagnostics["sense_feature_structures_without_annotator"] += 1
+            continue
+        if not slots and direct.get("annotator") and not direct.get("sense"):
+            diagnostics["annotator_feature_structures_without_sense"] += 1
+            continue
         if not slots and (direct.get("annotator") or direct.get("sense")):
             # Backward-compatible simple GrAF variant: one direct vote FS.
             slots = [("annotation_feature_structure", None)]
         if not slots:
-            if direct.get("sense") and not direct.get("annotator"):
-                diagnostics["sense_feature_structures_without_annotator"] += 1
-            elif direct.get("annotator") and not direct.get("sense"):
-                diagnostics["annotator_feature_structures_without_sense"] += 1
             continue
 
         outer_occurrence_count += 1
@@ -219,6 +228,21 @@ def parse_graf_wordnet_xml(raw: bytes, *, source_path: str) -> dict:
                     start = end = None
             except (TypeError, ValueError):
                 start = end = None
+        node_id = None
+        ancestor = parent.get(outer_fs)
+        while ancestor is not None:
+            if _local(ancestor.tag) == "node":
+                node_id = _element_id(ancestor)
+                break
+            ancestor = parent.get(ancestor)
+        if start is None and node_id:
+            linked_spans = [
+                regions[region_id]
+                for region_id in node_regions.get(node_id, [])
+                if region_id in regions
+            ]
+            if linked_spans:
+                start, end = linked_spans[0]
         if start is not None:
             source_span_count += 1
         else:
@@ -235,13 +259,6 @@ def parse_graf_wordnet_xml(raw: bytes, *, source_path: str) -> dict:
         # Keep a stable target identity even if the source span is unavailable.
         # The fallback ordinal is scoped to one annotation file, and all nested
         # annotator slots under this outer structure share the same identity.
-        node_id = None
-        ancestor = parent.get(outer_fs)
-        while ancestor is not None:
-            if _local(ancestor.tag) == "node":
-                node_id = _element_id(ancestor)
-                break
-            ancestor = parent.get(ancestor)
         occurrence_id = _hash(
             "MASC-GrAF-occurrence", source_doc, start, end,
             node_id if node_id else f"{source_path}#outer-{outer_index}",
