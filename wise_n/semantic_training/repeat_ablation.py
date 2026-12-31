@@ -323,6 +323,20 @@ def compare_repeat_allocation_on_semcor(
                     selection_signals = _with_label_free_novelty(
                         state["remaining"], raw_signals, model
                     )
+                    # Snapshot fitted pair keys before selecting this batch.
+                    # Provisional within-batch repeats are not counted as
+                    # evidence that was already known at batch start.
+                    known_pairs_at_batch_start = set(model.training_keys)
+                    eligible_repeat_candidates = sum(
+                        isinstance(item.payload, WordSenseExample)
+                        and item.payload.lemma_key in known_pairs_at_batch_start
+                        for item in state["remaining"]
+                    )
+                    required_repeat_slots = min(
+                        additional,
+                        int(round(additional * state["repeat_fraction"])),
+                        eligible_repeat_candidates,
+                    )
                     trace: list[dict] = []
                     chosen = _select_active_batch(
                         state["remaining"],
@@ -337,6 +351,13 @@ def compare_repeat_allocation_on_semcor(
                     )
                     if len(chosen) != additional:
                         raise ValueError("active sampler returned an incomplete batch")
+                    selected_preexisting_pair_repeats = sum(
+                        isinstance(item.payload, WordSenseExample)
+                        and item.payload.lemma_key in known_pairs_at_batch_start
+                        for item in chosen
+                    )
+                    if selected_preexisting_pair_repeats < required_repeat_slots:
+                        raise ValueError("repeat quota was not satisfied")
                     chosen_ids = {item.example_id for item in chosen}
                     state["selected"].extend(chosen)
                     state["remaining"] = [
@@ -346,10 +367,20 @@ def compare_repeat_allocation_on_semcor(
                     state["model"], state["fit_stats"] = _fit_sparse_wsd(
                         state["selected"], payload_by_id, graph, alpha=alpha
                     )
+                    trace_summary = _summarise_acquisition_trace(trace)
+                    # This legacy trace field includes provisional within-batch
+                    # support; keep it out of the pre-batch repeat accounting.
+                    trace_summary.pop("share_queries_for_previously_seen_pairs", None)
                     acquisition = {
                         "selected_examples": len(chosen),
                         "repeat_quota": state["repeat_fraction"],
-                        "diagnostics": _summarise_acquisition_trace(trace),
+                        "eligible_repeat_candidates_at_batch_start": eligible_repeat_candidates,
+                        "required_repeat_slots": required_repeat_slots,
+                        "selected_from_pairs_seen_before_batch": selected_preexisting_pair_repeats,
+                        "share_from_pairs_seen_before_batch": (
+                            selected_preexisting_pair_repeats / len(chosen)
+                        ),
+                        "diagnostics": trace_summary,
                     }
 
                 dev_report = evaluate_word_sense_model(
