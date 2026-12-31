@@ -352,10 +352,10 @@ def evaluate_validation(
         false_positives = sorted(relation_predicted - relation_gold)
         missed = sorted(relation_gold - relation_predicted)
         summary["false_positive_examples"] = _select_error_examples(
-            predicted - gold, metadata, max_errors_per_family
+            relation_predicted - relation_gold, metadata, max_errors_per_family
         )
         summary["missed_attachment_examples"] = _select_error_examples(
-            gold - predicted, metadata, max_errors_per_family
+            relation_gold - relation_predicted, metadata, max_errors_per_family
         )
         summary["false_positive_profile"] = _error_profile(relation_predicted - relation_gold, metadata)
         summary["missed_attachment_profile"] = _error_profile(relation_gold - relation_predicted, metadata)
