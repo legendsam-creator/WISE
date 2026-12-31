@@ -143,7 +143,7 @@ class GrammarSpanRoleLabeler(DiscoveredSpanRoleLabeler):
             gold_by_index = {pred.token_index: pred for pred in sentence.predicates}
             self.training_predicate_candidates += len(detected)
             self.training_gold_predicates_found += sum(i in gold_by_index for i in detected)
-            self.training_gold_predicates_missed += sum(i not in gold_by_index for i in gold_by_index)
+            self.training_gold_predicates_missed += len(set(gold_by_index) - set(detected))
 
             for predicate_index in detected:
                 gold_predicate = gold_by_index.get(predicate_index)
@@ -236,7 +236,7 @@ class DiscoveredSpanRoleLabeler(SemanticRoleLabeler):
             detected = predicate_candidates(sentence)
             self.training_predicate_candidates += len(detected)
             self.training_gold_predicates_found += sum(i in gold_by_index for i in detected)
-            self.training_gold_predicates_missed += sum(i not in gold_by_index for i in detected)
+            self.training_gold_predicates_missed += len(set(gold_by_index) - set(detected))
 
             for predicate_index in detected:
                 gold_predicate = gold_by_index.get(predicate_index)
