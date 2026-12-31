@@ -188,7 +188,9 @@ def test_top_k_pruning_is_distinguished_from_global_budget_exhaustion():
 
 def test_evaluation_counts_top_k_pruning_and_budget_exhaustion_separately():
     training = _training() + [
-        _sentence("train-proper", ["Alice", "arrived"],
+        _sentence("train-noun-flat", ["pilot", "arrived"],
+                  ["NN", "VBD"], [1, -1], ["nsubj", "root"]),
+        _sentence("train-proper", ["pilot", "arrived"],
                   ["NNP", "VBD"], [1, -1], ["nsubj", "root"])
     ]
     parser = GrammarChartParser(top_k=1, max_chart_items=10_000).fit(training)
