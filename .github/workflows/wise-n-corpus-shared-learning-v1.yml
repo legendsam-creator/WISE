@@ -120,9 +120,10 @@ jobs:
         run: |
           python - <<'PY'
           import collections
+          import os
           import zipfile
           from pathlib import Path
-          archive_path = Path("$RUNNER_TEMP/masc/masc-conll.zip")
+          archive_path = Path(os.environ["RUNNER_TEMP"]) / "masc/masc-conll.zip"
           with zipfile.ZipFile(archive_path) as archive:
               files = sorted(
                   name for name in archive.namelist()
