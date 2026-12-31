@@ -706,6 +706,8 @@ class SemanticFrame:
             "schema": COMPOSITIONAL_MEANING_PREDICTION_SCHEMA,
             "expression": str(getattr(analysis, "expression", "")),
             "normalized_expression": str(getattr(analysis, "normalized_expression", "")),
+            "inflectional_lemma": getattr(analysis, "inflectional_lemma", None),
+            "inflectional_rule": getattr(analysis, "inflectional_rule", None),
             "status": status,
             "selected_candidate_id": selected_id,
             "selection_policy": {
