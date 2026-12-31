@@ -430,6 +430,7 @@ def test_packaged_document_candidate_ranker_is_compact_and_loadable():
     assert payload["training_split"] == "development"
     assert payload["inference_policy"]["automatic_antecedent_selection"] is False
     assert payload["blend"] == 0.2
+    assert payload["scope"] == "same_paragraph_only"
 
 
 def test_document_candidate_evidence_records_default_ranker_provenance():
