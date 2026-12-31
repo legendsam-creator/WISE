@@ -603,6 +603,7 @@ def run(
         raise ValueError("MASC archive has no parsed predicate-argument sentences")
 
     semcor_rows = _load_semcor_archive(semcor_archive)
+    semcor_splits, semcor_model_stats = _load_semcor_model_splits(semcor_archive)
     ud_sentences = read_conllu(ud_train)
     if not ud_sentences:
         raise ValueError("pinned UD English Web Treebank training split is empty")
@@ -613,8 +614,17 @@ def run(
     if integrity["senses_missing_synset"] or integrity["synset_relations_missing_target"]:
         raise ValueError("Open English WordNet failed graph integrity validation")
     analyzer = EnglishLinguisticTransfer(graph=graph).fit(ud_sentences)
-    masc_report = evaluate_masc(sentences, analyzer)
+    sense_model, sense_parameters, sense_training_report = _fit_semcor_context_model(
+        semcor_splits, graph
+    )
+    masc_report = evaluate_masc(
+        sentences, analyzer, sense_disambiguator=sense_model,
+        sense_model_parameters=sense_parameters,
+    )
     semcor_report = evaluate_semcor(semcor_rows, graph)
+    semcor_report["contextual_model"] = _evaluate_semcor_context_model(
+        semcor_splits, graph, sense_model, sense_parameters
+    )
     return {
         "schema": SCHEMA,
         "resources": {
@@ -622,12 +632,15 @@ def run(
             "wordnet_release": graph.version,
             "wordnet_integrity": integrity,
             "masc_sentences": len(sentences),
-            "semcor_sense_annotations": len(semcor_rows),
+            "semcor_sense_annotations": semcor_model_stats["annotations"],
+            "semcor_usable_examples": semcor_model_stats["usable_examples"],
+            "semcor_split": semcor_model_stats["split"],
             "elapsed_seconds": round(time.perf_counter() - started, 3),
             "peak_rss_mib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024,
         },
         "masc_predicate_argument_graph": masc_report,
         "semcor_lexical_sense_graph": semcor_report,
+        "semcor_context_model_training": sense_training_report,
         "data_handling": {
             "raw_corpus_text_committed": False,
             "raw_corpus_text_exported": False,
