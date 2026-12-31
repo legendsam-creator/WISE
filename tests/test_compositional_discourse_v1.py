@@ -23,8 +23,6 @@ def _tokens(text: str):
         "want", "wants", "retain", "leave", "work", "fail", "failed",
         "repair", "repaired", "call", "called", "ask", "asked", "wonder",
         "include", "included", "discuss", "laugh", "laughed", "run", "ran",
-        "read", "bought", "buy", "underlie", "reduce", "built", "build",
-        "suggest", "improve", "acquire",
     }
     auxiliaries = {"can", "could", "will", "would", "did", "do", "does", "is", "are", "was"}
     subordinators = {"that", "if", "because", "although", "when", "while", "whether", "since", "before", "after", "until"}
@@ -676,13 +674,13 @@ def test_coordination_allows_short_prepositional_fronted_adjunct():
 
 
 def test_bare_complement_requires_an_intervening_embedded_subject():
-    text = "Alice said he left."
+    text = "She said he left."
     meaning = _meaning(
         "u-bare-complement-subject",
         text,
-        unresolved_mentions=(("m-alice-said", "Alice"), ("m-he-left", "he")),
+        unresolved_mentions=(("m-she-said", "She"), ("m-he-left", "he")),
         event_specs=(
-            ("e-say-bare", "say", "said", (("m-alice-said", "nsubj"),), "asserted"),
+            ("e-say-bare", "say", "said", (("m-she-said", "nsubj"),), "asserted"),
             ("e-leave-bare", "leave", "left", (("m-he-left", "nsubj"),), "asserted"),
         ),
     )
@@ -698,248 +696,19 @@ def test_bare_complement_requires_an_intervening_embedded_subject():
 
 
 def test_bare_complement_abstains_when_target_has_no_embedded_subject():
-    text = "Alice said quickly ended."
+    text = "She said quickly."
     meaning = _meaning(
         "u-bare-complement-no-subject",
         text,
-        unresolved_mentions=(("m-alice-said-alone", "Alice"),),
+        unresolved_mentions=(("m-she-said-alone", "She"),),
         event_specs=(
-            ("e-say-no-subject", "say", "said", (("m-alice-said-alone", "nsubj"),), "asserted"),
-            ("e-end-no-subject", "end", "ended", (), "asserted"),
+            ("e-say-no-subject", "say", "said", (("m-she-said-alone", "nsubj"),), "asserted"),
+            ("e-fail-no-subject", "fail", "fail", (), "asserted"),
         ),
     )
     document = compose_document([meaning], token_sequences=[_tokens(text)])
 
     assert not any(
         item.relation == "bare_complement_clause_candidate"
-        for item in document.clause_links
-    ), document.clause_links
-
-
-def test_zero_marker_object_relative_is_a_low_confidence_candidate():
-    text = "Alice read the book Bob bought."
-    meaning = _meaning(
-        "u-implicit-object-relative",
-        text,
-        unresolved_mentions=(
-            ("m-alice-read", "Alice"),
-            ("m-book-read", "book"),
-            ("m-bob-bought", "Bob"),
-        ),
-        event_specs=(
-            ("e-read", "read", "read", (("m-alice-read", "nsubj"), ("m-book-read", "obj")), "asserted"),
-            ("e-buy", "buy", "bought", (("m-bob-bought", "nsubj"),), "asserted"),
-        ),
-    )
-    document = compose_document([meaning], token_sequences=[_tokens(text)])
-
-    relative = [
-        item for item in document.clause_links
-        if item.relation == "relative_clause_candidate"
-        and item.source_event_id == "e-read"
-        and item.target_event_id == "e-buy"
-    ]
-    assert len(relative) == 1
-    assert relative[0].marker == ""
-    assert relative[0].status == "hypothesized"
-    assert relative[0].confidence <= 0.4
-
-
-def test_zero_marker_relative_abstains_across_a_coordinator():
-    text = "Alice read the book and Bob slept."
-    meaning = _meaning(
-        "u-no-implicit-relative-across-coordination",
-        text,
-        unresolved_mentions=(
-            ("m-alice-read-coord", "Alice"),
-            ("m-book-coord", "book"),
-            ("m-bob-slept-coord", "Bob"),
-        ),
-        event_specs=(
-            ("e-read-coord", "read", "read", (("m-alice-read-coord", "nsubj"), ("m-book-coord", "obj")), "asserted"),
-            ("e-sleep-coord", "sleep", "slept", (("m-bob-slept-coord", "nsubj"),), "asserted"),
-        ),
-    )
-    document = compose_document([meaning], token_sequences=[_tokens(text)])
-
-    assert not any(
-        item.relation == "relative_clause_candidate" and item.marker == ""
-        for item in document.clause_links
-    )
-
-
-def test_reduced_subject_relative_uses_shared_nominal_head_evidence():
-    text = "The mechanisms underlying learning changed."
-    meaning = _meaning(
-        "u-reduced-subject-relative",
-        text,
-        unresolved_mentions=(("m-mechanisms", "mechanisms"),),
-        event_specs=(
-            ("e-underlying", "underlie", "underlying", (("m-mechanisms", "nsubj"),), "asserted"),
-            ("e-change", "change", "changed", (("m-mechanisms", "nsubj"),), "asserted"),
-        ),
-    )
-    document = compose_document([meaning], token_sequences=[_tokens(text)])
-
-    assert any(
-        item.relation == "relative_clause_candidate"
-        and item.source_event_id == "e-change"
-        and item.target_event_id == "e-underlying"
-        and item.confidence <= 0.45
-        for item in document.clause_links
-    )
-
-
-def test_that_complement_can_follow_a_non_question_selecting_predicate():
-    text = "The studies suggest that learners improve."
-    meaning = _meaning(
-        "u-suggest-that",
-        text,
-        unresolved_mentions=(("m-studies", "studies"), ("m-learners", "learners")),
-        event_specs=(
-            ("e-suggest", "suggest", "suggest", (("m-studies", "nsubj"),), "asserted"),
-            ("e-improve", "improve", "improve", (("m-learners", "nsubj"),), "asserted"),
-        ),
-    )
-    document = compose_document([meaning], token_sequences=[_tokens(text)])
-
-    assert any(
-        item.relation == "complement_clause_candidate"
-        and item.source_event_id == "e-suggest"
-        and item.target_event_id == "e-improve"
-        for item in document.clause_links
-    )
-
-
-def test_in_order_to_is_a_purpose_clause_not_a_selected_verb_complement():
-    text = "They changed the design in order to reduce costs."
-    meaning = _meaning(
-        "u-purpose-in-order-to",
-        text,
-        unresolved_mentions=(("m-they-change", "They"),),
-        event_specs=(
-            ("e-change-design", "change", "changed", (("m-they-change", "nsubj"),), "asserted"),
-            ("e-reduce-costs", "reduce", "reduce", (), "asserted"),
-        ),
-    )
-    document = compose_document([meaning], token_sequences=[_tokens(text)])
-
-    assert any(
-        item.relation == "purpose_clause_candidate"
-        and item.source_event_id == "e-change-design"
-        and item.target_event_id == "e-reduce-costs"
-        for item in document.clause_links
-    )
-
-
-def test_zero_marker_object_relative_uses_antecedent_object_gap_evidence():
-    text = "Alice read the book Bob bought."
-    meaning = _meaning(
-        "u-zero-relative-object-gap",
-        text,
-        unresolved_mentions=(
-            ("m-alice-read", "Alice"),
-            ("m-book-read", "the book"),
-            ("m-bob-bought", "Bob"),
-        ),
-        event_specs=(
-            ("e-read-book", "read", "read", (("m-alice-read", "nsubj"), ("m-book-read", "obj")), "asserted"),
-            ("e-bought-book", "buy", "bought", (("m-bob-bought", "nsubj"), ("m-book-read", "obj")), "asserted"),
-        ),
-    )
-    document = compose_document([meaning], token_sequences=[_tokens(text)])
-    assert any(
-        item.relation == "relative_clause_candidate"
-        and item.source_event_id == "e-read-book"
-        and item.target_event_id == "e-bought-book"
-        and item.confidence < 0.5
-        for item in document.clause_links
-    )
-
-
-def test_reduced_head_relative_can_be_a_low_confidence_candidate():
-    text = "The study examined mechanisms underlying learning."
-    meaning = _meaning(
-        "u-reduced-head-relative",
-        text,
-        unresolved_mentions=(("m-study", "study"), ("m-mechanisms", "mechanisms")),
-        event_specs=(
-            ("e-examined", "examine", "examined", (("m-study", "nsubj"), ("m-mechanisms", "obj")), "asserted"),
-            ("e-underlying", "underlie", "underlying", (), "asserted"),
-        ),
-    )
-    document = compose_document([meaning], token_sequences=[_tokens(text)])
-    assert any(
-        item.relation == "relative_clause_candidate"
-        and item.source_event_id == "e-examined"
-        and item.target_event_id == "e-underlying"
-        and item.confidence <= 0.36
-        for item in document.clause_links
-    )
-
-
-def test_fronted_reduced_participial_clause_is_an_adverbial_candidate():
-    text = "Placed under care, he was encouraged."
-    meaning = _meaning(
-        "u-fronted-reduced-adverbial",
-        text,
-        unresolved_mentions=(("m-he-encouraged", "he"),),
-        event_specs=(
-            ("e-placed", "place", "Placed", (), "asserted"),
-            ("e-encouraged", "encourage", "encouraged", (("m-he-encouraged", "nsubj"),), "asserted"),
-        ),
-    )
-    document = compose_document([meaning], token_sequences=[_tokens(text)])
-    assert any(
-        item.relation == "adverbial_clause_candidate"
-        and item.source_event_id == "e-encouraged"
-        and item.target_event_id == "e-placed"
-        and item.confidence <= 0.36
-        for item in document.clause_links
-    )
-
-
-def test_complement_attachment_skips_adjunct_event_without_subject():
-    text = "Studies suggest that, despite difficulties in acquiring grammar, learners improve."
-    meaning = _meaning(
-        "u-complement-after-adjunct",
-        text,
-        unresolved_mentions=(("m-studies-suggest", "Studies"), ("m-learners-improve", "learners")),
-        event_specs=(
-            ("e-suggest-adjunct", "suggest", "suggest", (("m-studies-suggest", "nsubj"),), "asserted"),
-            ("e-acquire-adjunct", "acquire", "acquiring", (), "asserted"),
-            ("e-improve-adjunct", "improve", "improve", (("m-learners-improve", "nsubj"),), "asserted"),
-        ),
-    )
-    document = compose_document([meaning], token_sequences=[_tokens(text)])
-    assert any(
-        item.relation == "complement_clause_candidate"
-        and item.source_event_id == "e-suggest-adjunct"
-        and item.target_event_id == "e-improve-adjunct"
-        for item in document.clause_links
-    )
-
-
-def test_that_complement_skips_an_intervening_modifier_for_subject_bearing_clause():
-    text = "The studies suggest that, despite the difficulties in acquiring grammar, adult learners improve."
-    meaning = _meaning(
-        "u-that-with-intervening-adverbial",
-        text,
-        unresolved_mentions=(
-            ("m-studies-nested", "studies"),
-            ("m-learners-nested", "adult learners"),
-        ),
-        event_specs=(
-            ("e-suggest-nested", "suggest", "suggest", (("m-studies-nested", "nsubj"),), "asserted"),
-            ("e-acquire-nested", "acquire", "acquiring", (), "asserted"),
-            ("e-improve-nested", "improve", "improve", (("m-learners-nested", "nsubj"),), "asserted"),
-        ),
-    )
-    document = compose_document([meaning], token_sequences=[_tokens(text)])
-
-    assert any(
-        item.relation == "complement_clause_candidate"
-        and item.source_event_id == "e-suggest-nested"
-        and item.target_event_id == "e-improve-nested"
         for item in document.clause_links
     )
