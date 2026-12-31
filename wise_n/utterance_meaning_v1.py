@@ -41,6 +41,8 @@ def _text(value: str, field: str) -> str:
 def _confidence(value: float | None, field: str) -> None:
     if value is None:
         return
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{field} must be a finite number between 0 and 1")
     number = float(value)
     if not isfinite(number) or not 0.0 <= number <= 1.0:
         raise ValueError(f"{field} must be a finite number between 0 and 1")
@@ -359,6 +361,8 @@ class InterpretationGroup:
         object.__setattr__(self, "event_ids", _strings(self.event_ids, "group.event_id"))
         if not self.event_ids:
             raise ValueError("interpretation groups need at least one event")
+        if self.status == "ambiguous" and len(self.event_ids) < 2:
+            raise ValueError("ambiguous interpretation groups need at least two events")
         if self.status not in _GROUP_STATUSES:
             raise ValueError("unsupported interpretation group status")
         if self.status == "selected":
@@ -462,8 +466,14 @@ class UtteranceMeaning:
                 _span(item.start, item.end, self.text, f"evidence[{item.evidence_id}]")
         for item in self.unresolved:
             _span(item.start, item.end, self.text, f"unresolved[{item.unresolved_id}]")
+            if self.text[item.start:item.end] != item.surface:
+                raise ValueError(
+                    f"unresolved span {item.unresolved_id} surface does not match its source span"
+                )
         for item in self.mentions:
             _span(item.start, item.end, self.text, f"mention[{item.mention_id}]")
+            if self.text[item.start:item.end] != item.surface:
+                raise ValueError(f"mention {item.mention_id} surface does not match its source span")
             if item.entity_id is not None and item.entity_id not in entities:
                 raise ValueError(f"mention {item.mention_id} references a missing entity")
             check_evidence_refs(f"mention {item.mention_id}", item.evidence_ids)
@@ -509,8 +519,25 @@ class UtteranceMeaning:
                 and item.scope_operator_id not in operators
             ):
                 raise ValueError(f"scope operator {item.operator_id} has an unresolved parent scope")
+            if item.scope_operator_id == item.operator_id:
+                raise ValueError("scope operator cycle detected")
             check_evidence_refs(f"scope operator {item.operator_id}", item.evidence_ids)
+        for start_id in operators:
+            visited: set[str] = set()
+            current_id: str | None = start_id
+            while current_id is not None:
+                if current_id in visited:
+                    raise ValueError("scope operator cycle detected")
+                visited.add(current_id)
+                current_id = operators[current_id].scope_operator_id
+        grouped_event_ids: set[str] = set()
         for item in self.interpretation_groups:
+            overlap = grouped_event_ids.intersection(item.event_ids)
+            if overlap:
+                raise ValueError(
+                    f"event frames cannot belong to multiple interpretation groups: {sorted(overlap)}"
+                )
+            grouped_event_ids.update(item.event_ids)
             if item.predicate_id not in predicates:
                 raise ValueError(f"interpretation group {item.group_id} has a missing predicate")
             if any(event_id not in events for event_id in item.event_ids):
