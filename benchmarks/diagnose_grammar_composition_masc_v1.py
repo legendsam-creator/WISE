@@ -201,6 +201,11 @@ def evaluate_validation(
     root_pos_confusion = defaultdict(Counter)
     top_predicted_root_pos_counts = Counter()
     root_false_positives_by_predicted_category = Counter()
+    root_head_alignment = Counter()
+    gold_root_pos_candidate_hits = 0
+    gold_root_surface_seen = 0
+    gold_root_category_pos_training_hits = 0
+    gold_category_available_at_gold_head_hits = 0
     root_error_examples = []
     evaluation_started = time.perf_counter()
 
@@ -262,11 +267,13 @@ def evaluate_validation(
         ]
         root_categories = []
         root_head_pos_tags = []
+        root_head_indexes = []
         for root_item in root_items:
             child = root_item.left or by_id.get(root_item.left_id or "")
             if child is not None:
                 root_categories.append(child.symbol)
                 root_head_pos_tags.append(child.pos_tag or "<unknown>")
+                root_head_indexes.append(child.head_index)
         if root_head_pos_tags:
             top_predicted_root_pos_counts[root_head_pos_tags[0]] += 1
         if root_categories:
@@ -298,6 +305,48 @@ def evaluate_validation(
                 root_head_pos_tags[0]
                 if forest.complete and root_head_pos_tags else "<no_complete_root>"
             )
+            predicted_root_head_index = (
+                root_head_indexes[0]
+                if forest.complete and root_head_indexes else None
+            )
+            gold_root_word = sentence.tokens[gold_root]
+            lexical_pos_candidates = (
+                {tag for tag, _score in parser.pos_candidates(gold_root_word)}
+                if hasattr(parser, "pos_candidates") else set()
+            )
+            gold_pos_is_candidate = gold_root_pos in lexical_pos_candidates
+            gold_surface_seen = gold_root_word.casefold() in getattr(
+                parser, "lexicon", {}
+            )
+            gold_category_pos_count = getattr(
+                parser, "start_pos_counts", {}
+            ).get((gold_root_category, gold_root_pos), 0)
+            gold_head_candidates = [
+                {
+                    "category": category_symbol,
+                    "pos_tag": root_pos,
+                }
+                for category_symbol, root_pos, head_index in zip(
+                    root_categories, root_head_pos_tags, root_head_indexes
+                )
+                if head_index == gold_root
+            ]
+            gold_category_at_gold_head = any(
+                candidate["category"] == gold_root_category
+                for candidate in gold_head_candidates
+            )
+            if forest.complete:
+                root_head_alignment[
+                    "predicted_head_matches_gold"
+                    if predicted_root_head_index == gold_root
+                    else "predicted_head_differs_from_gold"
+                ] += 1
+            gold_root_pos_candidate_hits += int(gold_pos_is_candidate)
+            gold_root_surface_seen += int(gold_surface_seen)
+            gold_root_category_pos_training_hits += int(gold_category_pos_count > 0)
+            gold_category_available_at_gold_head_hits += int(
+                gold_category_at_gold_head
+            )
             root_pos_confusion[gold_root_pos][predicted_root_pos] += 1
             # Include every unique gold root in the confusion matrix. Incomplete
             # parses are explicit misses, not silently removed from accuracy.
@@ -318,6 +367,17 @@ def evaluate_validation(
                         "predicted_root_category": predicted_root,
                         "gold_root_pos": gold_root_pos,
                         "predicted_root_pos": predicted_root_pos,
+                        "predicted_root_head_index": predicted_root_head_index,
+                        "predicted_head_matches_gold": (
+                            predicted_root_head_index == gold_root
+                        ),
+                        "gold_root_pos_is_lexical_candidate": gold_pos_is_candidate,
+                        "gold_root_surface_seen_in_training": gold_surface_seen,
+                        "gold_root_category_pos_training_count": gold_category_pos_count,
+                        "root_candidates_with_gold_head": gold_head_candidates,
+                        "gold_category_available_at_gold_head": (
+                            gold_category_at_gold_head
+                        ),
                     })
 
         complete += int(forest.complete)
@@ -458,6 +518,13 @@ def evaluate_validation(
                 gold: dict(sorted(predicted.items()))
                 for gold, predicted in sorted(root_pos_confusion.items())
             },
+            "predicted_root_head_alignment": dict(sorted(root_head_alignment.items())),
+            "gold_root_pos_candidate_hits": gold_root_pos_candidate_hits,
+            "gold_root_surface_seen_in_training": gold_root_surface_seen,
+            "gold_root_category_pos_training_hits": gold_root_category_pos_training_hits,
+            "gold_category_available_at_gold_head_hits": (
+                gold_category_available_at_gold_head_hits
+            ),
             "misclassified_examples": root_error_examples,
             "complete_root_prediction_coverage": (
                 root_predictions / root_gold_sentences if root_gold_sentences else 0.0

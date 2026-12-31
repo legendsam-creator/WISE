@@ -90,6 +90,37 @@ def test_validation_metrics_report_construction_precision_recall_and_f1():
     assert adverbial["missed_attachment_examples"][0]["relation"] == "advcl"
 
 
+def test_root_errors_report_whether_selected_head_matches_gold_root():
+    sentence = _validation_sentence()[0]
+    noun = _alternative("wrong-head-noun", "NOUN", 0, 1, 0)
+    fragment = _alternative("wrong-root-fragment", "FRAG_NP", 0, 3, 0, noun)
+    start = _alternative("wrong-start", "START", 0, 3, 0, fragment)
+    forest = PackedForest(
+        schema="WISE.GrammarChartParser.v1",
+        tokens=sentence.tokens,
+        alternatives=(start, fragment, noun),
+        roots=("wrong-start",),
+        complete=True,
+        truncated=False,
+    )
+    report = evaluate_validation(
+        FakeParser(forest),
+        [sentence],
+        training_documents={"train-doc"},
+        include_constructions=False,
+    )
+    root = report["root_and_span_diagnostics"]["validation_root_category"]
+    example = root["misclassified_examples"][0]
+
+    assert example["predicted_root_category"] == "FRAG_NP"
+    assert example["predicted_root_head_index"] == 0
+    assert example["predicted_head_matches_gold"] is False
+    assert example["gold_category_available_at_gold_head"] is False
+    assert root["predicted_root_head_alignment"] == {
+        "predicted_head_differs_from_gold": 1
+    }
+
+
 def test_root_category_only_mode_skips_unrelated_attachment_scoring():
     sentence, forest = _validation_sentence()
     report = evaluate_validation(
