@@ -293,7 +293,7 @@ def test_meaning_graph_rejects_scope_operator_cycles():
 def test_meaning_graph_supports_cross_sentence_coreference_links():
     text = "Asha placed a cup on the table. She moved it."
     a, cup, she, it = (
-        ("Asha", 0, 4), ("cup", 14, 17), ("She", 33, 36), ("it", 42, 44)
+        ("Asha", 0, 4), ("cup", 14, 17), ("She", 32, 35), ("it", 42, 44)
     )
     entities = (
         EntityNode("entity-asha", "Asha", ("person",)),
