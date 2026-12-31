@@ -85,6 +85,7 @@ def _example():
         aspect="simple",
         polarity="positive",
         modality="asserted",
+        claim_status="asserted",
         status="selected",
         confidence=0.95,
         evidence_ids=("ev-predicate",),
@@ -133,6 +134,7 @@ def test_meaning_graph_models_predicate_participant_roles_and_scope():
     event = meaning.events[0]
     assert event.tense == "past"
     assert event.polarity == "positive"
+    assert event.claim_status == "asserted"
     assert {
         (item.semantic_role, item.mention_id) for item in event.participants
     } == {
@@ -234,6 +236,8 @@ def test_meaning_graph_rejects_unknown_polarity_and_invalid_confidence():
         replace(base, events=(replace(base.events[0], polarity="maybe"),))
     with pytest.raises(ValueError, match="confidence"):
         replace(base, events=(replace(base.events[0], confidence=1.1),))
+    with pytest.raises(ValueError, match="claim_status"):
+        replace(base, events=(replace(base.events[0], claim_status="guessed"),))
 
 
 def test_meaning_graph_rejects_a_resolved_predicate_without_a_selected_sense():
