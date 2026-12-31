@@ -57,7 +57,7 @@ def _validation_sentence():
         tokens=tokens,
         pos=("NOUN", "VERB", "VERB"),
         heads=(1, -1, 1),
-        dependency_relations=("advcl", "root", "ccomp"),
+        dependency_relations=("advcl", "root", "CCOMP"),
         split="validation",
     )
     return sentence, forest
@@ -104,6 +104,9 @@ def test_validation_metrics_report_construction_precision_recall_and_f1():
     assert xcomp["false_positive_examples"][0]["relation"] == "xcomp"
     ccomp = report["per_relation"]["ccomp"]
     assert ccomp["correct"] == 1
+    assert report["gold_relation_counts_validation"]["ccomp"] == 1
+    assert "ccomp" not in report["target_relations_without_gold_support"]
+    assert report["gold_relation_label_normalization"]["method"] == "casefold_only"
     advcl = report["per_relation"]["advcl"]
     assert advcl["missed"] == 1
     assert advcl["missed_attachment_examples"][0]["relation"] == "advcl"
