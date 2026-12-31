@@ -175,12 +175,18 @@ class ClauseLink:
     status: str = "hypothesized"
     confidence: float = 0.60
     evidence_ids: tuple[str, ...] = ()
+    source_mention_id: str | None = None
 
     def __post_init__(self) -> None:
         if not all(isinstance(value, str) and value.strip() for value in (
             self.link_id, self.source_event_id, self.target_event_id, self.relation,
         )):
             raise ValueError("clause-link identifiers and relation must be non-empty")
+        if self.source_mention_id is not None and (
+            not isinstance(self.source_mention_id, str)
+            or not self.source_mention_id.strip()
+        ):
+            raise ValueError("clause-link source_mention_id must be non-empty when set")
         if self.status not in {"hypothesized", "candidate", "selected", "unresolved"}:
             raise ValueError("unsupported clause-link status")
         if isinstance(self.confidence, bool) or not isinstance(self.confidence, (int, float)) or not isfinite(float(self.confidence)) or not 0.0 <= float(self.confidence) <= 1.0:
@@ -272,6 +278,8 @@ class DocumentMeaning:
                 raise ValueError("clause link references an unknown event")
             if link.source_event_id == link.target_event_id:
                 raise ValueError("clause link cannot connect an event to itself")
+            if link.source_mention_id is not None and link.source_mention_id not in mention_ids:
+                raise ValueError("clause link references an unknown nominal head mention")
         for candidate in self.coreference_candidates:
             if candidate.source_mention_id not in mention_ids or candidate.target_mention_id not in mention_ids:
                 raise ValueError("coreference candidate references an unknown mention")
