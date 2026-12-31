@@ -109,11 +109,11 @@ argumentless/intransitive clauses from disappearing from the graph. It does
 not infer missing arguments, resolve semantic roles, or claim that the
 predicate token itself has been semantically understood.
 
-The chart grammar now treats the MASC-CONLL CoNLL-2008 `SUB` relation as
-a subordinate-clause category while preserving the original `sub` feature.
-This is a source-specific structural mapping, not a claim that legacy CoNLL
-labels are interchangeable with UD labels. The MASC source audit still blocks
-UD-specific construction scoring until a compatible annotation source is used.
+The MASC source audit confirms a legacy CoNLL-2008 relation inventory; it
+does not support direct UD-specific construction scoring. A trial mapping of
+its `SUB` label to a clause category raised complete-parse coverage by one
+sentence but reduced validation span F1 and VP/S category scores, so that
+mapping was rejected rather than retained.
 
 Coreference candidate generation now reads nominal spans from the full packed
 chart rather than only the Viterbi-best parse, and retains all antecedents by
