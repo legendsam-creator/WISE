@@ -844,7 +844,9 @@ def test_sentence_index_join_rejects_blank_context_rows():
         "masc_wordsense/data/IAA/round3/README.data.round3": b"annotators: 107, 108\\n",
         "masc_wordsense/data/IAA/round3/try-v.txt": b"107\\t108\\n1\\t2\\n2\\t1\\n",
         "masc_wordsense/data/IAA/round3/round3-try-v-sentences.txt": (
-            b"first context\\n\\n"
+            b"""first context
+
+"""
         ),
     }
     result = parser._parse_iaa(files)
@@ -857,10 +859,11 @@ def test_sentence_index_join_rejects_blank_context_rows():
 def test_round_one_readme_diagnostics_expose_only_inventory_signal_lines():
     files = {
         "masc_wordsense/data/Full_set/round1/README.round1": (
-            b"annotators: 101, 102\\n"
-            b"WordNet Sense Inventory\\n"
-            b"demolish-v sense list\\n"
-            b"1 | 2 | destroy or ruin\\n"
+            b"""annotators: 101, 102
+WordNet Sense Inventory
+demolish-v sense list
+1 | 2 | destroy or ruin
+"""
         )
     }
     diagnostic = parser._readme_structure_diagnostics(
