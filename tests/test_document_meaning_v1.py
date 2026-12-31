@@ -416,3 +416,17 @@ def test_document_expanded_candidate_budget_requires_explicit_offline_mode():
     meaning = _utterance("u1", "Ruth arrived.")
     with pytest.raises(ValueError, match="offline_diagnostics=True"):
         compose_document((meaning,), candidate_budget=128)
+
+
+def test_packaged_document_candidate_ranker_is_compact_and_loadable():
+    from wise_n.document_meaning_v1 import (
+        CANDIDATE_RANKER_FEATURES,
+        load_default_document_candidate_ranker,
+    )
+
+    payload = load_default_document_candidate_ranker()
+    assert payload["schema"] == "WISE.DocumentCandidateRanker.v1"
+    assert set(payload["weights"]) == set(CANDIDATE_RANKER_FEATURES)
+    assert payload["training_split"] == "development"
+    assert payload["inference_policy"]["automatic_antecedent_selection"] is False
+    assert payload["blend"] == 0.2
