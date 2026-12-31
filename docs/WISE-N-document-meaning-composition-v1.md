@@ -180,11 +180,14 @@ pairwise preferences between each annotated positive and negative candidate.
 It uses explicit, inspectable features: recency, target grammatical-role
 evidence, paragraph locality/distance, grounding status, prior/future
 direction, and overt clause-boundary evidence. The ranker is a small
-regularized linear scoring rule, not a neural network. Its learned score is
-blended with the existing evidence-based priority rather than replacing it.
-It can only reorder candidate links that the grammar/evidence layer already
-generated; it cannot create a mention, bypass cataphora evidence gates, select
-an antecedent, or authorize execution.
+regularized linear scoring rule, not a neural network. The packaged
+`wise_n/document_candidate_ranker_v1.json` asset is loaded by default for
+document composition; its learned score is blended at 0.2 with the existing
+evidence-based priority rather than replacing it. Baseline comparisons can
+explicitly disable it. The model is about 2 KB and contains eleven scalar
+weights. It can only reorder candidate links that the grammar/evidence layer
+already generated; it cannot create a mention, bypass cataphora evidence
+gates, select an antecedent, or authorize execution.
 Validation is kept separate for model selection. The official GAP test split
 must remain closed to further tuning after its one-time final evaluation.
 
