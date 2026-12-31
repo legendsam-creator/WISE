@@ -103,6 +103,16 @@ def main() -> int:
                 evaluation.truncated_sentences / evaluation.sentences
                 if evaluation.sentences else 0.0
             ),
+            "top_k_pruned_sentences": evaluation.top_k_pruned_sentences,
+            "top_k_pruned_sentence_rate": (
+                evaluation.top_k_pruned_sentences / evaluation.sentences
+                if evaluation.sentences else 0.0
+            ),
+            "global_budget_exhausted_sentences": evaluation.budget_exhausted_sentences,
+            "global_budget_exhausted_sentence_rate": (
+                evaluation.budget_exhausted_sentences / evaluation.sentences
+                if evaluation.sentences else 0.0
+            ),
             "best_parse_missed_spans_by_label": dict(evaluation.best_missed_by_label),
             "forest_missed_spans_by_label": dict(evaluation.forest_missed_by_label),
             "best_parse_extra_spans_by_label": dict(evaluation.best_extra_by_label),
