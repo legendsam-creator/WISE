@@ -326,6 +326,8 @@ def test_search_diagnostics_attribute_budget_and_top_k_by_phase():
     pruned = GrammarChartParser(
         top_k=1, max_chart_items=10_000
     ).fit(_training() + [
+        _sentence("train-noun-flat", ["pilot", "arrived"],
+                  ["NN", "VBD"], [1, -1], ["nsubj", "root"]),
         _sentence("train-proper", ["pilot", "arrived"],
                   ["NNP", "VBD"], [1, -1], ["nsubj", "root"])
     ])
