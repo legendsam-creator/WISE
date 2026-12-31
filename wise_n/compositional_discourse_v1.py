@@ -790,10 +790,29 @@ def _clause_links(
         if left is None or right is None:
             continue
 
-        if relation == "infinitival_complement_candidate" and (
-            str(getattr(right[1], "upos", "")).upper() not in {"VERB", "AUX"}
-        ):
-            continue
+        if relation == "infinitival_complement_candidate":
+            target_upos = str(getattr(right[1], "upos", "")).upper()
+            target_morphology = str(getattr(right[1], "morphology", "")).casefold()
+            target_surface = _surface(right[1], meaning.text).casefold()
+            has_participial_form = (
+                "verbform=part" in target_morphology
+                or "part" in target_morphology
+                or "gerund" in target_morphology
+                or (
+                    target_surface.endswith(("ed", "ing", "en"))
+                    and "verbform=inf" not in target_morphology
+                )
+            )
+            has_auxiliary_support = any(
+                str(getattr(item, "upos", "")).upper() == "AUX"
+                and _surface(item, meaning.text).casefold() in {"be", "been", "being", "have", "has", "had"}
+                and int(token.index) < int(item.index) < int(right[1].index)
+                for item in rows
+            )
+            if target_upos not in {"VERB", "AUX"} or (
+                has_participial_form and not has_auxiliary_support
+            ):
+                continue
 
         if marker == "as" and upos == "ADP":
             if not event_has_clause_initial_subject_after(right[0], token):
