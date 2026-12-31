@@ -133,6 +133,48 @@ def _upos_from_penn(tag: str) -> str:
     return "X"
 
 
+def _transfer_upos_to_penn(token: TransferToken) -> str:
+    """Map UD-style UPOS to a useful Penn category for SemCor context features."""
+    upos = str(token.upos or "").upper()
+    lemma = normalize_lemma(token.lemma)
+    if upos == "NOUN":
+        return "NN"
+    if upos == "PROPN":
+        return "NNP"
+    if upos == "PRON":
+        return "PRP"
+    if upos == "VERB":
+        return "VB"
+    if upos == "ADJ":
+        return "JJ"
+    if upos == "ADV":
+        return "RB"
+    if upos == "DET":
+        return "DT"
+    if upos == "ADP":
+        return "IN"
+    if upos == "CCONJ":
+        return "CC"
+    if upos == "SCONJ":
+        return "IN"
+    if upos == "AUX":
+        return "MD" if lemma in {
+            "can", "could", "may", "might", "must",
+            "shall", "should", "will", "would",
+        } else "VB"
+    if upos == "PART":
+        return "RP"
+    if upos == "NUM":
+        return "CD"
+    if upos == "PUNCT":
+        return token.surface if token.surface in {
+            ".", ",", ":", ";", "!", "?"
+        } else "."
+    if upos == "INTJ":
+        return "UH"
+    return "FW"
+
+
 def _is_passive_predicate(token: TransferToken, tokens: Sequence[TransferToken]) -> bool:
     """Recognize a passive participle only when supported by a be/get auxiliary."""
     if token.upos != "VERB":
@@ -764,13 +806,7 @@ def build_utterance_meaning_v2(
                 WordSenseExample,
                 _context_for_token,
             )
-            penn_tags = [
-                {
-                    "NOUN": "NN", "PROPN": "NNP", "VERB": "VB",
-                    "ADJ": "JJ", "ADV": "RB",
-                }.get(item.upos, "NN")
-                for item in tokens
-            ]
+            penn_tags = [_transfer_upos_to_penn(item) for item in tokens]
             lemmas = [item.lemma for item in tokens]
             context_terms, context_features = _context_for_token(
                 lemmas, penn_tags, token.index, 5
