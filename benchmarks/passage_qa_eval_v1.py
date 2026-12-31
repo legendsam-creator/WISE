@@ -1,0 +1,253 @@
+"""Evaluation harness for adjudicated human-authored passage QA.
+
+Input is one JSONL record per source document. Reports contain aggregate
+metrics only: no passage text, question text, document IDs or annotator IDs.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+from collections import defaultdict
+from dataclasses import asdict
+from pathlib import Path
+from typing import Iterable
+
+from wise_n.linguistic_transfer_v17 import EnglishLinguisticTransfer
+from wise_n.passage_question_reasoner_v1 import PassageAnswer, PassageQuestionReasonerV1
+from wise_n.shared_semantic_system_v1 import SharedSemanticSystemV1
+
+SCHEMA = "WISE.PassageQAEvaluation.v1"
+SPLITS = {"train", "validation", "test"}
+
+
+def read_records(path: Path, *, expected_split: str) -> tuple[dict, ...]:
+    if expected_split not in SPLITS:
+        raise ValueError("expected_split must be train, validation, or test")
+    records = []
+    seen_documents: set[str] = set()
+    seen_questions: set[str] = set()
+    for line_number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip():
+            continue
+        item = json.loads(line)
+        if not isinstance(item, dict):
+            raise ValueError(f"line {line_number}: each record must be an object")
+        document_id = str(item.get("document_id", "")).strip()
+        if not document_id or document_id in seen_documents:
+            raise ValueError(f"line {line_number}: missing or duplicate document_id")
+        seen_documents.add(document_id)
+        if item.get("split") != expected_split:
+            raise ValueError(
+                f"line {line_number}: expected {expected_split!r} split; "
+                "do not mix validation and reserved test records"
+            )
+        if item.get("authorship") != "human":
+            raise ValueError(f"line {line_number}: source text must be marked human-authored")
+        for field in ("source", "source_license", "annotator_id"):
+            if not str(item.get(field, "")).strip():
+                raise ValueError(f"line {line_number}: {field} is required")
+        if item.get("annotation_status") != "adjudicated":
+            raise ValueError(f"line {line_number}: annotations must be adjudicated")
+        utterances = item.get("utterances")
+        questions = item.get("questions")
+        if not isinstance(utterances, list) or not utterances:
+            raise ValueError(f"line {line_number}: utterances must be a non-empty list")
+        if any(not isinstance(u, dict) or not isinstance(u.get("text"), str)
+               or not u["text"].strip() for u in utterances):
+            raise ValueError(f"line {line_number}: every utterance needs non-empty text")
+        if not isinstance(questions, list) or not questions:
+            raise ValueError(f"line {line_number}: questions must be a non-empty list")
+        passage = "\n".join(u["text"] for u in utterances)
+        for question in questions:
+            if not isinstance(question, dict):
+                raise ValueError(f"line {line_number}: each question must be an object")
+            question_id = str(question.get("question_id", "")).strip()
+            if not question_id or question_id in seen_questions:
+                raise ValueError(f"line {line_number}: missing or duplicate question_id")
+            seen_questions.add(question_id)
+            if not str(question.get("text", "")).strip():
+                raise ValueError(f"line {line_number}: question text is required")
+            if not str(question.get("question_type", "")).strip():
+                raise ValueError(f"line {line_number}: question_type is required")
+            answerable = question.get("answerable")
+            spans = question.get("gold_answer_spans")
+            if not isinstance(answerable, bool) or not isinstance(spans, list):
+                raise ValueError(f"line {line_number}: answerable and gold_answer_spans are required")
+            if answerable != bool(spans):
+                raise ValueError("answerable must agree with whether gold answer spans exist")
+            normalized = []
+            for span in spans:
+                if (not isinstance(span, list) or len(span) != 2
+                        or any(isinstance(v, bool) or not isinstance(v, int) for v in span)):
+                    raise ValueError(f"line {line_number}: answer spans must be [start, end] integers")
+                start, end = span
+                if start < 0 or end <= start or end > len(passage):
+                    raise ValueError(f"line {line_number}: gold answer span is outside passage")
+                normalized.append((start, end))
+            if len(set(normalized)) != len(normalized):
+                raise ValueError(f"line {line_number}: duplicate gold answer span")
+        paragraph_breaks = item.get("paragraph_breaks", [])
+        if (not isinstance(paragraph_breaks, list)
+                or any(isinstance(v, bool) or not isinstance(v, int) for v in paragraph_breaks)
+                or paragraph_breaks != sorted(set(paragraph_breaks))
+                or any(v <= 0 or v >= len(utterances) for v in paragraph_breaks)):
+            raise ValueError(f"line {line_number}: invalid paragraph_breaks")
+        records.append(item)
+    if not records:
+        raise ValueError("evaluation input contains no documents")
+    return tuple(records)
+
+
+def _empty_counts() -> dict:
+    return {
+        "documents": 0, "questions": 0, "answerable": 0, "unanswerable": 0,
+        "answered": 0, "abstained": 0, "exact_correct": 0,
+        "wrong_answer": 0, "missed_answer": 0,
+        "false_answer_on_unanswerable": 0, "traceable_answers": 0,
+    }
+
+
+def _metrics(counts: dict) -> dict:
+    c = dict(counts)
+    total = c["questions"]
+    answered = c["answered"]
+    answerable = c["answerable"]
+    unanswerable = c["unanswerable"]
+    c.update({
+        "exact_accuracy_all": c["exact_correct"] / total if total else 0.0,
+        "coverage": answered / total if total else 0.0,
+        "selective_risk": c["wrong_answer"] / answered if answered else 0.0,
+        "answerable_exact_match": c["exact_correct"] / answerable if answerable else 0.0,
+        "answerable_coverage": (
+            (answerable - c["missed_answer"]) / answerable if answerable else 0.0
+        ),
+        "unanswerable_abstention_accuracy": (
+            (unanswerable - c["false_answer_on_unanswerable"]) / unanswerable
+            if unanswerable else 0.0
+        ),
+        "evidence_traceability": (
+            c["traceable_answers"] / answered if answered else 0.0
+        ),
+    })
+    return c
+
+
+def score_predictions(records: Iterable[dict], predictions: dict[str, PassageAnswer],
+                      documents: dict[str, object]) -> dict:
+    total = _empty_counts()
+    by_genre: dict[str, dict] = defaultdict(_empty_counts)
+    by_question_type: dict[str, dict] = defaultdict(_empty_counts)
+    statuses: dict[str, int] = defaultdict(int)
+    for record in records:
+        document_id = record["document_id"]
+        document = documents[document_id]
+        passage = document.text
+        utterance_evidence = {
+            evidence.evidence_id
+            for utterance in document.utterances for evidence in utterance.evidence
+        }
+        genre = str(record.get("genre", "unspecified"))
+        for question in record["questions"]:
+            prediction = predictions[question["question_id"]]
+            groups = (total, by_genre[genre], by_question_type[question["question_type"]])
+            for counts in groups:
+                counts["questions"] += 1
+                counts["answerable" if question["answerable"] else "unanswerable"] += 1
+                counts["answered" if prediction.answer is not None else "abstained"] += 1
+                statuses[prediction.status] += 1
+            if prediction.answer is None:
+                if question["answerable"]:
+                    for counts in groups:
+                        counts["missed_answer"] += 1
+                continue
+            valid_span = (
+                prediction.source_span is not None
+                and 0 <= prediction.source_span[0] < prediction.source_span[1] <= len(passage)
+            )
+            quote_matches = (
+                valid_span and prediction.source_quote == passage[slice(*prediction.source_span)]
+                and prediction.answer == prediction.source_quote
+            )
+            evidence_valid = bool(prediction.evidence_ids) and set(
+                prediction.evidence_ids
+            ) <= utterance_evidence
+            traceable = bool(quote_matches and evidence_valid)
+            if traceable:
+                for counts in groups:
+                    counts["traceable_answers"] += 1
+            exact = any(
+                valid_span and tuple(span) == prediction.source_span
+                for span in question["gold_answer_spans"]
+            )
+            if question["answerable"] and exact:
+                for counts in groups:
+                    counts["exact_correct"] += 1
+            else:
+                for counts in groups:
+                    counts["wrong_answer"] += 1
+                    if not question["answerable"]:
+                        counts["false_answer_on_unanswerable"] += 1
+    return {
+        "schema": SCHEMA,
+        "split": next(iter(records))["split"] if isinstance(records, tuple) else "provided",
+        "overall": _metrics(total),
+        "by_genre": {key: _metrics(value) for key, value in sorted(by_genre.items())},
+        "by_question_type": {
+            key: _metrics(value) for key, value in sorted(by_question_type.items())
+        },
+        "prediction_status_counts": dict(sorted(statuses.items())),
+        "data_policy": {
+            "raw_text_exported": False,
+            "question_text_exported": False,
+            "document_ids_exported": False,
+            "annotator_ids_exported": False,
+            "test_split_used_for_tuning": False,
+        },
+    }
+
+
+def evaluate(records: tuple[dict, ...], analyzer: EnglishLinguisticTransfer) -> dict:
+    system = SharedSemanticSystemV1(analyzer)
+    reasoner = PassageQuestionReasonerV1()
+    predictions: dict[str, PassageAnswer] = {}
+    documents = {}
+    for index, record in enumerate(records):
+        texts = tuple(item["text"] for item in record["utterances"])
+        interpreted = system.interpret_document(
+            texts,
+            document_id=f"eval-document-{index}",
+            paragraph_breaks=tuple(record.get("paragraph_breaks", ())),
+        )
+        documents[record["document_id"]] = interpreted.document
+        for question in record["questions"]:
+            predictions[question["question_id"]] = reasoner.answer(
+                interpreted.document, question["text"]
+            )
+    report = score_predictions(records, predictions, documents)
+    report["split"] = records[0]["split"]
+    report["analyzer"] = "caller-supplied compact EnglishLinguisticTransfer"
+    return report
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--compact-model", type=Path, required=True)
+    parser.add_argument("--human-authored-jsonl", type=Path, required=True)
+    parser.add_argument("--split", choices=sorted(SPLITS), default="validation")
+    parser.add_argument("--confirm-test", action="store_true")
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    if args.split == "test" and not args.confirm_test:
+        parser.error("--split test requires --confirm-test; keep the reserved test set sealed")
+    records = read_records(args.human_authored_jsonl, expected_split=args.split)
+    payload = json.loads(args.compact_model.read_text(encoding="utf-8"))
+    analyzer = EnglishLinguisticTransfer.from_compact_dict(payload)
+    report = evaluate(records, analyzer)
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n",
+                           encoding="utf-8")
+    print(json.dumps(report, indent=2, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()

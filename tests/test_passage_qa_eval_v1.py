@@ -1,0 +1,93 @@
+import json
+from pathlib import Path
+
+import pytest
+
+from benchmarks.passage_qa_eval_v1 import read_records, score_predictions
+from wise_n.passage_question_reasoner_v1 import PassageAnswer
+from wise_n.document_meaning_v1 import compose_document
+from wise_n.utterance_meaning_v1 import MeaningEvidence, UtteranceMeaning
+
+
+def _record(split="validation"):
+    text = "Maya delivered the parcel."
+    return {
+        "document_id": "doc-1",
+        "source": "licensed human-authored fixture",
+        "source_license": "CC-BY-4.0",
+        "authorship": "human",
+        "annotator_id": "annotator-1",
+        "annotation_status": "adjudicated",
+        "genre": "narrative",
+        "split": split,
+        "utterances": [{"text": text}],
+        "questions": [{
+            "question_id": "q-1", "text": "Who delivered the parcel?",
+            "question_type": "who", "answerable": True,
+            "gold_answer_spans": [[0, 4]],
+        }],
+    }
+
+
+def test_read_records_accepts_adjudicated_human_authored_jsonl(tmp_path):
+    path = tmp_path / "eval.jsonl"
+    path.write_text(json.dumps(_record()) + "\n", encoding="utf-8")
+    rows = read_records(path, expected_split="validation")
+    assert len(rows) == 1
+    assert rows[0]["document_id"] == "doc-1"
+
+
+def test_read_records_rejects_mixed_or_wrong_split(tmp_path):
+    path = tmp_path / "eval.jsonl"
+    path.write_text(json.dumps(_record("test")) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="expected 'validation'"):
+        read_records(path, expected_split="validation")
+
+
+def test_read_records_rejects_non_adjudicated_data(tmp_path):
+    row = _record()
+    row["annotation_status"] = "draft"
+    path = tmp_path / "eval.jsonl"
+    path.write_text(json.dumps(row) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="adjudicated"):
+        read_records(path, expected_split="validation")
+
+
+def test_score_predictions_measures_exactness_abstention_and_traceability():
+    text = "Maya delivered the parcel."
+    evidence = MeaningEvidence("ev-1", "gold", "Maya", "fixture", 1.0, 0, 4)
+    meaning = UtteranceMeaning("u1", text, evidence=(evidence,))
+    document = compose_document((meaning,), document_id="doc-1", candidate_ranker=False)
+    prediction = PassageAnswer(
+        schema="WISE.PassageAnswer.v1", status="answered",
+        question="Who delivered the parcel?", answer="Maya",
+        explanation="fixture", evidence_ids=("ev-1",), source_utterance_id="u1",
+        source_span=(0, 4), source_quote="Maya",
+    )
+    report = score_predictions(
+        (_record(),), {"q-1": prediction}, {"doc-1": document}
+    )
+    metrics = report["overall"]
+    assert metrics["exact_accuracy_all"] == 1.0
+    assert metrics["coverage"] == 1.0
+    assert metrics["selective_risk"] == 0.0
+    assert metrics["evidence_traceability"] == 1.0
+
+
+def test_score_predictions_counts_false_answers_on_unanswerable_questions():
+    row = _record()
+    row["questions"][0]["answerable"] = False
+    row["questions"][0]["gold_answer_spans"] = []
+    text = "Maya delivered the parcel."
+    meaning = UtteranceMeaning("u1", text)
+    document = compose_document((meaning,), document_id="doc-1", candidate_ranker=False)
+    prediction = PassageAnswer(
+        schema="WISE.PassageAnswer.v1", status="answered", question="Who?",
+        answer="Maya", explanation="unsupported", evidence_ids=("bogus",),
+        source_span=(0, 4), source_quote="Maya",
+    )
+    report = score_predictions((row,), {"q-1": prediction}, {"doc-1": document})
+    metrics = report["overall"]
+    assert metrics["false_answer_on_unanswerable"] == 1
+    assert metrics["selective_risk"] == 1.0
+    assert metrics["evidence_traceability"] == 0.0
