@@ -351,7 +351,9 @@ def test_archive_maps_xml_votes_and_joins_sentence_index_rows_without_exporting_
     assert report["raw_judgments_exported"] is False
     assert report["xml_wordnet"]["sense_mapping_status_counts"] == {"mapped": 2}
     assert "PRIVATE_CONTEXT_SENTINEL" not in exported
-    assert "sentence_index_record" not in exported
+    assert "sentence text stays in process" not in exported
+    assert "second context remains private" not in exported
+    assert '"sentence_index_record":' not in exported
     assert '"annotator_id"' not in exported
 
 
