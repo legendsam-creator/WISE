@@ -1048,6 +1048,73 @@ class EnglishLinguisticTransfer:
             if kind in {"comma_clause", "parataxis"}:
                 add_clause_edge(left_verb, right_verb, "parataxis", marker, "right")
 
+        # A coordinated nominal subject may contain two separate
+        # participant mentions even when the lightweight clause segmenter
+        # produces only one direct subject edge. Preserve the second member
+        # as an explicitly inferred attachment candidate; do not resolve
+        # semantic roles or collapse the coordinated mentions.
+        for connector_index, connector in enumerate(tokens):
+            if connector.upos != "CCONJ" or connector.surface.casefold() not in {
+                "and", "or", "nor",
+            }:
+                continue
+
+            left_nominal = None
+            for candidate_index in range(connector_index - 1, -1, -1):
+                candidate = tokens[candidate_index]
+                if candidate.upos in nominal:
+                    left_nominal = candidate_index
+                    break
+                if candidate.upos in {"PUNCT", "CCONJ", "SCONJ", "VERB", "ADP"}:
+                    break
+            right_nominal = None
+            for candidate_index in range(connector_index + 1, len(tokens)):
+                candidate = tokens[candidate_index]
+                if candidate.upos in nominal:
+                    right_nominal = candidate_index
+                    break
+                if candidate.upos in {"PUNCT", "CCONJ", "SCONJ", "VERB", "ADP"}:
+                    break
+            if left_nominal is None or right_nominal is None:
+                continue
+            if any(
+                tokens[index].upos == "VERB"
+                for index in range(left_nominal + 1, right_nominal)
+            ):
+                continue
+
+            sentence_start = 0
+            for index in range(connector_index - 1, -1, -1):
+                if tokens[index].upos == "PUNCT" and tokens[index].surface in hard_punctuation:
+                    sentence_start = index + 1
+                    break
+            if nearest_verb(sentence_start, connector_index, reverse=True) is not None:
+                # Do not confuse coordinated participants with clauses such
+                # as "Nora repaired it and Milo tested it".
+                continue
+
+            sentence_end = next(
+                (
+                    index for index in range(right_nominal + 1, len(tokens))
+                    if tokens[index].upos == "PUNCT"
+                    and tokens[index].surface in hard_punctuation
+                ),
+                len(tokens),
+            )
+            shared_verb = nearest_verb(right_nominal + 1, sentence_end)
+            if shared_verb is None:
+                continue
+            direct = arguments.get((shared_verb, right_nominal, "nsubj"))
+            if direct is None:
+                continue
+            arguments[(shared_verb, left_nominal, "nsubj")] = ArgumentHypothesis(
+                shared_verb,
+                left_nominal,
+                "nsubj",
+                max(0.42, direct.confidence * 0.90),
+                "nominal_coordination_shared_role",
+            )
+
         return tuple(sorted(
             arguments.values(),
             key=lambda item: (item.head_index, item.child_index, item.relation),
