@@ -591,8 +591,7 @@ def _top_role_candidates(rows):
         best = ordered[0]
         tied = [
             item for item in ordered
-            if item.rank == best.rank
-            and item.support_documents == best.support_documents
+            if item.support_documents == best.support_documents
             and item.support_count == best.support_count
         ]
         yield best, len(tied) == 1
