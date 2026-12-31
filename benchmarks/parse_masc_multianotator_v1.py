@@ -442,6 +442,71 @@ def _readme_fields(line: str) -> list[str]:
         return [part.strip() for part in value.split("\t")]
     return re.split(r"\s+", value)
 
+def _readme_structure_diagnostics(files: dict[str, bytes], round_dir: str) -> dict:
+    """Summarize README inventory syntax without retaining source lines or labels."""
+    name = _find_round_readme(files, round_dir)
+    if not name:
+        return {"readme_found": False}
+    text = files[name].decode("utf-8-sig", errors="replace")
+    counts = Counter()
+    current_lemma = None
+    inside_map = False
+    field_counts = Counter()
+    for line in text.splitlines():
+        header = re.search(r"senses\\s*[, ]\\s*([A-Za-z0-9_-]+)\\s*:", line, re.I)
+        if header:
+            current_lemma = header.group(1).casefold()
+            inside_map = False
+            counts["sense_section_headers"] += 1
+            continue
+        if current_lemma is None:
+            continue
+        folded = line.casefold()
+        if "masc_sense_id" in folded and "wn_sensenum" in folded:
+            inside_map = True
+            counts["inventory_header_lines"] += 1
+            continue
+        if not inside_map:
+            continue
+        if not line.strip():
+            counts["blank_lines_after_inventory_header"] += 1
+            continue
+        if line.lstrip().startswith("#"):
+            counts["comment_lines_after_inventory_header"] += 1
+            continue
+        stripped = line.strip()
+        if all(ch in "|+-_=*:/ \\t" for ch in stripped):
+            counts["separator_lines_after_inventory_header"] += 1
+            continue
+        fields = _readme_fields(line)
+        field_counts[str(min(len(fields), 5))] += 1
+        counts["inventory_candidate_rows"] += 1
+        source_id = fields[0] if fields else ""
+        wn_id = fields[1] if len(fields) > 1 else ""
+        if source_id.isdigit():
+            counts["rows_with_numeric_masc_id"] += 1
+        if wn_id.isdigit():
+            counts["rows_with_numeric_wordnet_id"] += 1
+        if source_id.isdigit() and wn_id.isdigit():
+            counts["rows_accepted_by_current_mapping_rule"] += 1
+        else:
+            counts["rows_rejected_by_current_mapping_rule"] += 1
+        if not fields or len(fields) < 2:
+            counts["rows_with_fewer_than_two_fields"] += 1
+        if "|" in line:
+            counts["candidate_rows_with_pipe"] += 1
+        if "\\t" in line:
+            counts["candidate_rows_with_tab"] += 1
+    return {
+        "readme_found": True,
+        "line_count": len(text.splitlines()),
+        "sense_header_count": counts["sense_section_headers"],
+        "inventory_header_count": counts["inventory_header_lines"],
+        "inventory_candidate_rows": counts["inventory_candidate_rows"],
+        "inventory_syntax_counts": dict(counts),
+        "candidate_field_count_distribution": dict(field_counts),
+    }
+
 def _readme_metadata(files: dict[str, bytes], round_dir: str) -> tuple[list[str], dict[str, dict[str, dict]]]:
     """Parse annotator IDs and source sense-ID -> WordNet sense mappings."""
     name = _find_round_readme(files, round_dir)
@@ -809,6 +874,7 @@ def load_archive(path: str) -> dict:
                     "xml_lemmas_with_inventory": 0,
                     "xml_lemmas_without_inventory": 0,
                     "mapping_status_counts": {},
+                    "readme_structure": _readme_structure_diagnostics(files, round_dir),
                 }
             xml_lemma = _lemma(name).casefold()
             sense_map = round_sense_maps[round_id].get(xml_lemma, {})
