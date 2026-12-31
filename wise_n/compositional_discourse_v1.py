@@ -957,12 +957,20 @@ def _clause_links(
             left_subjects = event_subject_ids(left[0])
             right_subjects = event_subject_ids(right[0])
             shared_subjects = left_subjects.intersection(right_subjects)
-            # A clause coordination needs subject structure on both sides:
-            # either an overt shared controller or independently represented
-            # subjects. Objects alone are not evidence that two predicates
-            # form coordinated clauses.
-            if not (shared_subjects or (left_subjects and right_subjects)):
+            def has_clause_argument(event_id: str) -> bool:
+                event = event_by_id.get(event_id)
+                return bool(event and any(
+                    (participant.grammatical_role or "").split(":", 1)[0]
+                    in {"nsubj", "csubj", "obj"}
+                    for participant in event.participants
+                ))
+            if not (has_clause_argument(left[0]) and has_clause_argument(right[0])):
                 continue
+            # Preserve an argument-supported coordination hypothesis when
+            # subject annotations are absent or incomplete. Missing subject
+            # structure lowers confidence; it does not erase a plausible link.
+            if not (shared_subjects or (left_subjects and right_subjects)):
+                confidence = min(confidence, 0.42)
 
         # Do not create an attachment across a hard punctuation boundary.
         lo, hi = sorted((int(left[1].index), int(right[1].index)))
@@ -997,11 +1005,15 @@ def _clause_links(
         if relation == "coordinate_clause_candidate":
             subject_evidence_kind = (
                 "shared_subject_inheritance" if shared_subjects
-                else "independent_clause_subjects"
+                else "independent_clause_subjects" if (left_subjects and right_subjects)
+                else "subject_evidence_incomplete"
             )
             subject_evidence_value = ",".join(sorted(
                 shared_subjects or (left_subjects | right_subjects)
-            ))
+                or (
+                    event_subject_ids(left[0]) | event_subject_ids(right[0])
+                )
+            )) or "no-aligned-subject-mentions"
             link_evidence_ids.append(add_evidence(MeaningEvidence(
                 evidence_id=_stable_id(
                     "evidence-coordination-subjects", meaning.utterance_id,
