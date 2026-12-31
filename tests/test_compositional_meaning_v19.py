@@ -10,6 +10,7 @@ from wise_n.compositional_meaning_v19 import (
     transferable_gloss_scores,
     transferable_context_scores,
     unique_transfer_winner,
+    weighted_transferable_context_scores,
 )
 from wise_n.linguistic_analysis_v15 import MorphemeRuleLearner
 from wise_n.word_sense_v16 import WordSenseExample
@@ -433,3 +434,24 @@ def test_semantic_context_ranker_expands_monosemous_anchors_and_abstains_on_ties
     no_context = transferable_context_scores(graph, candidates, frozenset())
     assert unique_transfer_winner(no_context) is None
     assert all(value == 0.0 for value in no_context.values())
+
+
+def test_weighted_candidate_context_ranker_prefers_direct_gloss_match():
+    graph = _graph()
+    engine = CompositionalMeaningEngine(graph)
+    candidates = engine._derivational_candidates(
+        "replay", "v", frozenset({"theatrical", "performance", "stage"})
+    )
+    scores = weighted_transferable_context_scores(
+        graph,
+        candidates,
+        frozenset({"theatrical", "performance", "stage"}),
+    )
+
+    assert scores["morph:re:repetition:play-performance"] > scores[
+        "morph:re:repetition:play-activity"
+    ]
+    assert unique_transfer_winner(scores) == "morph:re:repetition:play-performance"
+    assert all(0.0 <= score <= 1.0 for score in scores.values())
+    no_context = weighted_transferable_context_scores(graph, candidates, frozenset())
+    assert unique_transfer_winner(no_context) is None
