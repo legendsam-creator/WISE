@@ -4,6 +4,7 @@ import pytest
 
 from benchmarks.diagnose_grammar_composition_masc_v1 import (
     FAMILY_RELATIONS,
+    _build_parser,
     evaluate_validation,
 )
 from wise_n.grammar_chart_parser_v1 import Alternative, PackedForest
@@ -60,6 +61,14 @@ def _validation_sentence():
         split="validation",
     )
     return sentence, forest
+
+
+def test_diagnostic_parser_bounds_are_explicit_and_reported():
+    parser = _build_parser(top_k=32, max_chart_items=30_000)
+    summary = parser.summary()
+    assert summary["top_k"] == 32
+    assert summary["max_chart_items"] == 30_000
+    assert summary["research_search_unbounded"] is False
 
 
 def test_validation_metrics_report_construction_precision_recall_and_f1():
