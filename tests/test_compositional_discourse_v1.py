@@ -496,8 +496,8 @@ def test_antecedent_ranking_matches_pronoun_argument_family_over_old_subject_sal
 
 
 
-def test_zero_relativizer_object_gap_links_embedded_event_as_relative_candidate():
-    text = "The project I reviewed proceeded."
+def test_zero_relativizer_object_gap_links_nearest_matrix_event_only():
+    text = "The project I reviewed proceeded and attracted attention."
     meaning = _meaning(
         "u-zero-relative",
         text,
@@ -506,15 +506,17 @@ def test_zero_relativizer_object_gap_links_embedded_event_as_relative_candidate(
         event_specs=(
             ("e-reviewed-relative", "review", "reviewed", (("m-i-relative", "nsubj"),), "asserted"),
             ("e-proceeded-relative", "proceed", "proceeded", (("m-project-relative", "nsubj"),), "asserted"),
+            ("e-attracted-relative", "attract", "attracted", (("m-project-relative", "nsubj"),), "asserted"),
         ),
     )
     document = compose_document([meaning], token_sequences=[_tokens(text)])
 
-    link = next(
+    links = [
         item for item in document.clause_links
-        if item.relation == "relative_clause_candidate"
-        and item.marker == "implicit_gap"
-    )
+        if item.relation == "relative_clause_candidate" and item.marker == "implicit_gap"
+    ]
+    assert len(links) == 1
+    link = links[0]
     assert link.source_event_id == "e-proceeded-relative"
     assert link.target_event_id == "e-reviewed-relative"
     assert link.confidence <= 0.60
