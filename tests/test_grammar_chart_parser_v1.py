@@ -83,6 +83,38 @@ def test_viterbi_retains_each_licensed_root_category_candidate():
     }
 
 
+
+def test_root_start_likelihood_is_conditioned_on_training_head_pos():
+    training = [
+        _sentence("verb-a", ["arrived"], ["VB"], [-1], ["root"]),
+        _sentence("verb-b", ["waited"], ["VB"], [-1], ["root"]),
+        _sentence("noun-a", ["silence"], ["NN"], [-1], ["root"]),
+    ]
+    parser = GrammarChartParser().fit(training)
+
+    assert parser.start_pos_counts[("S", "VERB")] == 2
+    assert parser.start_pos_counts[("FRAG_NP", "NOUN")] == 1
+    assert parser._root_pos_likelihood("FRAG_NP", "NOUN") > parser._root_pos_likelihood("S", "NOUN")
+    assert parser._root_pos_likelihood("S", "VERB") > parser._root_pos_likelihood("FRAG_NP", "VERB")
+
+
+def test_viterbi_keeps_competing_head_pos_states_for_the_same_span_and_category():
+    training = [
+        _sentence("verb-root", ["arrived"], ["VB"], [-1], ["root"]),
+        _sentence("aux-root", ["is"], ["MD"], [-1], ["root"]),
+    ]
+    parser = GrammarChartParser().fit(training)
+    forest = parser.parse_viterbi(
+        ["ambiguous"],
+        pos_candidates=[[("VERB", 0.5), ("AUX", 0.5)]],
+    )
+
+    roots = [item for item in forest.alternatives if item.symbol == "START"]
+    assert len(roots) == 2
+    assert {item.left.pos_tag for item in roots if item.left is not None} == {"VERB", "AUX"}
+    assert all(item.left.symbol == "S" for item in roots if item.left is not None)
+
+
 def test_chart_keeps_competing_pos_and_parse_alternatives():
     parser = GrammarChartParser(top_k=8).fit(_training())
     forest = parser.parse(

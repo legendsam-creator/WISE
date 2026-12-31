@@ -23,6 +23,7 @@ from wise_n.grammar_chart_parser_v1 import (
     GrammarChartParser,
     category,
     projected_gold_spans,
+    upos,
 )
 from wise_n.grammar_composition_v1 import build_grammar_attachment_forest
 from wise_n.linguistic_transfer_v17 import (
@@ -197,6 +198,8 @@ def evaluate_validation(
     root_gold_sentences = root_predictions = 0
     root_top_correct = root_candidate_correct = 0
     root_confusion = defaultdict(Counter)
+    root_pos_confusion = defaultdict(Counter)
+    top_predicted_root_pos_counts = Counter()
     root_false_positives_by_predicted_category = Counter()
     root_error_examples = []
     evaluation_started = time.perf_counter()
@@ -258,10 +261,14 @@ def evaluate_validation(
             by_id[item_id] for item_id in forest.roots if item_id in by_id
         ]
         root_categories = []
+        root_head_pos_tags = []
         for root_item in root_items:
             child = root_item.left or by_id.get(root_item.left_id or "")
             if child is not None:
                 root_categories.append(child.symbol)
+                root_head_pos_tags.append(child.pos_tag or "<unknown>")
+        if root_head_pos_tags:
+            top_predicted_root_pos_counts[root_head_pos_tags[0]] += 1
         if root_categories:
             span_group["top_root_categories"][root_categories[0]] += 1
             span_group["all_root_categories"].update(root_categories)
@@ -286,6 +293,12 @@ def evaluate_validation(
                 root_categories[0]
                 if forest.complete and root_categories else "<no_complete_root>"
             )
+            gold_root_pos = upos(sentence.pos[gold_root])
+            predicted_root_pos = (
+                root_head_pos_tags[0]
+                if forest.complete and root_head_pos_tags else "<no_complete_root>"
+            )
+            root_pos_confusion[gold_root_pos][predicted_root_pos] += 1
             # Include every unique gold root in the confusion matrix. Incomplete
             # parses are explicit misses, not silently removed from accuracy.
             root_confusion[gold_root_category][predicted_root] += 1
@@ -303,6 +316,8 @@ def evaluate_validation(
                         "gold_root_token_index": gold_root,
                         "gold_root_category": gold_root_category,
                         "predicted_root_category": predicted_root,
+                        "gold_root_pos": gold_root_pos,
+                        "predicted_root_pos": predicted_root_pos,
                     })
 
         complete += int(forest.complete)
@@ -395,8 +410,8 @@ def evaluate_validation(
             "Root categories are evaluated against the unique MASC dependency root. "
             "Phrase spans are contiguous dependency-subtree projections, not "
             "independent constituency annotations. Best parses use exact "
-            "Viterbi per-span/category/head states; the candidate chart unions "
-            "all retained root-conditioned Viterbi states, not all parse trees."
+            "Viterbi per-span/category/head-index/head-POS states; the candidate "
+            "chart unions all retained root-conditioned Viterbi states, not all parse trees."
         ),
         "training_root_model": {
             "start_symbol": START_SYMBOL,
@@ -436,6 +451,13 @@ def evaluate_validation(
             "false_positives_by_predicted_category": dict(sorted(
                 root_false_positives_by_predicted_category.items()
             )),
+            "top_predicted_root_head_pos_counts": dict(sorted(
+                top_predicted_root_pos_counts.items()
+            )),
+            "gold_to_predicted_root_head_pos_confusion": {
+                gold: dict(sorted(predicted.items()))
+                for gold, predicted in sorted(root_pos_confusion.items())
+            },
             "misclassified_examples": root_error_examples,
             "complete_root_prediction_coverage": (
                 root_predictions / root_gold_sentences if root_gold_sentences else 0.0

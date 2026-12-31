@@ -96,6 +96,7 @@ class Alternative:
     split: int | None = None
     left_id: str | None = None
     right_id: str | None = None
+    # Lexical POS of the constituent's propagated lexical head.
     pos_tag: str | None = None
     # Direct child references preserve derivations after chart-cell pruning.
     left: "Alternative | None" = field(default=None, compare=False, repr=False)
@@ -191,6 +192,8 @@ class GrammarChartParser:
         self.unary = {}
         self.start_counts = Counter()
         self.start_total = 0
+        self.start_pos_counts = Counter()
+        self.root_pos_counts = Counter()
         self.rootless_training_sentences = 0
         self.multi_root_training_sentences = 0
         self.start_rules = ()
@@ -249,8 +252,11 @@ class GrammarChartParser:
                 root_symbol = category(
                     tags[root_index], sentence.dependency_relations[root_index], True
                 )
+                root_pos = tags[root_index]
                 self.start_counts[root_symbol] += 1
                 self.start_total += 1
+                self.start_pos_counts[(root_symbol, root_pos)] += 1
+                self.root_pos_counts[root_pos] += 1
             elif not roots:
                 self.rootless_training_sentences += 1
             else:
@@ -380,6 +386,22 @@ class GrammarChartParser:
         self.fitted = bool(self.rules) and bool(self.start_rules) and bool(self.reachable_rule_ids)
         return self
 
+    def _root_pos_likelihood(self, root_symbol: str, head_pos: str | None) -> float:
+        """Estimate P(head POS | sentence-root category) from training roots only."""
+        if not head_pos or self.start_total <= 0:
+            return 1.0
+        category_total = self.start_counts.get(root_symbol, 0)
+        if category_total <= 0:
+            return 1.0
+        alpha = 1.0
+        global_pos_prior = (
+            self.root_pos_counts.get(head_pos, 0) + 1.0
+        ) / (self.start_total + len(POS))
+        return (
+            self.start_pos_counts.get((root_symbol, head_pos), 0)
+            + alpha * global_pos_prior
+        ) / (category_total + alpha)
+
     def pos_candidates(self, word: str, limit: int | None = None):
         """Return every learned POS candidate unless an explicit limit is supplied.
 
@@ -478,6 +500,7 @@ class GrammarChartParser:
                                 new_id("a"), rule.lhs, start, end,
                                 child.score + self.grammar_weight * math.log(max(rule.probability, 1e-12)),
                                 rule.rule_id, left_id=child.alternative_id,
+                                pos_tag=child.pos_tag,
                                 left=child, head_index=child.head_index,
                             )
                             changed = add(item) or changed
@@ -539,6 +562,11 @@ class GrammarChartParser:
                                                 rule.rule_id, split,
                                                 left.alternative_id, right.alternative_id,
                                                 left=left, right=right,
+                                                pos_tag=(
+                                                    right.pos_tag
+                                                    if rule.head_side == "right"
+                                                    else left.pos_tag
+                                                ),
                                                 head_index=(
                                                     right.head_index
                                                     if rule.head_side == "right"
@@ -564,9 +592,15 @@ class GrammarChartParser:
                 for child in tuple(full_span.get(child_symbol, ())):
                     item = Alternative(
                         new_id("s"), START_SYMBOL, 0, n,
-                        child.score + self.grammar_weight
-                        * math.log(max(rule.probability, 1e-12)),
+                        child.score + self.grammar_weight * (
+                            math.log(max(rule.probability, 1e-12))
+                            + math.log(max(
+                                self._root_pos_likelihood(child_symbol, child.pos_tag),
+                                1e-12,
+                            ))
+                        ),
                         rule.rule_id, left_id=child.alternative_id,
+                        pos_tag=child.pos_tag,
                         left=child, head_index=child.head_index,
                     )
                     add(item)
@@ -621,11 +655,11 @@ class GrammarChartParser:
 
 
     def parse_viterbi(self, tokens: Sequence[str], pos_candidates=None) -> PackedForest:
-        """Return exact best derivations per root category/head using Viterbi charting.
+        """Return exact best derivations per category/head-index/head-POS state.
 
-        This is not a search budget or candidate truncation. For this additive
-        PCFG score, a parent only observes a child span, symbol, lexical head,
-        and score. The best derivation for each such state is therefore
+        This is not a search budget or candidate truncation. With root POS
+        likelihoods, a parent observes child span, symbol, lexical head index,
+        head POS, and score. The best derivation for each such state is therefore
         sufficient to recover the exact best parse. All lexical POS candidates,
         grammar rules, spans, splits, root categories, and head states remain
         eligible.
@@ -648,10 +682,11 @@ class GrammarChartParser:
 
         def add_best(item):
             cell = chart[(item.start, item.end)][item.symbol]
-            current = cell.get(item.head_index)
+            head_state = (item.head_index, item.pos_tag)
+            current = cell.get(head_state)
             if current is not None and item.score <= current.score:
                 return False
-            cell[item.head_index] = item
+            cell[head_state] = item
             return True
 
         def unary_close(start, end):
@@ -670,6 +705,7 @@ class GrammarChartParser:
                                 child.score + self.grammar_weight
                                 * math.log(max(rule.probability, 1e-12)),
                                 rule.rule_id, left_id=child.alternative_id,
+                                pos_tag=child.pos_tag,
                                 left=child, head_index=child.head_index,
                             )
                             changed = add_best(item) or changed
@@ -727,6 +763,11 @@ class GrammarChartParser:
                                         rule.rule_id, split,
                                         left.alternative_id, right.alternative_id,
                                         left=left, right=right,
+                                        pos_tag=(
+                                            right.pos_tag
+                                            if rule.head_side == "right"
+                                            else left.pos_tag
+                                        ),
                                         head_index=(
                                             right.head_index
                                             if rule.head_side == "right"
@@ -743,9 +784,15 @@ class GrammarChartParser:
                 for child in tuple(full_span.get(child_symbol, {}).values()):
                     root_items.append(Alternative(
                         new_id(), START_SYMBOL, 0, size,
-                        child.score + self.grammar_weight
-                        * math.log(max(rule.probability, 1e-12)),
+                        child.score + self.grammar_weight * (
+                            math.log(max(rule.probability, 1e-12))
+                            + math.log(max(
+                                self._root_pos_likelihood(child_symbol, child.pos_tag),
+                                1e-12,
+                            ))
+                        ),
                         rule.rule_id, left_id=child.alternative_id,
+                        pos_tag=child.pos_tag,
                         left=child, head_index=child.head_index,
                     ))
         root_items.sort(key=lambda item: (
@@ -795,6 +842,16 @@ class GrammarChartParser:
             "grammar_weight": self.grammar_weight,
             "function_marked_grammatical_relations": True,
             "lexical_head_propagation": True,
+            "root_head_pos_conditioning": True,
+            "root_pos_likelihood_smoothing_alpha": 1.0,
+            "root_pos_counts_by_category": {
+                category_symbol: {
+                    pos: count
+                    for (symbol, pos), count in sorted(self.start_pos_counts.items())
+                    if symbol == category_symbol
+                }
+                for category_symbol in sorted(self.start_counts)
+            },
             "lexical_pos_candidates_unpruned_by_default": True,
             "start_symbol": START_SYMBOL,
             "start_rule_count": len(self.start_rules),
