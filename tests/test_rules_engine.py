@@ -172,3 +172,35 @@ def test_household_unlock_requires_an_agent():
     """)
     result = book.plan("passable(hall, kitchen)", facts, max_states=50)
     assert result.status == "impossible"
+
+
+def test_rule_inference_has_a_hard_join_work_budget():
+    book = Rulebook(
+        "joined(X, Y) :- left(X), right(Y).",
+        max_facts=20,
+        max_rule_matches=2,
+    )
+    facts = parse_facts("left(a). left(b). right(c). right(d).")
+    with pytest.raises(BudgetExceeded, match="rule matches"):
+        book.infer(facts)
+
+
+def test_query_results_have_a_hard_match_budget():
+    book = Rulebook("closed item/1.", max_rule_matches=2)
+    facts = {("item", "a"), ("item", "b"), ("item", "c")}
+    with pytest.raises(BudgetExceeded, match="query matches"):
+        book.find("item(X)", facts)
+
+
+def test_action_matching_budget_returns_plan_budget_status():
+    book = Rulebook(
+        """
+        action spawn(X, Y) when seed(X), option(X, Y) add goal(Y).
+        """,
+        max_rule_matches=2,
+    )
+    facts = {("seed", "root")}
+    facts.update(("option", "root", f"c{i}") for i in range(5))
+    result = book.plan("goal(c4)", facts, max_states=20)
+    assert result.status == "budget"
+    assert result.states_generated == 1
