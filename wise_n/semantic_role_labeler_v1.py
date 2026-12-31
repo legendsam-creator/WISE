@@ -30,6 +30,7 @@ class RoleCandidate:
     argument_parent_pos: str = ""
     argument_parent_relation: str = ""
     argument_grandparent_relation: str = ""
+    argument_parent_children: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -97,6 +98,8 @@ def candidate_features(candidate: RoleCandidate) -> tuple[str, ...]:
     parent_pos = candidate.argument_parent_pos.upper() or "unknown"
     parent_rel = _relation_family(candidate.argument_parent_relation)
     grandparent_rel = _relation_family(candidate.argument_grandparent_relation)
+    sibling_signature = tuple(sorted(set(candidate.argument_parent_children)))
+    sibling_frame = ",".join(sibling_signature) if sibling_signature else "none"
     return (
         "bias",
         f"pred={pred}",
@@ -122,6 +125,9 @@ def candidate_features(candidate: RoleCandidate) -> tuple[str, ...]:
         f"path_parent={path_signature}|{parent_pos}|{parent_rel}",
         f"parent_rel_argpos={parent_rel}|{apos}",
         f"grandparent_parent={grandparent_rel}|{parent_rel}|{parent_pos}",
+        f"argument_parent_sibling_frame={sibling_frame}",
+        *(f"argument_parent_sibling={item}" for item in sibling_signature),
+        f"governor_frame={parent_pos}|{parent_rel}|{sibling_frame}",
     )
 
 
@@ -148,6 +154,11 @@ def _role_candidate(sentence: object, predicate: object, child: int) -> RoleCand
             if parent_valid else "",
         argument_grandparent_relation=sentence.dependency_relations[grandparent]
             if grandparent_valid else "",
+        argument_parent_children=tuple(
+            f"{_relation_family(sentence.dependency_relations[index])}|{sentence.pos[index].upper()}"
+            for index, head in enumerate(sentence.heads)
+            if head == parent and index != child
+        ) if parent_valid else (),
     )
 
 
