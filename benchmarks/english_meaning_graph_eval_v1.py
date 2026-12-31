@@ -8,6 +8,7 @@ candidate coverage and contextual sense ranking.
 from __future__ import annotations
 
 import argparse
+import gc
 import hashlib
 import json
 import resource
@@ -249,9 +250,9 @@ def _evaluate_semcor_context_model(
     graph: WordNetLexicalGraph,
     model,
     parameters: dict,
+    train_lemmas: frozenset[str],
 ) -> dict:
     test = splits["test"]
-    train_lemmas = {normalize_lemma(row.lemma) for row in splits["train"]}
     counters = Counter()
     reciprocal_ranks = []
     unseen = Counter()
@@ -439,6 +440,7 @@ def evaluate_masc(
     role_frames = PredicateRoleFrameLearner(
         min_support_documents=2, max_candidates=8
     ).fit_gold_sentences(train)
+    masc_document_split = _document_split_report(sentences)
     evidence_reasoner = UtteranceRuleReasoner()
     evidence_totals = Counter()
 
@@ -460,6 +462,11 @@ def evaluate_masc(
     unseen_gold_roles = set()
     unseen_role_candidates = set()
     per_sentence = 0
+    # The frame learner and document summaries now contain everything needed
+    # from train/validation. Release their source sentence objects before the
+    # expensive held-out graph pass.
+    del sentences, train, validation
+    gc.collect()
     for sentence in test:
         meanings = build_utterance_meaning_v2(
             sentence.text, analyzer, role_frames=role_frames,
@@ -543,7 +550,7 @@ def evaluate_masc(
     return {
         "source": "MASC-CONLL / CoNLL-2008 human annotations",
         "split_policy": "document-disjoint stable SHA-256; test split is never used for fitting",
-        "document_split": _document_split_report(sentences),
+        "document_split": masc_document_split,
         "role_frame_training": role_frames.summary(),
         "evidence_layer_audit": {
             **dict(evidence_totals),
@@ -582,11 +589,13 @@ def evaluate_masc(
     }
 
 
-def evaluate_semcor(splits: dict[str, list], graph: WordNetLexicalGraph) -> dict:
+def evaluate_semcor(
+    splits: dict[str, list],
+    graph: WordNetLexicalGraph,
+    train_lemmas: frozenset[str],
+) -> dict:
     """Evaluate contextualized WordNet gloss ranking on held-out SemCor documents."""
-    train_rows = splits["train"]
     test_rows = splits["test"]
-    train_lemmas = {normalize_lemma(item.lemma) for item in train_rows}
     counters = Counter()
     reciprocal_ranks = []
     novel = Counter()
@@ -661,14 +670,32 @@ def run(
     sense_model, sense_parameters, sense_training_report = _fit_semcor_context_model(
         semcor_splits, graph
     )
+    semcor_train_lemmas = frozenset(
+        normalize_lemma(item.lemma) for item in semcor_splits["train"]
+    )
+    semcor_document_split = semcor_model_stats["split"]
+    # The fitted model contains aggregated training statistics. Retain only
+    # held-out test examples after training and parameter selection.
+    semcor_splits["train"] = []
+    semcor_splits["dev"] = []
+    gc.collect()
+
     masc_report = evaluate_masc(
         sentences, analyzer, sense_disambiguator=sense_model,
         sense_model_parameters=sense_parameters,
     )
-    semcor_report = evaluate_semcor(semcor_splits, graph)
-    semcor_report["contextual_model"] = _evaluate_semcor_context_model(
-        semcor_splits, graph, sense_model, sense_parameters
+    del sentences, ud_sentences
+    gc.collect()
+
+    semcor_report = evaluate_semcor(
+        semcor_splits, graph, semcor_train_lemmas
     )
+    semcor_report["contextual_model"] = _evaluate_semcor_context_model(
+        semcor_splits, graph, sense_model, sense_parameters,
+        semcor_train_lemmas,
+    )
+    del semcor_splits, semcor_train_lemmas, sense_model, analyzer
+    gc.collect()
     return {
         "schema": SCHEMA,
         "resources": {
