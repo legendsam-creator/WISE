@@ -39,8 +39,8 @@ status is not `candidate`. `DocumentMeaning.executable` is always false.
 
 `benchmarks/document_meaning_eval_v1.py` accepts a JSONL test set containing
 one record per document. Every record must have a unique `document_id`,
-`split: test`, a `source`, an `annotator_id`, and an ordered
-`utterances` array. Optional gold annotations use character spans local to
+a held-out split (`dev` or `test`), a `source`, an `annotator_id`, and an
+ordered `utterances` array. Optional gold annotations use character spans local to
 each utterance:
 
 - `gold_coreference`: source span and one or more antecedent utterance/span
@@ -55,23 +55,31 @@ links, bridging/split exclusions, and speech-act accuracy. Clause metrics are ex
 source supplies no clause-relation gold labels. It exports aggregate counts
 only. GUM's RST and shallow discourse-relation layers are not yet evaluated.
 
-The GUM test-only import aligns token surfaces directly against each annotated
+The GUM importer aligns token surfaces directly against each annotated
 sentence before converting mention spans. It builds referent clusters from
 GUM's Wikification identity annotations and explicit WebAnno coreference
-relations; only earlier mentions in the same annotated cluster are gold
+relations; all earlier mentions in the same annotated cluster are gold
 antecedent candidates. This avoids treating the direction of a generic
 coreference edge as an antecedent direction, and avoids nearest-mention
 guessing. Bridging and split relations are counted separately and excluded
-from coreference scoring. Do not treat unit fixtures or
+from coreference scoring.
+
+The shared document representation now ranks up to seven antecedent
+hypotheses: five local candidates plus up to two salient earlier-paragraph
+focus candidates. Grammatical subject prominence and explicit grounding
+evidence contribute to the priority score. The score is a ranking heuristic,
+not a calibrated probability. No candidate is automatically selected, and
+unresolved references remain unresolved. Do not treat unit fixtures or
 MASC predicate/dependency labels as coreference labels.
 
 ## Human-annotated evaluation sources
 
 The paragraph/coreference evaluator uses the pinned Georgetown University
-Multilayer Corpus release `V12.2.0`, restricted to its official `test`
-partition. The loader reads the WebAnno TSV3 referent/coreference annotations
-and TEI sentence/paragraph/speech-act structure. It never uses GUM train or
-development documents.
+Multilayer Corpus release V12.2.0, evaluating its official dev and test
+partitions separately. The loader reads WebAnno TSV3 referent/coreference
+annotations and TEI sentence/paragraph/speech-act structure. GUM is never used
+to train the linguistic-transfer model; that model is trained on the pinned
+UD English Web Treebank training partition only.
 
 Only five genres with explicit CC-BY source-license statements on the GUM
 license page are included: academic articles, Wikipedia biographies, Wikimedia
@@ -79,9 +87,36 @@ interviews/news, and Wikivoyage. Courtroom documents are excluded from this
 run because the source documentation says only some courtroom oral arguments
 are public domain; this requires per-document verification. Non-commercial
 genres, including essays, fiction, and WikiHow, and Reddit data are excluded.
-The pinned V12.2.0 test partition contributes ten documents across the five
-included genres. The raw test JSONL is transient and is not uploaded; only
+Each GUM partition contributes ten documents across the five included genres.
+The raw JSONL and corpus text are transient and are not uploaded; only
 aggregate metrics are retained.
+
+### GUM results and limitations
+
+| Partition | Documents | Sentences | Paragraphs | Antecedent F1 | Precision | Recall | Gold-source coverage |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Development | 10 | 341 | 95 | 9.77% | 15.64% | 7.10% | 51.68% |
+| Test | 10 | 419 | 136 | 6.62% | 10.94% | 4.74% | 45.25% |
+
+Speech-act accuracy was 100% on development and 99.67% on test. Candidate
+generation coverage was 90.34% and 93.30%, respectively. Automatic antecedent
+selection remained zero on both partitions.
+
+The paragraph-memory change raised the test set's cross-paragraph true
+candidate links from 3 to 32 (against 1,915 gold cross-paragraph links).
+This is a meaningful recall improvement, but long-distance reference remains
+weak. The seven-candidate configuration improves test F1 over the five-candidate
+configuration, while still leaving most gold antecedents outside the candidate
+set.
+
+**Evaluation integrity:** the initial GUM test results were inspected to
+diagnose annotation-direction and cross-paragraph errors, and those findings
+informed later rules. The current test score is therefore a post-hoc diagnostic,
+not an untouched final holdout. GUM development was used for rule refinement;
+a new, license-compatible independent test corpus is still required for a
+final unbiased generalisation claim. GUM RST and shallow discourse-relation
+layers are not yet evaluated, and this benchmark does not provide clause
+attachment gold.
 
 MASC remains the source for the existing held-out sentence-level dependency
 and predicate-argument evaluation. Its current documentation marks the full
