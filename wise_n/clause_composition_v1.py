@@ -1,0 +1,256 @@
+"""Evidence-conservative clause composition for WISE meaning graphs.
+
+This stage composes predicate anchors using explicit dependency hypotheses.
+It does not claim to be a complete English parser: no clause edge is inferred
+from token proximity, and unsupported scope remains unresolved.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import replace
+from typing import Iterable
+
+from .linguistic_transfer_v17 import LinguisticTransferAnalysis
+from .utterance_meaning_v1 import (
+    MeaningEvidence,
+    ScopeOperator,
+    SemanticRelation,
+    UtteranceMeaning,
+)
+
+_SCHEMA = "WISE.ClauseComposition.v1"
+_CLAUSAL_RELATIONS = {
+    "ccomp": "complement_clause",
+    "xcomp": "open_complement",
+    "advcl": "adverbial_subordination",
+    "acl:relcl": "relative_clause",
+    "conj": "coordination",
+    "parataxis": "parataxis",
+}
+_CAUSAL = {"because"}
+_CONDITIONAL = {"if", "unless"}
+_CONCESSIVE = {"although", "though", "whereas"}
+_TEMPORAL = {"when", "whenever", "while", "after", "before", "until"}
+_MODAL_CLASS = {
+    "can": "possible",
+    "could": "possible",
+    "may": "possible",
+    "might": "possible",
+    "must": "necessary",
+}
+_NEGATORS = {"not", "n't", "never", "neither", "nor"}
+_MODALS = set(_MODAL_CLASS) | {"shall", "should", "will", "would"}
+
+
+def _stable_id(kind: str, *parts: object) -> str:
+    payload = json.dumps(
+        [kind, *parts], ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+    return f"{kind}-{hashlib.sha256(payload).hexdigest()[:20]}"
+
+
+def _marker_relation(marker: str | None) -> str:
+    value = (marker or "").casefold().strip()
+    if value in _CAUSAL:
+        return "causal"
+    if value in _CONDITIONAL:
+        return "conditional"
+    if value in _CONCESSIVE:
+        return "concessive"
+    if value in _TEMPORAL:
+        return "temporal"
+    return "adverbial_subordination"
+
+
+def _token_predicate_index(meaning: UtteranceMeaning) -> dict[tuple[int, int], str]:
+    mentions = {item.mention_id: item for item in meaning.mentions}
+    result: dict[tuple[int, int], str] = {}
+    for predicate in meaning.predicates:
+        if predicate.mention_id is None:
+            continue
+        mention = mentions.get(predicate.mention_id)
+        if mention is None:
+            continue
+        key = (mention.start, mention.end)
+        # A duplicate span is not silently resolved to one predicate.
+        if key in result and result[key] != predicate.predicate_id:
+            result.pop(key, None)
+            continue
+        result[key] = predicate.predicate_id
+    return result
+
+
+def compose_clause_graph(
+    meaning: UtteranceMeaning,
+    analysis: LinguisticTransferAnalysis,
+) -> UtteranceMeaning:
+    """Add dependency-supported clause links and explicit local scope operators.
+
+    Predicate-to-predicate edges are accepted only when the transfer analysis
+    supplies an explicit dependency hypothesis whose child and head both map
+    to predicate anchors. Negation and modality require an explicit dependency
+    attachment to a predicate (or a one-step auxiliary-to-predicate chain).
+    """
+    if analysis.text != meaning.text:
+        raise ValueError("analysis text must match meaning graph text exactly")
+
+    tokens = {item.index: item for item in analysis.tokens}
+    if len(tokens) != len(analysis.tokens):
+        raise ValueError("analysis token indices must be unique")
+    span_to_predicate = _token_predicate_index(meaning)
+    predicate_by_token: dict[int, str] = {}
+    for index, token in tokens.items():
+        predicate_id = span_to_predicate.get((int(token.start), int(token.end)))
+        if predicate_id is not None:
+            predicate_by_token[index] = predicate_id
+
+    # Resolve auxiliaries only through explicit aux/copy dependencies.
+    auxiliary_parent: dict[int, int] = {}
+    for item in analysis.arguments:
+        if item.relation.split(":", 1)[0] in {"aux", "cop"}:
+            auxiliary_parent[item.child_index] = item.head_index
+
+    def attached_predicate(head_index: int) -> str | None:
+        direct = predicate_by_token.get(head_index)
+        if direct is not None:
+            return direct
+        parent_index = auxiliary_parent.get(head_index)
+        return predicate_by_token.get(parent_index) if parent_index is not None else None
+
+    evidence = {item.evidence_id: item for item in meaning.evidence}
+    relations = {item.relation_id: item for item in meaning.relations}
+    operators = {item.operator_id: item for item in meaning.scope_operators}
+    relation_count = 0
+    scope_count = 0
+
+    for argument in analysis.arguments:
+        head = tokens.get(argument.head_index)
+        child = tokens.get(argument.child_index)
+        if head is None or child is None:
+            continue
+        relation = argument.relation.casefold()
+        base_relation = relation.split(":", 1)[0]
+        parent_predicate = attached_predicate(argument.head_index)
+
+        child_predicate = predicate_by_token.get(argument.child_index)
+        if (
+            relation in _CLAUSAL_RELATIONS
+            or base_relation in _CLAUSAL_RELATIONS
+        ) and parent_predicate and child_predicate and parent_predicate != child_predicate:
+            if relation == "acl:relcl":
+                relation_type = "relative_clause"
+                label = "relative_clause"
+            elif base_relation == "advcl":
+                relation_type = _marker_relation(argument.marker)
+                label = (argument.marker or "advcl").casefold()
+            elif base_relation == "conj":
+                relation_type = "coordination"
+                label = (argument.marker or "conj").casefold()
+            else:
+                relation_type = _CLAUSAL_RELATIONS[base_relation]
+                label = relation
+            evidence_id = _stable_id(
+                "evidence-clause", meaning.utterance_id,
+                argument.head_index, argument.child_index, relation,
+                argument.source, argument.marker,
+            )
+            evidence.setdefault(evidence_id, MeaningEvidence(
+                evidence_id=evidence_id,
+                kind="clausal_dependency",
+                value=";".join((relation, argument.marker or "no_marker")),
+                source=argument.source,
+                confidence=float(argument.confidence),
+                start=int(child.start),
+                end=int(child.end),
+                source_ref=f"{_SCHEMA}:{argument.head_index}:{argument.child_index}",
+            ))
+            relation_id = _stable_id(
+                "clause-relation", meaning.utterance_id,
+                parent_predicate, child_predicate, relation, argument.marker,
+            )
+            relations.setdefault(relation_id, SemanticRelation(
+                relation_id=relation_id,
+                source_id=parent_predicate,
+                label=label,
+                target_id=child_predicate,
+                relation_type=relation_type,
+                confidence=float(argument.confidence),
+                evidence_ids=(evidence_id,),
+            ))
+            relation_count += 1
+            continue
+
+        if parent_predicate is None:
+            continue
+        surface = child.surface.casefold().replace("’", "'")
+        is_negation = surface in _NEGATORS and (
+            base_relation == "neg" or surface in {"never", "neither", "nor"}
+        )
+        is_modal = surface in _MODALS and base_relation in {"aux", "auxpass"}
+        if not (is_negation or is_modal):
+            continue
+
+        kind = "negation" if is_negation else "modality"
+        operator_id = _stable_id(
+            "scope", meaning.utterance_id, parent_predicate,
+            kind, surface, argument.child_index, argument.head_index,
+        )
+        evidence_id = _stable_id(
+            "evidence-scope", meaning.utterance_id,
+            argument.child_index, argument.head_index, kind, surface,
+        )
+        evidence.setdefault(evidence_id, MeaningEvidence(
+            evidence_id=evidence_id,
+            kind="scope_dependency",
+            value=f"{kind}:{surface}",
+            source=argument.source,
+            confidence=float(argument.confidence),
+            start=int(child.start),
+            end=int(child.end),
+            source_ref=f"{_SCHEMA}:{argument.head_index}:{argument.child_index}",
+        ))
+        operators.setdefault(operator_id, ScopeOperator(
+            operator_id=operator_id,
+            kind=kind,
+            value=surface,
+            target_id=parent_predicate,
+            confidence=float(argument.confidence),
+            evidence_ids=(evidence_id,),
+        ))
+        scope_count += 1
+
+    negation_by_predicate: dict[str, int] = {}
+    modality_by_predicate: dict[str, list[str]] = {}
+    for operator in operators.values():
+        if operator.kind == "negation":
+            negation_by_predicate[operator.target_id] = (
+                negation_by_predicate.get(operator.target_id, 0) + 1
+            )
+        elif operator.kind == "modality":
+            modality_by_predicate.setdefault(operator.target_id, []).append(
+                operator.value.casefold()
+            )
+
+    events = []
+    for event in meaning.events:
+        polarity = event.polarity
+        modality = event.modality
+        if negation_by_predicate.get(event.predicate_id) == 1:
+            polarity = "negative"
+        modal_classes = {
+            _MODAL_CLASS[value]
+            for value in modality_by_predicate.get(event.predicate_id, ())
+            if value in _MODAL_CLASS
+        }
+        if len(modal_classes) == 1 and len(modality_by_predicate.get(event.predicate_id, ())) == 1:
+            modality = next(iter(modal_classes))
+        events.append(replace(event, polarity=polarity, modality=modality))
+
+    return replace(
+        meaning,
+        events=tuple(events),
+        relations=tuple(sorted(relations.values(), key=lambda item: item.relation_id)),
+        scope_operators=tuple(sorted(operators.values(), key=lambda item: item.operator_id)),
+        evidence=tuple(sorted(evidence.values(), key=lambda item: item.evidence_id)),
+    )
