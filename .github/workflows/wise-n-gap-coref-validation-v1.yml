@@ -1,6 +1,16 @@
 name: WISE GAP independent coreference validation
 
 on:
+  pull_request:
+    branches:
+      - research/utterance-meaning-adapter-v1
+    paths:
+      - "benchmarks/gap_coref_eval_v1.py"
+      - "tests/test_gap_coref_eval_v1.py"
+      - "wise_n/document_meaning_v1.py"
+      - "wise_n/english_meaning_graph_v2.py"
+      - "wise_n/linguistic_transfer_v17.py"
+      - ".github/workflows/wise-n-gap-coref-validation-v1.yml"
   push:
     branches:
       - research/rulebook-meaning-integration-v1
