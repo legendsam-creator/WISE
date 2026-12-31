@@ -112,6 +112,7 @@ class Evaluation:
     f1: float
     oracle_span_recall: float
     document_overlap: tuple[str, ...]
+    argument_candidate_coverage: dict
 
 class GrammarChartParser:
     schema = "WISE.GrammarChartParser.v1"
@@ -346,6 +347,10 @@ def projected_gold_spans(sentence) -> frozenset[tuple[int,int,str]]:
 
 def evaluate_projected_spans(parser: GrammarChartParser, sentences: Iterable[object]) -> Evaluation:
     count=complete=gold_n=pred_n=match=oracle=0
+    arg_gold=arg_best=arg_forest=0
+    arg_by_relation=Counter()
+    arg_best_by_relation=Counter()
+    arg_forest_by_relation=Counter()
     for sentence in sentences:
         count+=1
         forest=parser.parse(sentence.tokens)
@@ -355,8 +360,60 @@ def evaluate_projected_spans(parser: GrammarChartParser, sentences: Iterable[obj
         oracle_spans=forest.spans()
         gold_n+=len(gold); pred_n+=len(predicted)
         match+=len(gold & predicted); oracle+=len(gold & oracle_spans)
+
+        forest_phrases={(start,end) for start,end,label in oracle_spans
+                        if label in {"NP","PP","ADJP","ADVP"}}
+        best_phrases={(start,end) for start,end,label in predicted
+                      if label in {"NP","PP","ADJP","ADVP"}}
+        forest_clauses=sorted(
+            ((start,end) for start,end,label in oracle_spans if label=="S"),
+            key=lambda span:(span[1]-span[0],span[0]),
+        )
+        best_clauses=sorted(
+            ((start,end) for start,end,label in predicted if label=="S"),
+            key=lambda span:(span[1]-span[0],span[0]),
+        )
+        for predicate in getattr(sentence,"predicates",()):
+            index=predicate.token_index
+            forest_clause=next((span for span in forest_clauses
+                                if span[0] <= index < span[1]),(0,len(sentence.tokens)))
+            best_clause=next((span for span in best_clauses
+                              if span[0] <= index < span[1]),(0,len(sentence.tokens)))
+            for argument in predicate.arguments:
+                arg_gold+=1
+                relation=argument.grammatical_relation or "unknown"
+                arg_by_relation[relation]+=1
+                span=(argument.start_token,argument.end_token+1)
+                best_hit=(span in best_phrases and best_clause[0] <= span[0]
+                          and span[1] <= best_clause[1])
+                forest_hit=(span in forest_phrases and forest_clause[0] <= span[0]
+                            and span[1] <= forest_clause[1])
+                arg_best+=int(best_hit); arg_forest+=int(forest_hit)
+                arg_best_by_relation[relation]+=int(best_hit)
+                arg_forest_by_relation[relation]+=int(forest_hit)
     precision=match/pred_n if pred_n else 0.0
     recall=match/gold_n if gold_n else 0.0
     f1=2*precision*recall/(precision+recall) if precision+recall else 0.0
+    coverage={
+        "gold_argument_spans":arg_gold,
+        "best_parse_predicate_conditioned_span_hits":arg_best,
+        "packed_forest_predicate_conditioned_span_hits":arg_forest,
+        "best_parse_argument_candidate_recall":arg_best/arg_gold if arg_gold else 0.0,
+        "packed_forest_argument_candidate_recall":arg_forest/arg_gold if arg_gold else 0.0,
+        "by_grammatical_relation":{
+            relation:{
+                "gold":number,
+                "best_parse_hits":arg_best_by_relation[relation],
+                "packed_forest_hits":arg_forest_by_relation[relation],
+                "best_parse_recall":arg_best_by_relation[relation]/number if number else 0.0,
+                "packed_forest_recall":arg_forest_by_relation[relation]/number if number else 0.0,
+            } for relation,number in sorted(arg_by_relation.items())
+        },
+        "note":(
+            "A hit requires an exact gold argument span to occur as a chart phrase "
+            "inside the smallest chart clause containing its gold predicate. "
+            "This is candidate coverage, not semantic-role accuracy."
+        ),
+    }
     return Evaluation(count,complete,gold_n,pred_n,match,precision,recall,f1,
-                      oracle/gold_n if gold_n else 0.0,())
+                      oracle/gold_n if gold_n else 0.0,(),coverage)
