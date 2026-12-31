@@ -226,7 +226,7 @@ def test_meaning_graph_rejects_wrong_mention_surface_offsets():
 def test_meaning_graph_rejects_spans_beyond_utterance():
     base = _example()
     broken = replace(base.mentions[0], start=0, end=len(base.text) + 1)
-    with pytest.raises(ValueError, match="span"):
+    with pytest.raises(ValueError, match="start <= end"):
         replace(base, mentions=(broken,) + base.mentions[1:])
 
 
@@ -242,8 +242,8 @@ def test_meaning_graph_rejects_unknown_polarity_and_invalid_confidence():
 
 def test_meaning_graph_rejects_a_resolved_predicate_without_a_selected_sense():
     base = _example()
-    broken = replace(base.predicates[0], selected_sense_id=None)
     with pytest.raises(ValueError, match="resolved predicates"):
+        broken = replace(base.predicates[0], selected_sense_id=None)
         replace(base, predicates=(broken,))
 
 
