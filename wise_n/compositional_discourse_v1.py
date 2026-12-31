@@ -656,6 +656,8 @@ def _clause_links(
                             relation_name,
                             "adverbial_clause_candidate",
                             "controlled_adverbial_participle_candidate",
+                            "infinitival_complement_candidate",
+                            "adverbial_infinitive_candidate",
                             "paratactic_clause_candidate",
                             "clausal_subject_candidate",
                         }
