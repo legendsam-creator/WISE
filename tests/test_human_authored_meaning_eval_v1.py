@@ -1,6 +1,8 @@
 import json
 import pytest
 
+from wise_n.utterance_rulebook_v1 import meaning_to_rule_facts
+
 from benchmarks.human_authored_meaning_eval_v1 import (
     build_split_summary,
     load_semcor_document,
@@ -303,3 +305,26 @@ def test_masc_archive_records_undecodable_files_without_aborting_inventory(tmp_p
     assert "reason" in failure
     assert summary
 
+
+
+def test_gold_masc_role_evidence_enters_shared_reasoning_projection():
+    rows = [
+        _conll_row(1, "Ruth", "Ruth", "NNP", 2, "SBJ", args=["(ARG0*)"]),
+        _conll_row(2, "gave", "give", "VBD", 0, "ROOT", "Y", "give.01", ["*"]),
+        _conll_row(3, "Ben", "Ben", "NNP", 2, "OBJ", args=["(ARG1*)"]),
+    ]
+    sentence = parse_masc_conll08(
+        "\\n".join("\\t".join(row) for row in rows),
+        source_path="written/give-evidence.conll",
+    )[0]
+    meaning = meaning_from_gold(sentence)
+    projected = meaning_to_rule_facts(meaning)
+
+    assert len(projected.semantic_roles) == 2
+    assert all(item.evidence_ids for item in projected.semantic_roles)
+    assert all(
+        evidence.source == "MASC-CONLL/CoNLL-2008"
+        for role in projected.semantic_roles
+        for evidence in role.evidence
+    )
+    assert sum(1 for fact in projected.facts if fact[0] == "semantic_role") == 2
