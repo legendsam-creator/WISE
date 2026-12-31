@@ -556,6 +556,7 @@ def build_utterance_meaning_v2(
             confidence=None,
         )
         sense_candidates: list[MeaningCandidate] = []
+        candidate_synset_seen: set[str] = set()
         pos = _WORDNET_POS.get(token.upos)
         ranking = None
         if graph is not None and pos is not None:
