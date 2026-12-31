@@ -8,13 +8,16 @@ on:
       - ".github/workflows/wise-semantic-role-labeler-v1.yml"
       - "wise_n/semantic_role_labeler_v1.py"
       - "wise_n/semantic_role_decoder_v1.py"
+      - "wise_n/semantic_role_span_candidates_v1.py"
       - "benchmarks/evaluate_semantic_role_labeler_v1.py"
       - "benchmarks/evaluate_semantic_role_decoder_v1.py"
+      - "benchmarks/evaluate_semantic_role_span_candidates_v1.py"
       - "benchmarks/diagnose_semantic_role_senses_v1.py"
       - "benchmarks/evaluate_grammar_chart_parser_v1.py"
       - "benchmarks/human_authored_meaning_eval_v1.py"
       - "tests/test_semantic_role_labeler_v1.py"
       - "tests/test_semantic_role_decoder_v1.py"
+      - "tests/test_semantic_role_span_candidates_v1.py"
       - "requirements.txt"
   pull_request:
     branches:
@@ -55,7 +58,7 @@ jobs:
       - name: Install dependencies
         run: python -m pip install -r requirements.txt
       - name: Run focused semantic-role tests
-        run: python -m pytest -q tests/test_semantic_role_labeler_v1.py tests/test_semantic_role_decoder_v1.py
+        run: python -m pytest -q tests/test_semantic_role_labeler_v1.py tests/test_semantic_role_decoder_v1.py tests/test_semantic_role_span_candidates_v1.py
       - name: Acquire MASC-CONLL source only
         run: |
           mkdir -p "$RUNNER_TEMP/wise-role" results
@@ -76,6 +79,12 @@ jobs:
           python -m benchmarks.evaluate_semantic_role_decoder_v1 \
             --archive "$RUNNER_TEMP/wise-role/masc-conll.zip" \
             --report results/predicate-role-decoder-validation.json
+      - name: Evaluate POS-proposed predicates and generated argument spans
+        run: |
+          python -m benchmarks.evaluate_semantic_role_span_candidates_v1 \
+            --archive "$RUNNER_TEMP/wise-role/masc-conll.zip" \
+            --max-span-tokens 5 \
+            --report results/discovered-semantic-role-spans-validation.json
       - name: Diagnose predicate-sense and role confusion on validation only
         run: |
           python -m benchmarks.diagnose_semantic_role_senses_v1 \
