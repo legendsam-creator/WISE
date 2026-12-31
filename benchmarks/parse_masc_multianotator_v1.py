@@ -615,7 +615,7 @@ def _parse_iaa(files: dict[str, bytes]) -> dict:
                     }
                     if sentence_entry is not None:
                         vote.update(_sentence_index_fields(sentence_entry, item_ordinal))
-                        sentence_index_join_diagnostics["votes_with_sentence_index_record"] += 1
+                        sentence_index_join_diagnostics["votes_joined_to_sentence_index"] += 1
                     votes.append(vote)
                 seen += 1
             diagnostics["masi_rows_seen"] += seen + diagnostics["masi_rows_skipped"]
@@ -687,7 +687,7 @@ def _parse_iaa(files: dict[str, bytes]) -> dict:
                 }
                 if sentence_entry is not None:
                     vote.update(_sentence_index_fields(sentence_entry, item_ordinal))
-                    sentence_index_join_diagnostics["votes_with_sentence_index_record"] += 1
+                    sentence_index_join_diagnostics["votes_joined_to_sentence_index"] += 1
                 votes.append(vote)
         diagnostics["table_files_parsed"] += 1
 
