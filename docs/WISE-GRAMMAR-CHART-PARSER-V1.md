@@ -42,8 +42,10 @@ categories with no root prior.
   false contiguous constituents.
 - Variable-length productions are binarized with lexical-head direction
   propagated through the binary chart.
-- Lexical POS alternatives are retained; unseen forms receive bounded
-  corpus-prior POS alternatives rather than a forced single tag.
+- Lexical POS alternatives are exhaustive by default: every POS class
+  observed for a known word is retained, and unseen forms receive the full
+  corpus POS inventory as prior-weighted candidates. No implicit four/six-tag
+  truncation is applied; an explicit limit is reserved for deployment profiling.
 - Structural signatures deduplicate alternatives using a per-cell set instead
   of rescanning cell contents.
 - The research parser defaults to exhaustive chart search: no per-cell top-K
