@@ -927,17 +927,27 @@ class BridgingRelationAdapter(SparseCategoricalCorpusAdapter):
                 )
                 predicted_positive += bool(predicted_relations)
                 true_positive += bool(gold_relations and predicted_relations)
-            for relation in self._relations(item):
-                stats = per_relation.setdefault(relation, {"gold": 0, "predicted": 0, "true_positive": 0})
-                stats["gold"] += 1
-                if prediction is not None and relation in self._relations(
-                    replace(item, target=prediction)
-                ):
+            predicted_relations = (
+                self._relations(replace(item, target=prediction))
+                if prediction is not None else set()
+            )
+            for relation in gold_relations | predicted_relations:
+                stats = per_relation.setdefault(
+                    relation, {"gold": 0, "predicted": 0, "true_positive": 0}
+                )
+                if relation in gold_relations:
+                    stats["gold"] += 1
+                if relation in predicted_relations:
                     stats["predicted"] += 1
+                if relation in gold_relations and relation in predicted_relations:
                     stats["true_positive"] += 1
         return {
             "representation": model["representation"],
             "typed_relation_classes": len(model["relation_names"]),
+            "training_link_label_counts": {
+                json.loads(label): count
+                for label, count in model["link_model"]["labels"].items()
+            },
             "typed_relation_metrics": {
                 relation: {
                     **stats,
