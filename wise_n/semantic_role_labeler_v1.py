@@ -26,6 +26,7 @@ class RoleCandidate:
     token_distance: int = 0
     direction: str = "unknown"
     marker: str | None = None
+    dependency_path: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -84,6 +85,12 @@ def candidate_features(candidate: RoleCandidate) -> tuple[str, ...]:
     direction = candidate.direction.casefold()
     marker = (candidate.marker or "none").casefold()
     distance = _distance_bucket(candidate.token_distance)
+    path = candidate.dependency_path or (
+        (f"EDGE:{candidate.grammatical_relation}",)
+        if candidate.grammatical_relation else ()
+    )
+    path_signature = ">".join(path) if path else "unknown"
+    path_length = str(len(path)) if len(path) <= 3 else "long"
     return (
         "bias",
         f"pred={pred}",
@@ -94,6 +101,10 @@ def candidate_features(candidate: RoleCandidate) -> tuple[str, ...]:
         f"direction={direction}",
         f"distance={distance}",
         f"marker={marker}",
+        f"dependency_path={path_signature}",
+        f"dependency_path_length={path_length}",
+        f"dependency_path_first={path[0] if path else 'unknown'}",
+        f"dependency_path_last={path[-1] if path else 'unknown'}",
         f"pred_rel={pred}|{rel}",
         f"rel_argpos={rel}|{apos}",
         f"pred_argpos={pred}|{apos}",
@@ -108,6 +119,54 @@ def _argument_head(start: int, end: int, heads: Sequence[int]) -> int | None:
         if heads[index] < start or heads[index] > end
     ]
     return roots[0] if len(roots) == 1 else None
+
+
+def _dependency_path(
+    predicate_index: int,
+    argument_index: int,
+    heads: Sequence[int],
+    relations: Sequence[str],
+) -> tuple[str, ...]:
+    """Return a directed dependency path from predicate to argument head."""
+    def ancestors(index: int):
+        chain = []
+        seen = set()
+        current = index
+        while 0 <= current < len(heads) and current not in seen:
+            seen.add(current)
+            parent = heads[current]
+            if parent < 0 or parent >= len(heads):
+                break
+            chain.append((current, parent, str(relations[current] or "unknown")))
+            current = parent
+        return chain, current
+
+    pred_chain, pred_root = ancestors(predicate_index)
+    arg_chain, arg_root = ancestors(argument_index)
+    if pred_root != arg_root and predicate_index != argument_index:
+        return ()
+    pred_positions = {predicate_index: 0}
+    for offset, (_child, parent, _rel) in enumerate(pred_chain, start=1):
+        pred_positions[parent] = offset
+    arg_nodes = [argument_index]
+    for _child, parent, _rel in arg_chain:
+        arg_nodes.append(parent)
+    common = next((node for node in arg_nodes if node in pred_positions), None)
+    if common is None:
+        return ()
+    up_steps = []
+    current = predicate_index
+    while current != common:
+        parent = heads[current]
+        up_steps.append(f"UP:{relations[current] or 'unknown'}")
+        current = parent
+    down_steps = []
+    current = argument_index
+    while current != common:
+        parent = heads[current]
+        down_steps.append(f"DOWN:{relations[current] or 'unknown'}")
+        current = parent
+    return tuple(up_steps + list(reversed(down_steps)))
 
 
 class SemanticRoleLabeler:
@@ -156,21 +215,26 @@ class SemanticRoleLabeler:
                     child = _argument_head(
                         argument.start_token, argument.end_token, sentence.heads
                     )
-                    if child is None or sentence.heads[child] != predicate.token_index:
+                    if child is None:
                         self.unaligned_gold_arguments += 1
                         continue
                     labels_by_child[child].add(argument.role)
 
-                children = [
+                candidate_children = set(labels_by_child)
+                candidate_children.update(
                     index for index, head in enumerate(sentence.heads)
                     if head == predicate.token_index
-                ]
-                for child in children:
+                )
+                for child in sorted(candidate_children):
                     labels = labels_by_child.get(child, set())
                     if len(labels) > 1:
                         self.conflicting_gold_candidates += 1
                         continue
                     label = next(iter(labels)) if labels else NO_ROLE
+                    path = _dependency_path(
+                        predicate.token_index, child, sentence.heads,
+                        sentence.dependency_relations,
+                    )
                     candidate = RoleCandidate(
                         predicate_lemma=predicate.lemma,
                         predicate_pos=sentence.pos[predicate.token_index],
@@ -179,6 +243,7 @@ class SemanticRoleLabeler:
                         grammatical_relation=sentence.dependency_relations[child],
                         token_distance=child - predicate.token_index,
                         direction="left" if child < predicate.token_index else "right",
+                        dependency_path=path,
                     )
                     self._observe(label, candidate_features(candidate))
                     self.training_candidates += 1
@@ -237,6 +302,7 @@ class SemanticRoleLabeler:
                 token_distance=argument.child_index - argument.head_index,
                 direction="left" if argument.child_index < argument.head_index else "right",
                 marker=argument.marker,
+                dependency_path=(f"DOWN:{argument.relation}",),
             )
             output.append((
                 argument.head_index, argument.child_index, self.predict(candidate)
@@ -252,7 +318,7 @@ class SemanticRoleLabeler:
             "training_candidates": self.training_candidates,
             "role_classes": len(self.class_counts) - int(NO_ROLE in self.class_counts),
             "includes_no_role_class": NO_ROLE in self.class_counts,
-            "unaligned_gold_arguments": self.unaligned_gold_arguments,
+            "gold_arguments_without_unique_dependency_head": self.unaligned_gold_arguments,
             "conflicting_gold_candidates": self.conflicting_gold_candidates,
             "scores_calibrated": False,
             "predictions_auto_accepted": False,
