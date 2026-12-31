@@ -328,6 +328,19 @@ def test_gold_masc_role_evidence_enters_shared_reasoning_projection():
         for role in projected.semantic_roles
         for evidence in role.evidence
     )
+    gold_evidence = [
+        item for item in meaning.evidence
+        if item.source == "MASC-CONLL/CoNLL-2008"
+    ]
+    assert gold_evidence
+    assert all(
+        "give-evidence.conll" not in (item.source_ref or "")
+        for item in gold_evidence
+    )
+    assert all(
+        (item.source_ref or "").startswith("masc_gold:")
+        for item in gold_evidence
+    )
     assert sum(1 for fact in projected.facts if fact[0] == "semantic_role") == 2
 
 
