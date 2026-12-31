@@ -147,6 +147,8 @@ def score_predictions(records: Iterable[dict], predictions: dict[str, PassageAns
             for utterance in document.utterances for evidence in utterance.evidence
         }
         genre = str(record.get("genre", "unspecified"))
+        total["documents"] += 1
+        by_genre[genre]["documents"] += 1
         for question in record["questions"]:
             prediction = predictions[question["question_id"]]
             groups = (total, by_genre[genre], by_question_type[question["question_type"]])
@@ -154,11 +156,14 @@ def score_predictions(records: Iterable[dict], predictions: dict[str, PassageAns
                 counts["questions"] += 1
                 counts["answerable" if question["answerable"] else "unanswerable"] += 1
                 counts["answered" if prediction.answer is not None else "abstained"] += 1
-                statuses[prediction.status] += 1
+            statuses[prediction.status] += 1
             if prediction.answer is None:
                 if question["answerable"]:
                     for counts in groups:
                         counts["missed_answer"] += 1
+                else:
+                    for counts in groups:
+                        counts["correct_decisions"] += 1
                 continue
             valid_span = (
                 prediction.source_span is not None
@@ -182,6 +187,7 @@ def score_predictions(records: Iterable[dict], predictions: dict[str, PassageAns
             if question["answerable"] and exact:
                 for counts in groups:
                     counts["exact_correct"] += 1
+                    counts["correct_decisions"] += 1
             else:
                 for counts in groups:
                     counts["wrong_answer"] += 1
