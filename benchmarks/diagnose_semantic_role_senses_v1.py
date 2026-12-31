@@ -9,7 +9,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from benchmarks.evaluate_grammar_chart_parser_v1 import load_archive
 from wise_n.semantic_role_labeler_v1 import (
-    NO_ROLE, SemanticRoleLabeler, _argument_head, _role_candidate,
+    NO_ROLE, RoleCandidate, SemanticRoleLabeler, _argument_head, _dependency_path,
 )
 
 
@@ -153,8 +153,18 @@ def diagnose(train, validation):
                     counts["conflicting_candidates_skipped"] += 1
                     continue
                 gold = next(iter(labels)) if labels else NO_ROLE
-                candidate = _role_candidate(row, pred, child)
-                path = candidate.dependency_path
+                path = _dependency_path(pred.token_index, child, row.heads,
+                                         row.dependency_relations)
+                candidate = RoleCandidate(
+                    predicate_lemma=pred.lemma,
+                    predicate_pos=row.pos[pred.token_index],
+                    argument_lemma=row.tokens[child].casefold(),
+                    argument_pos=row.pos[child],
+                    grammatical_relation=row.dependency_relations[child],
+                    token_distance=child - pred.token_index,
+                    direction="left" if child < pred.token_index else "right",
+                    dependency_path=path,
+                )
                 predicted = model.predict(candidate).top_role
                 pair = f"{gold}->{predicted}"
                 role_confusion[gold][predicted] += 1

@@ -3,7 +3,7 @@ from dataclasses import dataclass
 import pytest
 
 from wise_n.semantic_role_labeler_v1 import (
-    NO_ROLE, RoleCandidate, SemanticRoleLabeler, candidate_features,
+    NO_ROLE, RoleCandidate, SemanticRoleLabeler,
 )
 
 
@@ -87,26 +87,3 @@ def test_prediction_is_ranked_and_explicitly_uncalibrated():
     assert prediction.score_kind == "uncalibrated_softmax"
     assert prediction.status == "role_candidate"
     assert 0.0 <= prediction.score <= 1.0
-
-
-def test_candidate_features_encode_nominal_governor_context():
-    candidate = RoleCandidate(
-        predicate_lemma="support",
-        predicate_pos="VERB",
-        argument_lemma="programme",
-        argument_pos="NOUN",
-        grammatical_relation="nmod",
-        dependency_path=("DOWN:NMOD",),
-        argument_parent_pos="NOUN",
-        argument_parent_relation="nsubj",
-        argument_grandparent_relation="root",
-        argument_parent_children=("object|NOUN", "subject|PROPN"),
-    )
-    features = set(candidate_features(candidate))
-    assert "argument_parent_pos=NOUN" in features
-    assert "argument_parent_relation=subject" in features
-    assert "argument_grandparent_relation=root" in features
-    assert "path_parent=DOWN:NMOD|NOUN|subject" in features
-    assert "argument_parent_sibling=object|NOUN" in features
-    assert "argument_parent_sibling=subject|PROPN" in features
-    assert "governor_frame=NOUN|subject|object|NOUN,subject|PROPN" in features
