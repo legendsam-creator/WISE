@@ -126,7 +126,7 @@ def _model_candidate_links(text: str, analyzer: EnglishLinguisticTransfer,
 
 
 def evaluate(records: Iterable[dict],
-             candidate_provider: Callable[[str, str], Iterable[tuple[int, int, int, int, int]]]) -> dict:
+             candidate_provider: Callable[[str, str], dict]) -> dict:
     predicted_pairs: set[tuple[str, str]] = set()
     gold_pairs: set[tuple[str, str]] = set()
     ranked_gold_hits: dict[int, set[tuple[str, str]]] = {
