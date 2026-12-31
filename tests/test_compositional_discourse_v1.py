@@ -1163,17 +1163,17 @@ def test_event_span_alignment_recovers_unique_verbal_lemma_after_span_mismatch()
 
 
 def test_coordination_does_not_cross_a_subordinator_after_the_coordinator():
-    text = "They stopped taking classes and when immersed, they moved."
+    text = "They stopped taking classes and when the group was immersed, they moved."
     meaning = _meaning(
         "u-coordination-subordinator-after-marker",
         text,
         unresolved_mentions=(("m-classes-cross", "classes"),
-                             ("m-setting-cross", "immersed")),
+                             ("m-group-cross", "group")),
         event_specs=(
             ("e-taking-cross", "take", "taking",
              (("m-classes-cross", "obj"),), "asserted"),
             ("e-immerse-cross", "immerse", "immersed",
-             (("m-setting-cross", "nsubj"),), "asserted"),
+             (("m-group-cross", "nsubj"),), "asserted"),
         ),
     )
     document = compose_document([meaning], token_sequences=[_tokens(text)])
