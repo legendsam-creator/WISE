@@ -220,3 +220,37 @@ def test_multiple_nested_annotation_slots_share_one_occurrence_and_source_anchor
     assert result["diagnostics"]["outer_occurrences_seen"] == 1
     assert result["diagnostics"]["occurrences_with_character_span"] == 1
     assert {v["source_document_ref"] for v in votes} == {votes[0]["source_document_ref"]}
+
+
+def test_scalar_values_nested_in_grapheme_value_nodes_are_decoded_and_classified():
+    xml = b'''<graph>
+      <node id="n-value-node"><fs>
+        <f name="orig-start"><string>310</string></f>
+        <f name="orig-end"><string>315</string></f>
+        <f name="orig-text-location"><fs>
+          <f name="path"><string>source/original-doc.txt</string></f>
+        </fs></f>
+        <f name="annotation0"><fs>
+          <f name="annotator"><string>107</string></f>
+          <f name="sense"><string>6</string></f>
+        </fs></f>
+      </fs></node>
+    </graph>'''
+    result = parser.parse_graf_wordnet_xml(
+        xml, source_path="masc_wordsense/data/Full_set/round3/try-v-wn.xml"
+    )
+    assert len(result["judgments"]) == 1
+    vote = result["judgments"][0]
+    assert vote["annotator_id"] == "107"
+    assert vote["raw_sense_value"] == "6"
+    assert vote["label_kind"] == "wordnet_sense"
+    assert (vote["start"], vote["end"]) == (310, 315)
+    assert result["diagnostics"]["occurrences_with_source_path"] == 1
+
+
+def test_explicit_non_sense_responses_are_not_wordnet_senses():
+    assert parser._label_kind("No senses is appropriate") == "explicit_no_sense"
+    assert parser._label_kind("Wrong part of speech") == "explicit_wrong_pos"
+    assert parser._label_kind("Not enough context is available") == "explicit_insufficient_context"
+    assert parser._label_kind("Glob") == "collocation"
+    assert parser._label_kind("6") == "wordnet_sense"
