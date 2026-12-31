@@ -1,6 +1,11 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
+import pytest
+
 from wise_n.english_meaning_graph_v2 import (
+    _enforce_predicted_graph_evidence_contract,
     PredicateRoleFrameLearner,
     _transfer_upos_to_penn,
     _synset_lineage,
@@ -636,3 +641,129 @@ def test_semcor_evidence_fingerprint_changes_when_scoring_parameters_change():
     )
     assert first_ref != second_ref
     assert first_ref == repeated_ref
+
+
+def test_predicted_graph_evidence_contract_accepts_a_clean_candidate_graph():
+    from wise_n.utterance_rulebook_v1 import UtteranceRuleReasoner
+
+    meaning = build_utterance_meaning_v2(
+        "Nora repairs engine", _analyzer(_graph())
+    )
+    reasoning = UtteranceRuleReasoner().reason(meaning)
+
+    _enforce_predicted_graph_evidence_contract(meaning, reasoning)
+
+
+def test_predicted_graph_evidence_contract_rejects_orphan_evidence():
+    from wise_n.utterance_meaning_v1 import MeaningEvidence
+    from wise_n.utterance_rulebook_v1 import UtteranceRuleReasoner
+
+    meaning = build_utterance_meaning_v2(
+        "Nora repairs engine", _analyzer(_graph())
+    )
+    broken = replace(
+        meaning,
+        evidence=meaning.evidence + (
+            MeaningEvidence(
+                "ev-orphan-contract-test",
+                "unattached_candidate_support",
+                "unused candidate source",
+                "test_fixture",
+            ),
+        ),
+    )
+    reasoning = UtteranceRuleReasoner().reason(broken)
+
+    with pytest.raises(RuntimeError, match="orphan_evidence_kinds"):
+        _enforce_predicted_graph_evidence_contract(broken, reasoning)
+
+
+def test_predicted_graph_evidence_contract_rejects_relations_without_evidence():
+    from wise_n.utterance_meaning_v1 import (
+        EntityNode,
+        SemanticRelation,
+        UtteranceMeaning,
+    )
+    from wise_n.utterance_rulebook_v1 import UtteranceRuleReasoner
+
+    meaning = UtteranceMeaning(
+        utterance_id="relation-without-evidence",
+        text="Alpha beta",
+        entities=(
+            EntityNode("entity-alpha", "Alpha"),
+            EntityNode("entity-beta", "beta"),
+        ),
+        relations=(
+            SemanticRelation(
+                relation_id="relation-alpha-beta",
+                source_id="entity-alpha",
+                label="associated_with",
+                target_id="entity-beta",
+                relation_type="semantic_relation",
+                claim_status="hypothesized",
+            ),
+        ),
+    )
+    reasoning = UtteranceRuleReasoner().reason(meaning)
+
+    with pytest.raises(RuntimeError, match="relations_without_source_evidence"):
+        _enforce_predicted_graph_evidence_contract(meaning, reasoning)
+
+
+def test_predicted_graph_evidence_contract_rejects_promoted_unreviewed_roles():
+    from wise_n.utterance_meaning_v1 import (
+        EventFrame,
+        MeaningEvidence,
+        MeaningMention,
+        PredicateNode,
+        RoleAssignment,
+        UtteranceMeaning,
+    )
+    from wise_n.utterance_rulebook_v1 import UtteranceRuleReasoner
+
+    meaning = UtteranceMeaning(
+        utterance_id="role-promotion-contract",
+        text="Ruth",
+        mentions=(
+            MeaningMention(
+                "mention-ruth-contract",
+                "Ruth",
+                0,
+                4,
+                evidence_ids=("ev-role-contract",),
+            ),
+        ),
+        predicates=(PredicateNode("predicate-give-contract", "give"),),
+        events=(
+            EventFrame(
+                event_id="event-give-contract",
+                predicate_id="predicate-give-contract",
+                participants=(
+                    RoleAssignment(
+                        mention_id="mention-ruth-contract",
+                        semantic_role="giver",
+                        grammatical_role="nsubj",
+                        evidence_ids=("ev-role-contract",),
+                    ),
+                ),
+                status="selected",
+                claim_status="asserted",
+                evidence_ids=("ev-event-contract",),
+            ),
+        ),
+        evidence=(
+            MeaningEvidence(
+                "ev-role-contract", "human_role_review",
+                "Ruth is giver", "reviewer",
+            ),
+            MeaningEvidence(
+                "ev-event-contract", "human_event_review",
+                "give event is asserted", "reviewer",
+            ),
+        ),
+    )
+    reasoning = UtteranceRuleReasoner().reason(meaning)
+    assert len(reasoning.semantic_roles) == 1
+
+    with pytest.raises(RuntimeError, match="unreviewed_semantic_roles_promoted"):
+        _enforce_predicted_graph_evidence_contract(meaning, reasoning)
