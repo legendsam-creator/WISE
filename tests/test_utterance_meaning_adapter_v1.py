@@ -599,10 +599,11 @@ def test_role_hypotheses_reach_reasoner_as_candidates_not_asserted_facts():
     meaning = adapt_prepared_sentence(prepared)
     result = UtteranceRuleReasoner().reason(meaning)
 
+    role_relation_ids = {item.relation_id for item in meaning.relations}
     role_candidates = {
         item.label for item in result.candidate_claims
         if item.kind == "semantic_relation"
-        and item.source_id == meaning.relations[0].relation_id
+        and item.source_id in role_relation_ids
     }
     assert role_candidates == {
         "role_candidate:location", "role_candidate:time"
