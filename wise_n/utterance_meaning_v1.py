@@ -116,6 +116,7 @@ class MeaningCandidate:
     kind: str
     source: str
     confidence: float | None = None
+    evidence_ids: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         for field_name in ("candidate_id", "label", "kind", "source"):
@@ -123,6 +124,9 @@ class MeaningCandidate:
                 self, field_name, _text(getattr(self, field_name), f"candidate.{field_name}")
             )
         _confidence(self.confidence, "candidate.confidence")
+        object.__setattr__(
+            self, "evidence_ids", _strings(self.evidence_ids, "candidate.evidence_id")
+        )
 
 
 @dataclass(frozen=True)
@@ -484,6 +488,11 @@ class UtteranceMeaning:
             if item.entity_id is not None and item.entity_id not in entities:
                 raise ValueError(f"mention {item.mention_id} references a missing entity")
             check_evidence_refs(f"mention {item.mention_id}", item.evidence_ids)
+            for candidate in item.candidates:
+                check_evidence_refs(
+                    f"mention candidate {candidate.candidate_id}",
+                    candidate.evidence_ids,
+                )
         for item in self.entities:
             check_evidence_refs(f"entity {item.entity_id}", item.evidence_ids)
         for item in self.predicates:
@@ -494,6 +503,11 @@ class UtteranceMeaning:
                 if mention.mention_type != "predicate":
                     raise ValueError("predicate mention references must have mention_type='predicate'")
             check_evidence_refs(f"predicate {item.predicate_id}", item.evidence_ids)
+            for candidate in item.sense_candidates:
+                check_evidence_refs(
+                    f"predicate sense candidate {candidate.candidate_id}",
+                    candidate.evidence_ids,
+                )
         for item in self.events:
             if item.predicate_id not in predicates:
                 raise ValueError(f"event {item.event_id} references a missing predicate")
