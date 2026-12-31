@@ -201,3 +201,62 @@ def test_evaluation_counts_top_k_pruning_and_budget_exhaustion_separately():
     result = evaluate_projected_spans(parser, heldout)
     assert result.top_k_pruned_sentences == 1
     assert result.budget_exhausted_sentences == 0
+
+
+
+def test_chart_preserves_clause_functions_and_lexical_head_indices():
+    training = [
+        _sentence(
+            "control-train",
+            ["The", "pilot", "planned", "to", "land", "."],
+            ["DT", "NN", "VBD", "TO", "VB", "."],
+            [1, 2, -1, 4, 2, 2],
+            ["det", "nsubj", "root", "mark", "xcomp", "punct"],
+        ),
+    ]
+    parser = GrammarChartParser(top_k=32, max_chart_items=20_000).fit(training)
+
+    assert any(rule.lhs == "S|xcomp" for rule in parser.rules)
+    assert any(
+        "S|xcomp" in rule.rhs for rule in parser.rules
+    )
+    forest = parser.parse(training[0].tokens)
+    assert forest.complete
+
+    xcomp_nodes = [
+        item for item in forest.alternatives
+        if item.symbol == "S|xcomp" and item.head_index == 4
+    ]
+    assert xcomp_nodes
+
+    parent_edges = [
+        (parent, child)
+        for parent in forest.alternatives
+        for child in (parent.left, parent.right)
+        if child is not None and child.symbol == "S|xcomp"
+    ]
+    assert parent_edges
+    assert all(parent.head_index == 2 for parent, _child in parent_edges)
+    assert all(child.head_index == 4 for _parent, child in parent_edges)
+
+
+def test_chart_retains_relative_clause_and_adverbial_function_labels():
+    sentence = _sentence(
+        "relative-advcl-train",
+        ["The", "pilot", "who", "arrived", "because", "Ben", "called", "waved", "."],
+        ["DT", "NN", "WP", "VBD", "IN", "NNP", "VBD", "VBD", "."],
+        [1, 7, 3, 1, 6, 6, 3, -1, 7],
+        ["det", "nsubj", "nsubj", "acl:relcl", "mark", "nsubj",
+         "advcl", "root", "punct"],
+    )
+    parser = GrammarChartParser(top_k=32, max_chart_items=30_000).fit([sentence])
+
+    assert any(rule.lhs == "S|acl:relcl" for rule in parser.rules)
+    assert any(rule.lhs == "S|advcl" for rule in parser.rules)
+    forest = parser.parse(sentence.tokens)
+    assert forest.complete
+    assert any(item.symbol == "S|acl:relcl" for item in forest.alternatives)
+    assert any(item.symbol == "S|advcl" for item in forest.alternatives)
+    # Public phrase-span evaluation strips function suffixes but the packed
+    # forest itself retains them for grammar-driven semantic composition.
+    assert any(label == "S" for _start, _end, label in forest.spans())
