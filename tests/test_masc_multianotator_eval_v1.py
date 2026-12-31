@@ -401,6 +401,13 @@ def test_inspector_checks_sentence_index_and_agreement_table_row_compatibility()
     report = inspector.inspect_archive(str(archive_path))
     pairing = report["sentence_index_pairings"][0]
     assert pairing["status"] == "row_count_matches_with_possible_annotator_header"
+    segmentation_pairing = report["fullset_sentence_segmentation_pairings"][0]
+    assert segmentation_pairing["fullset_text_rows"] == 3
+    assert segmentation_pairing["sentence_xml_node_count"] == 3
+    assert segmentation_pairing["sentence_xml_source_span_count"] == 3
+    assert segmentation_pairing["wordnet_xml_target_node_count"] == 1
+    assert segmentation_pairing["wordnet_xml_source_span_count"] == 1
+    assert segmentation_pairing["status"] == "row_count_matches_sentence_nodes"
     assert pairing["sentence_index_rows"] == 2
     assert pairing["agreement_table_rows"] == 3
 
@@ -659,6 +666,14 @@ def test_inspector_compares_iaa_sentence_rows_with_fullset_source_corpus_private
                 "A second context.\n"
                 "A second context.\n"
             ),
+        )
+        archive.writestr(
+            "MASC/masc_wordsense/data/Full_set/round3/try-v/try-v-s.xml",
+            b'''<graph>
+              <node id="s1"><fs><f name="path" value="source-a.txt"/><f name="orig-start" value="0"/><f name="orig-end" value="18"/></fs></node>
+              <node id="s2"><fs><f name="path" value="source-a.txt"/><f name="orig-start" value="19"/><f name="orig-end" value="36"/></fs></node>
+              <node id="s3"><fs><f name="path" value="source-b.txt"/><f name="orig-start" value="0"/><f name="orig-end" value="17"/></fs></node>
+            </graph>''',
         )
         archive.writestr(
             "MASC/masc_wordsense/data/Full_set/round3/try-v/try-v-wn.xml",
