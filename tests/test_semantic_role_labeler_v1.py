@@ -1,0 +1,85 @@
+from dataclasses import dataclass
+
+import pytest
+
+from wise_n.semantic_role_labeler_v1 import (
+    NO_ROLE, RoleCandidate, SemanticRoleLabeler,
+)
+
+
+@dataclass(frozen=True)
+class Argument:
+    role: str
+    start_token: int
+    end_token: int
+
+
+@dataclass(frozen=True)
+class Predicate:
+    token_index: int
+    lemma: str
+    arguments: tuple[Argument, ...]
+
+
+@dataclass(frozen=True)
+class Sentence:
+    document_id: str
+    split: str
+    tokens: tuple[str, ...]
+    pos: tuple[str, ...]
+    heads: tuple[int, ...]
+    dependency_relations: tuple[str, ...]
+    predicates: tuple[Predicate, ...]
+
+
+def _row(doc, split, tokens, pos, heads, rels, pred, args):
+    return Sentence(
+        doc, split, tuple(tokens), tuple(pos), tuple(heads), tuple(rels),
+        (Predicate(pred, tokens[pred].casefold(), tuple(
+            Argument(role, start, end) for role, start, end in args
+        )),),
+    )
+
+
+def test_role_labeler_learns_role_contrasts_and_no_role_candidates():
+    train = [
+        _row("train-a", "train", ["Ruth", "gave", "Ben", "book"],
+             ["PROPN", "VERB", "PROPN", "NOUN"], (1, -1, 1, 1),
+             ("nsubj", "iobj", "obj"), 1,
+             [("ARG0", 0, 0), ("ARG2", 2, 2), ("ARG1", 3, 3)]),
+        _row("train-b", "train", ["Maya", "gave", "Lee", "parcel"],
+             ["PROPN", "VERB", "PROPN", "NOUN"], (1, -1, 1, 1),
+             ("nsubj", "iobj", "obj"), 1,
+             [("ARG0", 0, 0), ("ARG2", 2, 2), ("ARG1", 3, 3)]),
+    ]
+    model = SemanticRoleLabeler().fit(train)
+
+    assert model.predict(RoleCandidate("give", "VERB", "ruth", "PROPN", "nsubj", -1, "left")).top_role == "ARG0"
+    assert model.predict(RoleCandidate("give", "VERB", "ben", "PROPN", "iobj", 1, "right")).top_role == "ARG2"
+    assert model.predict(RoleCandidate("give", "VERB", "book", "NOUN", "obj", 2, "right")).top_role == "ARG1"
+    assert model.summary()["includes_no_role_class"] is True
+    assert model.summary()["predictions_auto_accepted"] is False
+
+
+def test_role_labeler_rejects_validation_or_test_training_rows():
+    with pytest.raises(ValueError, match="training-split"):
+        SemanticRoleLabeler().fit([
+            _row("validation-a", "validation", ["Ruth", "gave", "Ben"],
+                 ["PROPN", "VERB", "PROPN"], (1, -1, 1),
+                 ("nsubj", "iobj"), 1, [("ARG0", 0, 0), ("ARG2", 2, 2)])
+        ])
+
+
+def test_prediction_is_ranked_and_explicitly_uncalibrated():
+    train = [
+        _row("train-a", "train", ["Ruth", "gave", "Ben"],
+             ["PROPN", "VERB", "PROPN"], (1, -1, 1),
+             ("nsubj", "iobj"), 1, [("ARG0", 0, 0), ("ARG2", 2, 2)])
+    ]
+    prediction = SemanticRoleLabeler().fit(train).predict(
+        RoleCandidate("give", "VERB", "ruth", "PROPN", "nsubj", -1, "left")
+    )
+    assert prediction.ranked_roles
+    assert prediction.score_kind == "uncalibrated_softmax"
+    assert prediction.status == "role_candidate"
+    assert 0.0 <= prediction.score <= 1.0
