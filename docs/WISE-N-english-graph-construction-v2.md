@@ -26,13 +26,13 @@ meaning = build_utterance_meaning_v2(
 )
 ```
 
-The function returns the existing `WISE.UtteranceMeaning.v1` contract. The implementation is in `wise_n/english_meaning_graph_v2.py`.
+The function returns the existing `WISE.UtteranceMeaning.v1` contract. The implementation is in `wise_n/english_meaning_graph_v2.py`. When a SemCor-trained `SparseSenseDisambiguator` and development-selected parameters are supplied, it adds contextual sense candidates without selecting one.
 
 ## 2. Graph construction stages
 
 1. **Token and morphology evidence.** Each supported content token retains its exact source span, surface form, lemma hypothesis, POS hypothesis and morphology evidence from `EnglishLinguisticTransfer`. If morphology is ambiguous, the analyzer preserves the surface form.
 2. **Lexical sense candidates.** Open English WordNet supplies POS-compatible synsets and gloss/context-overlap rankings. All candidate senses remain visible. Gloss overlap is not treated as calibrated probability and does not select a sense.
-3. **Lexical relation candidates.** Synset/sense relations such as hypernymy and other OEWN edges are projected as `SemanticRelation` candidates with source-version and edge provenance. The link from a word occurrence to a possible synset is itself marked `hypothesized`.
+3. **Lexical relation candidates.** Synset/sense relations such as hypernymy and other OEWN edges are projected as `SemanticRelation` candidates with source-version and edge provenance. The link from a word occurrence to a possible synset is itself marked `hypothesized`. A trained SemCor `SparseSenseDisambiguator` can add a second contextual ranking with independent evidence IDs; its per-lemma sparse log-odds scores are recorded as raw ranking evidence, not calibrated probabilities.
 4. **Predicate and event anchors.** VERB tokens become predicate anchors. Copular constructions are anchored on their predicative noun/adjective complement while the AUX head supplies local tense/scope evidence. One event candidate is built per supported predicate head.
 5. **Grammatical argument hypotheses.** Subject, object and oblique attachments come from the bounded transfer analyzer. The grammatical dependency label is stored separately from semantic roles. Copular attributes and coordination hypotheses retain their source labels.
 6. **Predicate-specific role proposals.** A `PredicateRoleFrameLearner` can learn roleset-specific labels from the MASC training split. It keys evidence by predicate lemma, dependency relation and participant POS, and requires support across multiple documents. It does not equate PropBank `ARG0` with agent or `ARG1` with patient.
@@ -64,10 +64,10 @@ The independent OEWN role-link path is separate. Its coarse candidate labels (ag
 The new benchmark `benchmarks/english_meaning_graph_eval_v1.py` reads three temporary, pinned sources:
 
 - **MASC-CONLL / CoNLL-2008:** human-annotated predicate anchors, argument spans, syntactic dependency labels and predicate-specific PropBank/NomBank role labels. A stable SHA-256 split assigns whole source documents to 70% train, 15% validation and 15% test. The role-frame learner sees the training documents only. Test metrics separately report predicate anchors, argument attachment and exact predicate-specific role-candidate coverage.
-- **SemCor / Global WordNet reannotation:** lexical-sense labels only. Whole Brown documents are split independently. The benchmark measures contextual OEWN candidate coverage, top-1 gloss-overlap accuracy and MRR, including lemmas absent from SemCor training documents. These labels are never reported as semantic-role gold.
+- **SemCor / Global WordNet reannotation:** lexical-sense labels only. Whole Brown documents are split independently. The benchmark fits WISE's sparse contextual sense model on SemCor training documents, selects a small set of parameters on development documents, and tests on untouched documents. It reports candidate coverage, top-1 accuracy, MRR, abstention and unseen-lemma performance separately from the OEWN gloss-overlap baseline. These labels are never reported as semantic-role gold.
 - **Universal Dependencies English Web Treebank:** the pinned training split fits morphology, POS and predicate-argument transfer patterns. MASC and SemCor test examples do not train the analyzer.
 
-The benchmark reports precision, recall, F1, coverage and resource usage. It also reports unseen predicate-lemma abstention rather than filling missing frames with guesses. Corpus sentences, full document IDs and annotation files are not committed or uploaded. CI artifacts contain aggregate metrics, hashes, archive inventories and opaque counts only.
+The benchmark reports precision, recall, F1, coverage and resource usage. It also reports unseen predicate-lemma abstention rather than filling missing frames with guesses. On the MASC graph-construction test, the SemCor-trained lexical model may contribute only sense candidates; it never sees MASC gold roles or MASC test annotations. Corpus sentences, full document IDs and annotation files are not committed or uploaded. CI artifacts contain aggregate metrics, hashes, archive inventories and opaque counts only.
 
 ## 6. What the evaluation does and does not show
 
@@ -81,7 +81,7 @@ The test set is not used to set training rules. The benchmark is a realistic, fi
 - Entity spans are currently token-level hypotheses, not full noun-phrase or named-entity resolution.
 - Pronoun/coreference and cross-sentence discourse linking are not solved.
 - Multiword predicates, idioms, ellipsis, questions, coordination and subordination need broader source-backed annotation and separate evaluation slices.
-- WordNet gloss overlap is a transparent baseline; the candidate-ranking scores are not calibrated probabilities.
+- WordNet gloss overlap and sparse contextual scores are candidate-ranking signals, not calibrated probabilities. The contextual model cannot choose a sense for a lemma with no training sense counts; the builder preserves its abstention and keeps WordNet evidence separate.
 - The PropBank frame memory abstains on unseen predicate lemmas. A safe zero-shot semantic-role generalizer remains an open research objective.
 - Local scope rules do not resolve quantifier scope or long-distance negation.
 - MASC annotation rights and underlying text rights must be reviewed separately before any redistribution. The current CI workflow fetches data transiently and publishes aggregate metrics only.
