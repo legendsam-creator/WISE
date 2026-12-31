@@ -824,13 +824,15 @@ def test_duplicate_gloss_is_counted_as_ambiguous_not_mapped():
 
 def test_sentence_index_join_rejects_nonsequential_item_ids():
     files = {
-        "masc_wordsense/data/IAA/round3/README.data.round3": b"annotators: 107, 108\\n",
-        "masc_wordsense/data/IAA/round3/try-v.txt": (
-            b"107\\t108\\n10\\t1\\t2\\n30\\t2\\t1\\n"
-        ),
-        "masc_wordsense/data/IAA/round3/round3-try-v-sentences.txt": (
-            b"first context\\nsecond context\\n"
-        ),
+        "masc_wordsense/data/IAA/round3/README.data.round3": b"""annotators: 107, 108
+""",
+        "masc_wordsense/data/IAA/round3/try-v.txt": b"""107 108
+10 1 2
+30 2 1
+""",
+        "masc_wordsense/data/IAA/round3/round3-try-v-sentences.txt": b"""first context
+second context
+""",
     }
     result = parser._parse_iaa(files)
     diagnostics = result["sentence_index_diagnostics"]
@@ -841,8 +843,12 @@ def test_sentence_index_join_rejects_nonsequential_item_ids():
 
 def test_sentence_index_join_rejects_blank_context_rows():
     files = {
-        "masc_wordsense/data/IAA/round3/README.data.round3": b"annotators: 107, 108\\n",
-        "masc_wordsense/data/IAA/round3/try-v.txt": b"107\\t108\\n1\\t2\\n2\\t1\\n",
+        "masc_wordsense/data/IAA/round3/README.data.round3": b"""annotators: 107, 108
+""",
+        "masc_wordsense/data/IAA/round3/try-v.txt": b"""107 108
+1 2
+2 1
+""",
         "masc_wordsense/data/IAA/round3/round3-try-v-sentences.txt": (
             b"""first context
 
