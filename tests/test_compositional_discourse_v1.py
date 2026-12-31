@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from dataclasses import replace
 
-from wise_n.compositional_discourse_v1 import compose_document
+from wise_n.compositional_discourse_v1 import _event_token_map, compose_document
 from wise_n.linguistic_transfer_v17 import TransferToken
 from wise_n.utterance_meaning_v1 import (
     EntityNode,
@@ -1120,3 +1120,42 @@ def test_reduced_relative_uses_matrix_nominal_head_when_subject_projection_is_no
         and item.target_event_id == "e-underlie-nonlocal"
         for item in document.clause_links
     )
+
+
+
+def test_event_span_alignment_recovers_unique_verbal_lemma_after_span_mismatch():
+    text = "The team may investigate."
+    meaning = _meaning(
+        "u-event-span-recovery",
+        text,
+        event_specs=(
+            ("e-investigate-recovery", "investigate", "investigate", (), "asserted"),
+        ),
+    )
+    predicate = meaning.predicates[0]
+    predicate_mention = next(
+        item for item in meaning.mentions
+        if item.mention_id == predicate.mention_id
+    )
+    shifted = replace(
+        predicate_mention,
+        surface="The",
+        start=0,
+        end=3,
+    )
+    meaning = replace(
+        meaning,
+        mentions=tuple(
+            shifted if item.mention_id == shifted.mention_id else item
+            for item in meaning.mentions
+        ),
+    )
+    tokens = tuple(
+        replace(token, upos="VERB", lemma="investigate")
+        if token.surface == "investigate" else token
+        for token in _tokens(text)
+    )
+
+    mapped = _event_token_map(meaning, tokens)
+
+    assert mapped["e-investigate-recovery"].surface == "investigate"
