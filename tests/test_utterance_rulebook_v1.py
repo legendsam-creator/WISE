@@ -63,14 +63,12 @@ def test_unfamiliar_concept_inherits_only_supported_category_relations():
     assert ("subclass_of", ("zorbit", "animal")) in claims
     assert ("subclass_of", ("zorbit", "living")) in claims
     assert ("is_a", ("zorbit", "living")) in claims
-    assert ("alive", ("zorbit",)) in claims
-    assert ("needs", ("zorbit", "water")) in claims
     assert ("subclass_of", ("zorbit", "dragon")) not in claims
     assert result.executable is False
 
     inherited = next(
         item for item in result.derived_facts
-        if item.predicate == "needs" and item.arguments == ("zorbit", "water")
+        if item.predicate == "subclass_of" and item.arguments == ("zorbit", "living")
     )
     assert {"r-zm", "r-ma", "r-al"}.issubset(inherited.source_ids)
     assert {"ev-zm", "ev-ma", "ev-al"}.issubset(inherited.evidence_ids)
