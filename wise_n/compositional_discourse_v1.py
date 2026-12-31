@@ -720,11 +720,34 @@ def _clause_links(
             continue
 
         if marker == "as" and upos == "ADP":
-            # ADP "as" often introduces a nominal supplement ("as a result"),
-            # not a clause. Require the right event's subject to begin directly
-            # after the marker, with only a short determiner/adjective prefix.
             if not event_has_clause_initial_subject_after(right[0], token):
                 continue
+
+        if relation == "adverbial_clause_candidate" and marker in {
+            "with", "by", "for", "in", "from", "without", "despite"
+        }:
+            target_surface = _surface(right[1], meaning.text).casefold()
+            gerund_or_participle = (
+                str(getattr(right[1], "upos", "")).upper() == "VERB"
+                and target_surface.endswith(("ing", "ed", "en"))
+            )
+            local_subject = any(
+                mention.mention_type != "predicate"
+                and int(token.end) <= mention.start < int(right[1].start)
+                and mention.surface.casefold() not in _PRONOUNS
+                for mention in meaning.mentions
+            )
+            def subject_ids(event_id: str) -> set[str]:
+                event = event_by_id.get(event_id)
+                return {
+                    participant.mention_id for participant in (event.participants if event else ())
+                    if (participant.grammatical_role or "").split(":", 1)[0]
+                    in {"nsubj", "csubj"}
+                }
+            inherited_subject = bool(subject_ids(left[0]).intersection(subject_ids(right[0])))
+            if not gerund_or_participle or not (local_subject or inherited_subject):
+                continue
+            confidence = min(confidence, 0.46)
 
         if marker == "whether":
             left_event = event_by_id.get(left[0])
