@@ -587,19 +587,22 @@ def test_semcor_evidence_fingerprint_changes_when_scoring_parameters_change():
 
     graph = _graph()
     model = SparseSenseDisambiguator()
-    model.fit((
-        WordSenseExample(
-            document_id="parameter-train",
-            genre="news",
-            sentence_id="sentence-1",
-            token_index=1,
-            lemma="engine",
-            part_of_speech="n",
-            gold_synset_id="n-engine",
-            context_terms=("machine",),
-            context_features=("w:machine", "R1:machine"),
+    model.fit(
+        (
+            WordSenseExample(
+                document_id="parameter-train",
+                genre="news",
+                sentence_id="sentence-1",
+                token_index=1,
+                lemma="engine",
+                part_of_speech="n",
+                gold_synset_id="n-engine",
+                context_terms=("machine",),
+                context_features=("w:machine", "R1:machine"),
+            ),
         ),
-    ),), graph)
+        graph,
+    )
     analyzer = _analyzer(graph)
     first = build_utterance_meaning_v2(
         "Nora repairs engine",
