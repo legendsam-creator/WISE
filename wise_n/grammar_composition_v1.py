@@ -129,12 +129,32 @@ def build_grammar_attachment_forest(
     if tuple(token.index for token in analysis.tokens) != tuple(range(len(analysis.tokens))):
         raise ValueError("transfer-analysis token indices must be contiguous from zero")
 
-    alternatives = {item.alternative_id: item for item in forest.alternatives}
-    if len(alternatives) != len(forest.alternatives):
+    available = {item.alternative_id: item for item in forest.alternatives}
+    if len(available) != len(forest.alternatives):
         raise ValueError("packed forest contains duplicate alternative IDs")
 
+    # Traverse retained root paths through direct child references as well as
+    # the exported flat alternative list. Some compact/synthetic forests retain
+    # a child object inline without repeating it in the flat tuple.
+    if forest.roots:
+        stack = [available[item_id] for item_id in forest.roots if item_id in available]
+    else:
+        stack = list(forest.alternatives)
+    alternatives = {}
+    while stack:
+        item = stack.pop()
+        if item.alternative_id in alternatives:
+            continue
+        alternatives[item.alternative_id] = item
+        left = item.left or available.get(item.left_id)
+        right = item.right or available.get(item.right_id)
+        if left is not None:
+            stack.append(left)
+        if right is not None:
+            stack.append(right)
+
     candidates: dict[tuple[int, int, str, str, str], GrammarAttachmentCandidate] = {}
-    for parent in forest.alternatives:
+    for parent in alternatives.values():
         if parent.head_index is None:
             continue
         for child in (parent.left, parent.right):
