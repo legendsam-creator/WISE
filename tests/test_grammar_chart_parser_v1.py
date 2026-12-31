@@ -171,6 +171,8 @@ def test_evaluation_reports_missed_and_extra_span_categories():
 
 def test_top_k_pruning_is_distinguished_from_global_budget_exhaustion():
     training = _training() + [
+        _sentence("train-noun-flat", ["pilot", "arrived"],
+                  ["NN", "VBD"], [1, -1], ["nsubj", "root"]),
         _sentence("train-proper", ["pilot", "arrived"],
                   ["NNP", "VBD"], [1, -1], ["nsubj", "root"])
     ]
