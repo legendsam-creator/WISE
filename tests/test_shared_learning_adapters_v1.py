@@ -6,7 +6,7 @@ from wise_n.shared_learning_v1 import (
     PredicateRoleLearningAdapter, MASCPropBankRoleLearningAdapter,
     SharedLearningCoordinator,
 )
-from wise_n.corpus_learning_v1 import DiscourseRelationAdapter
+from wise_n.corpus_learning_v1 import DiscourseRelationAdapter, SparseCategoricalCorpusAdapter
 
 
 def row(example_id, objective, split, document, inputs, target):
@@ -173,3 +173,29 @@ def test_masc_role_classifier_uses_context_to_resolve_legacy_frame_ambiguity():
     assert diagnostics["legacy_frame_candidate_counts"]["multiple"] == 1
     assert diagnostics["legacy_frame_unique_candidate_coverage"] == 0.0
     assert diagnostics["contextual_classifier"]["correct"] == 1
+
+
+def test_sparse_categorical_uses_feature_mass_not_example_count_as_denominator():
+    training = (
+        row("nb-a1", "diagnostic", "train", "doc-a",
+            {"features": ["cue=alpha", "shape=short"]}, {"label": "A"}),
+        row("nb-a2", "diagnostic", "train", "doc-b",
+            {"features": ["cue=alpha", "shape=short"]}, {"label": "A"}),
+        row("nb-b1", "diagnostic", "train", "doc-c",
+            {"features": ["cue=beta", "shape=long", "context=extra"]}, {"label": "B"}),
+        row("nb-b2", "diagnostic", "train", "doc-d",
+            {"features": ["cue=beta", "shape=long", "context=extra"]}, {"label": "B"}),
+    )
+    adapter = SparseCategoricalCorpusAdapter(
+        name="multinomial-fixture", objective="diagnostic",
+        min_support_documents=2, min_confidence=0.51, min_margin=0.0,
+    )
+    model = adapter.fit(training)
+    assert model["scoring"] == "multinomial_naive_bayes_binary_features_v2"
+    assert model["feature_totals"]
+    assert adapter.predict(model, {"features": ["cue=alpha", "shape=short"]}) == {
+        "label": "A"
+    }
+    assert adapter.predict(model, {"features": ["cue=beta", "shape=long"]}) == {
+        "label": "B"
+    }
