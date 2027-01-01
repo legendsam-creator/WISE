@@ -393,7 +393,7 @@ class EnglishLinguisticTransfer:
                 self.verb_occurrences[verb_lemma] += 1
                 for child in children_by_head.get(head.token_id, ()):
                     relation = child.deprel.split(":", 1)[0]
-                    if relation not in {"nsubj", "obj", "iobj", "obl"}:
+                    if relation not in {"nsubj", "obj", "iobj", "obl", "xcomp", "ccomp", "advcl"}:
                         continue
                     self.verb_relation_counts[(verb_lemma, relation)] += 1
                     self.verb_relation_child_pos_counts[
@@ -537,6 +537,7 @@ class EnglishLinguisticTransfer:
         max_candidates_per_relation: int | None = None,
         generate_indirect_object_candidates: bool = False,
         generate_adverbial_candidates: bool = False,
+        generate_bare_xcomp_candidates: bool = False,
     ) -> tuple[ArgumentHypothesis, ...]:
         """Infer arguments within bounded clause spans, not a flat token window.
 
@@ -550,6 +551,8 @@ class EnglishLinguisticTransfer:
             raise TypeError("generate_indirect_object_candidates must be a boolean")
         if not isinstance(generate_adverbial_candidates, bool):
             raise TypeError("generate_adverbial_candidates must be a boolean")
+        if not isinstance(generate_bare_xcomp_candidates, bool):
+            raise TypeError("generate_bare_xcomp_candidates must be a boolean")
         if max_candidates_per_relation is not None and (
             isinstance(max_candidates_per_relation, bool)
             or not isinstance(max_candidates_per_relation, int)
@@ -1143,6 +1146,25 @@ class EnglishLinguisticTransfer:
                 continue
             if kind in {"comma_clause", "parataxis"}:
                 add_clause_edge(left_verb, right_verb, "parataxis", marker, "right")
+
+        # Optional markerless xcomp recovery. Only adjacent lexical verbs are
+        # considered, and only when the governor's own training documents
+        # contain repeated xcomp evidence. This avoids treating arbitrary
+        # verb sequences as complements; the result remains a hypothesis.
+        if generate_bare_xcomp_candidates:
+            for span_start, span_end in spans:
+                for governor_index in range(span_start, span_end - 1):
+                    governor = tokens[governor_index]
+                    complement = tokens[governor_index + 1]
+                    if governor.upos != "VERB" or complement.upos != "VERB":
+                        continue
+                    if self.verb_relation_counts.get(
+                        (normalize_lemma(governor.lemma), "xcomp"), 0
+                    ) < 2:
+                        continue
+                    add_clause_edge(
+                        governor_index, governor_index + 1, "xcomp", None, "right"
+                    )
 
         # A coordinated nominal subject may contain two separate
         # participant mentions even when the lightweight clause segmenter
@@ -1876,6 +1898,7 @@ class EnglishLinguisticTransfer:
         max_argument_candidates_per_relation: int | None = None,
         generate_indirect_object_candidates: bool = False,
         generate_adverbial_candidates: bool = False,
+        generate_bare_xcomp_candidates: bool = False,
     ) -> LinguisticTransferAnalysis:
         if not isinstance(text, str):
             raise TypeError("text must be a string")
@@ -1915,6 +1938,7 @@ class EnglishLinguisticTransfer:
             max_candidates_per_relation=max_argument_candidates_per_relation,
             generate_indirect_object_candidates=generate_indirect_object_candidates,
             generate_adverbial_candidates=generate_adverbial_candidates,
+            generate_bare_xcomp_candidates=generate_bare_xcomp_candidates,
         )
         features: set[str] = set()
         word_tokens = [token for token in tokens if token.upos != "PUNCT"]
