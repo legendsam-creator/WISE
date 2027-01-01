@@ -700,7 +700,12 @@ class EnglishLinguisticTransfer:
         if not spans:
             spans = [(0, len(tokens))]
 
-        arguments: dict[tuple[int, int, str], ArgumentHypothesis] = {}
+        arguments: dict[tuple[int, int, str], ArgumentHypothesis] = {
+            (head, child, relation): ArgumentHypothesis(
+                head, child, relation, 0.58, "relative_clause_gap"
+            )
+            for head, child, relation in relative_gap_edges
+        }
         for span_start, span_end in spans:
             predicates = [
                 index for index in range(span_start, span_end)
