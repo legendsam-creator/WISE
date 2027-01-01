@@ -632,6 +632,62 @@ def _indirect_object_candidate_experiment(validation, analyzer, role_frames):
     }
 
 
+
+ROLE_CANDIDATE_LIMIT_SWEEP = (8, 16, 32)
+
+
+def _role_candidate_limit_sweep(validation, analyzer, role_frames):
+    """Measure candidate truncation on development only; never calibrates selection."""
+    results = []
+    original_limit = role_frames.max_candidates
+    try:
+        for limit in ROLE_CANDIDATE_LIMIT_SWEEP:
+            role_frames.max_candidates = limit
+            totals = Counter()
+            candidate_rows = 0
+            candidate_groups = set()
+            predicted_pairs = gold_pairs = correct_pairs = 0
+            for sentence in validation:
+                if not sentence.predicates:
+                    continue
+                meaning = build_utterance_meaning_v2(
+                    sentence.text, analyzer, role_frames=role_frames,
+                    utterance_id=sentence.sentence_id,
+                    max_role_candidates_per_argument=limit,
+                )
+                rows = _role_candidate_calibration_rows(sentence, meaning)
+                candidate_rows += len(rows)
+                candidate_groups.update(row.group_id for row in rows)
+                stage = _candidate_generation_diagnostics(sentence, meaning, rows)
+                totals.update(stage["totals"])
+                predicted_pairs += stage["predicted_attachment_pairs"]
+                gold_pairs += stage["gold_attachment_pairs"]
+                correct_pairs += stage["correct_attachment_pairs"]
+            gold_count = totals["gold_role_instances"]
+            results.append({
+                "max_role_candidates_per_argument": limit,
+                "role_candidate_rows": candidate_rows,
+                "candidate_groups": len(candidate_groups),
+                "gold_role_instances": gold_count,
+                "gold_roles_with_discovered_attachment": totals["gold_roles_with_discovered_attachment"],
+                "gold_roles_with_exact_role_candidate": totals["gold_roles_with_exact_role_candidate"],
+                "attachment_precision": correct_pairs / predicted_pairs if predicted_pairs else 0.0,
+                "attachment_pair_recall": correct_pairs / gold_pairs if gold_pairs else 0.0,
+                "exact_role_candidate_recall": (
+                    totals["gold_roles_with_exact_role_candidate"] / gold_count
+                    if gold_count else 0.0
+                ),
+            })
+    finally:
+        role_frames.max_candidates = original_limit
+    return {
+        "split": "official PropBank EWT development",
+        "test_split_used_for_diagnostics": False,
+        "selection_or_calibration_performed": False,
+        "limits": results,
+    }
+
+
 def evaluate(sentences, analyzer):
     train = tuple(x for x in sentences if x.split == "train")
     validation = tuple(x for x in sentences if x.split == "dev")
@@ -767,6 +823,7 @@ def evaluate(sentences, analyzer):
         "argument_confidence_threshold_sweep": argument_confidence_threshold_sweep,
         "argument_candidate_expansion_sweep": argument_candidate_expansion_sweep,
         "indirect_object_candidate_experiment": _indirect_object_candidate_experiment(validation, analyzer, role_frames),
+        "role_candidate_limit_sweep": _role_candidate_limit_sweep(validation, analyzer, role_frames),
         "calibration": {
             **selector.summary(),
             "candidate_rows": len(validation_rows),
