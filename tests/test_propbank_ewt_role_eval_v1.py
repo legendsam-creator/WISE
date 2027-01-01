@@ -3,6 +3,7 @@ from types import SimpleNamespace
 import pytest
 from benchmarks.propbank_ewt_role_selection_eval_v1 import (
     ARGUMENT_CONFIDENCE_THRESHOLD_SWEEP, ARGUMENT_HYPOTHESIS_GENERATION_FLOOR,
+    ROLE_CANDIDATE_LIMIT_SWEEP,
     UDRecord, _candidate_generation_diagnostics, _document_key_from_list,
     _document_key_from_ud, _parse_gold_skel_rows,
 )
