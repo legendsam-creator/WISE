@@ -10,8 +10,10 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import unicodedata
 from collections import Counter, defaultdict
 from pathlib import Path
+from time import perf_counter
 
 from wise_n.linguistic_analysis_v15 import ConlluSentence, parse_conllu
 from wise_n.linguistic_transfer_v17 import EnglishLinguisticTransfer
@@ -35,6 +37,24 @@ def _surface_text(sentence: ConlluSentence) -> str:
         else:
             parts.append(form)
     return " ".join(parts)
+
+
+def _alignment_failure_kind(gold_forms: list[str], predicted_forms: list[str]) -> str:
+    """Classify tokenization disagreement without changing or repairing it."""
+    if gold_forms == predicted_forms:
+        return "aligned"
+    normalize = lambda value: unicodedata.normalize("NFKC", value).replace("’", "'").casefold()
+    gold_joined = "".join(normalize(value) for value in gold_forms)
+    predicted_joined = "".join(normalize(value) for value in predicted_forms)
+    if gold_joined == predicted_joined:
+        return "token_boundary_or_segmentation"
+    if len(gold_forms) != len(predicted_forms):
+        return "token_count_and_surface_difference"
+    punctuation_only = all(
+        left == right or (not any(ch.isalnum() for ch in left + right))
+        for left, right in zip(gold_forms, predicted_forms)
+    )
+    return "punctuation_boundary_difference" if punctuation_only else "surface_token_difference"
 
 
 def _score_sentence(gold: ConlluSentence, predicted) -> dict:
@@ -101,20 +121,30 @@ def evaluate(train: tuple[ConlluSentence, ...], dev: tuple[ConlluSentence, ...],
              *, train_sha256: str, dev_sha256: str) -> dict:
     if not train or not dev:
         raise ValueError("UD train and development partitions must both be non-empty")
+    fit_started = perf_counter()
     analyzer = EnglishLinguisticTransfer().fit(train)
+    fit_seconds = perf_counter() - fit_started
+    analysis_seconds = 0.0
     totals = Counter()
     relation_totals: dict[str, Counter] = defaultdict(Counter)
     confidence_bins = Counter()
     source_counts = Counter()
     aligned = 0
     token_mismatches = 0
+    alignment_kinds = Counter()
+    alignment_shapes = Counter()
     for sentence in dev:
         text = _surface_text(sentence)
+        analysis_started = perf_counter()
         result = analyzer.analyze(text)
+        analysis_seconds += perf_counter() - analysis_started
         gold_forms = [token.form.casefold() for token in sentence.tokens]
         predicted_forms = [token.surface.casefold() for token in result.tokens]
         if gold_forms != predicted_forms:
             token_mismatches += 1
+            kind = _alignment_failure_kind(gold_forms, predicted_forms)
+            alignment_kinds[kind] += 1
+            alignment_shapes[f"{kind}:gold={len(gold_forms)}:predicted={len(predicted_forms)}"] += 1
             continue
         aligned += 1
         scored = _score_sentence(sentence, result)
@@ -148,6 +178,19 @@ def evaluate(train: tuple[ConlluSentence, ...], dev: tuple[ConlluSentence, ...],
             "alignment_coverage": aligned / len(dev),
             "tokens": sum(len(s.tokens) for s in dev),
             "sha256": dev_sha256,
+        },
+        "alignment_diagnostics": {
+            "failure_kinds": dict(sorted(alignment_kinds.items())),
+            "most_common_shapes": [
+                {"shape": shape, "sentences": count}
+                for shape, count in alignment_shapes.most_common(20)
+            ],
+            "policy": "diagnostic only; mismatched sentences remain unscored and are never silently repaired",
+        },
+        "performance": {
+            "fit_seconds": round(fit_seconds, 6),
+            "development_analysis_seconds": round(analysis_seconds, 6),
+            "development_sentences_per_second": round(len(dev) / analysis_seconds, 3) if analysis_seconds else None,
         },
         "evaluation_contract": {
             "training_partition": "UD English EWT train only",
