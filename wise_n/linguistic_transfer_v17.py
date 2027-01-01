@@ -555,6 +555,7 @@ class EnglishLinguisticTransfer:
         # token in the right clause. Connector tokens themselves are not candidates.
         separators: list[tuple[int, int, str, int | None, int | None]] = []
         initial_clause_edges: list[tuple[int, int, str, str, str]] = []
+        relative_gap_edges: list[tuple[int, int, str]] = []
         sentence_start = 0
         for index, token in enumerate(tokens):
             surface = token.surface.casefold()
@@ -630,11 +631,23 @@ class EnglishLinguisticTransfer:
                     for j in range(index + 1, right)
                 )
             )
+            # A relative marker immediately following a nominal attaches
+            # to that antecedent even when the relative clause has its own
+            # overt subject ("the device that technicians repaired"). The
+            # antecedent fills the missing subject/object position; it is not
+            # a generic complement of the preceding matrix predicate.
             is_relative_clause = (
                 is_relative and right is not None and prior_is_nominal
-                and (surface != "that" or not has_overt_subject)
             )
             if is_relative_clause:
+                antecedent_index = index - 1
+                gap_relation = (
+                    "obj" if has_overt_subject or surface in {"whom"}
+                    else "nsubj"
+                )
+                relative_gap_edges.append(
+                    (right, antecedent_index, gap_relation)
+                )
                 separators.append((index, index, "relative_clause", left, right))
                 continue
 
