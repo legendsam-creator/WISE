@@ -1023,3 +1023,42 @@ def test_marker_conditioned_role_frames_flag_is_type_checked():
             "Nora repairs engine", analyzer,
             use_marker_conditioned_role_frames="yes",
         )
+
+
+def test_predicate_roleset_filter_restricts_role_candidates_and_fails_closed():
+    learner = PredicateRoleFrameLearner(min_support_documents=2)
+    for document in ("doc-a", "doc-b"):
+        learner.observe(
+            lemma="repair", roleset="repair.01", role="ARG1",
+            grammatical_relation="obj", participant_upos="NOUN",
+            document_id=document,
+        )
+        learner.observe(
+            lemma="repair", roleset="repair.02", role="ARG2",
+            grammatical_relation="obj", participant_upos="NOUN",
+            document_id=document,
+        )
+    analyzer = _analyzer()
+    conditioned = build_utterance_meaning_v2(
+        "Nora repairs engine", analyzer, role_frames=learner,
+        predicate_rolesets={1: "repair.02"},
+    )
+    labels = {
+        item.label for item in conditioned.relations
+        if item.label.startswith("candidate_propbank_role:")
+    }
+    assert labels == {"candidate_propbank_role:repair.02:ARG2"}
+
+    abstained = build_utterance_meaning_v2(
+        "Nora repairs engine", analyzer, role_frames=learner,
+        predicate_rolesets={},
+    )
+    assert not any(
+        item.label.startswith("candidate_propbank_role:")
+        for item in abstained.relations
+    )
+    with pytest.raises(TypeError):
+        build_utterance_meaning_v2(
+            "Nora repairs engine", analyzer, role_frames=learner,
+            predicate_rolesets="repair.02",
+        )
