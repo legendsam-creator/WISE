@@ -174,6 +174,8 @@ class EnglishLinguisticTransfer:
         # Global case-marker attachment preferences learned from UD training:
         # marker -> POS of the governor of the marked nominal.
         self.case_marker_governor_pos_counts: Counter[tuple[str, str]] = Counter()
+        # Case-marker governor preferences conditioned on a nearby object NP.
+        self.case_marker_context_governor_pos_counts: Counter[tuple[str, str, str]] = Counter()
 
     def to_compact_dict(self) -> dict:
         """Export the fitted, graph-free transfer model without corpus sentences."""
@@ -230,6 +232,9 @@ class EnglishLinguisticTransfer:
             ),
             "case_marker_governor_pos_counts": counter_rows(
                 self.case_marker_governor_pos_counts
+            ),
+            "case_marker_context_governor_pos_counts": counter_rows(
+                self.case_marker_context_governor_pos_counts
             ),
         }
 
@@ -375,6 +380,10 @@ class EnglishLinguisticTransfer:
             read_counter_rows("case_marker_governor_pos_counts", 2)
             if "case_marker_governor_pos_counts" in payload else Counter()
         )
+        analyzer.case_marker_context_governor_pos_counts = (
+            read_counter_rows("case_marker_context_governor_pos_counts", 3)
+            if "case_marker_context_governor_pos_counts" in payload else Counter()
+        )
         for name in ("training_sentences", "training_tokens"):
             value = payload.get(name)
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
@@ -426,8 +435,30 @@ class EnglishLinguisticTransfer:
                     if marked_nominal is not None and marked_nominal.head else None
                 )
                 if marked_nominal is not None and governor is not None:
+                    normalized_marker = normalize_lemma(marker.lemma)
                     self.case_marker_governor_pos_counts[
-                        (normalize_lemma(marker.lemma), governor.upos)
+                        (normalized_marker, governor.upos)
+                    ] += 1
+                    context = "no_object"
+                    if governor.upos == "VERB":
+                        direct_objects = [
+                            child for child in children_by_head.get(governor.token_id, ())
+                            if child.deprel.split(":", 1)[0] == "obj"
+                        ]
+                        if any(child.token_id < marked_nominal.token_id for child in direct_objects):
+                            context = "post_object"
+                        elif direct_objects:
+                            context = "pre_object"
+                    elif governor.deprel.split(":", 1)[0] == "obj":
+                        parent_verb = by_id.get(governor.head) if governor.head else None
+                        if parent_verb is not None and parent_verb.upos == "VERB":
+                            context = (
+                                "post_object"
+                                if governor.token_id < marked_nominal.token_id
+                                else "pre_object"
+                            )
+                    self.case_marker_context_governor_pos_counts[
+                        (normalized_marker, context, governor.upos)
                     ] += 1
             for token in sentence.tokens:
                 form = token.form.casefold()
@@ -574,6 +605,29 @@ class EnglishLinguisticTransfer:
         if verb_share >= 0.55:
             boost = min(0.08, 0.08 * (verb_share - 0.55) / 0.45)
             return boost, "ud_case_marker_predicate_bias", total
+        return 0.0, "bounded_order_heuristic", total
+
+    def _case_marker_context_attachment_adjustment(
+        self, marker: str, context: str
+    ) -> tuple[float, str, int]:
+        """Estimate PP governor preference for a local object/PP configuration."""
+        normalized = normalize_lemma(marker)
+        counts = {
+            pos: count
+            for (observed_marker, observed_context, pos), count
+            in self.case_marker_context_governor_pos_counts.items()
+            if observed_marker == normalized and observed_context == context
+        }
+        total = sum(counts.values())
+        if total < 8:
+            return 0.0, "bounded_order_heuristic", total
+        verb_share = counts.get("VERB", 0) / total
+        if verb_share <= 0.20:
+            penalty = min(0.12, 0.04 + 0.08 * (0.20 - verb_share) / 0.20)
+            return -penalty, "ud_case_marker_context_nominal_bias", total
+        if verb_share >= 0.55:
+            boost = min(0.08, 0.08 * (verb_share - 0.55) / 0.45)
+            return boost, "ud_case_marker_context_predicate_bias", total
         return 0.0, "bounded_order_heuristic", total
 
     def _arguments(
@@ -1068,6 +1122,20 @@ class EnglishLinguisticTransfer:
                     marker_adjustment, marker_source, marker_observations = (
                         self._case_marker_attachment_adjustment(marker)
                     )
+                    pp_context = (
+                        "post_object"
+                        if obj is not None and obj[1].index < target.index
+                        else "pre_object" if obj is not None else "no_object"
+                    )
+                    context_adjustment, context_source, context_observations = (
+                        self._case_marker_context_attachment_adjustment(
+                            marker, pp_context
+                        )
+                    )
+                    if context_observations >= 8:
+                        marker_adjustment = context_adjustment
+                        marker_source = context_source
+                        marker_observations = context_observations
                     confidence, source = self._edge_confidence(
                         verb.upos, target.upos, "obl", "right", 0.28
                     )
