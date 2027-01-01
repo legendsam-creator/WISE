@@ -698,3 +698,30 @@ def test_markerless_xcomp_option_rejects_non_boolean_values():
         except TypeError:
             continue
         raise AssertionError(f"invalid markerless xcomp option was accepted: {invalid!r}")
+
+
+def test_relative_clause_antecedent_survives_comma_and_preposition():
+    training = _training_sentences() + [
+        _sentence([
+            ("mechanics", "mechanic", "NOUN", "Number=Plur", 2, "nsubj"),
+            ("refer", "refer", "VERB", "VerbForm=Fin", 0, "root"),
+            ("engines", "engine", "NOUN", "Number=Plur", 2, "obj"),
+        ]),
+    ]
+    analyzer = EnglishLinguisticTransfer().fit(training)
+    comma_case = analyzer.analyze(
+        "Engines, which mechanics inspect, repair devices."
+    )
+    prep_case = analyzer.analyze(
+        "Engines to which mechanics refer, repair devices."
+    )
+    for result, child in ((comma_case, "inspect"), (prep_case, "refer")):
+        by_surface = {token.index: token.surface.casefold() for token in result.tokens}
+        engine_index = next(index for index, surface in by_surface.items() if surface == "engines")
+        child_index = next(index for index, surface in by_surface.items() if surface == child)
+        assert any(
+            item.head_index == engine_index
+            and item.child_index == child_index
+            and item.relation == "acl:relcl"
+            for item in result.arguments
+        )
