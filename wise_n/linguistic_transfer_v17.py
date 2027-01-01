@@ -892,6 +892,16 @@ class EnglishLinguisticTransfer:
                     if predicate_offset + 1 < len(predicates) else span_end
                 )
 
+                # Detect a local passive auxiliary chain before selecting
+                # the clause subject. Keep passive syntax distinct from an
+                # active nsubj relation.
+                passive = any(
+                    tokens[index].upos == "AUX"
+                    and normalize_lemma(tokens[index].lemma) in {"be", "get"}
+                    for index in range(left_start, verb_index)
+                )
+                subject_relation = "nsubj:pass" if passive else "nsubj"
+
                 subject_candidates = []
                 for candidate_index in range(verb_index - 1, left_start - 1, -1):
                     candidate = tokens[candidate_index]
@@ -916,12 +926,13 @@ class EnglishLinguisticTransfer:
                 if subject is not None:
                     confidence = min(0.95, subject[0] + self._verb_frame_adjustment(verb.lemma, "nsubj"))
                     if confidence >= 0.42:
-                        key = (verb_index, subject[1].index, "nsubj")
+                        key = (verb_index, subject[1].index, subject_relation)
                         existing = arguments.get(key)
                         if existing is None or confidence > existing.confidence:
                             arguments[key] = ArgumentHypothesis(
-                                verb_index, subject[1].index, "nsubj",
-                                confidence, subject[2],
+                                verb_index, subject[1].index, subject_relation,
+                                confidence,
+                                "passive_subject_attachment" if passive else subject[2],
                             )
 
                 object_candidates = []
@@ -980,8 +991,16 @@ class EnglishLinguisticTransfer:
                     elif adjustment:
                         source = "ud_verb_frame_plus_order"
                     if confidence >= 0.42:
-                        arguments[(verb_index, target.index, "obl")] = ArgumentHypothesis(
-                            verb_index, target.index, "obl", confidence, source, prep.lemma
+                        relation = (
+                            "obl:agent"
+                            if passive and marker == "by"
+                            else "obl"
+                        )
+                        arguments[(verb_index, target.index, relation)] = ArgumentHypothesis(
+                            verb_index, target.index, relation,
+                            confidence,
+                            "passive_agent_attachment" if relation == "obl:agent" else source,
+                            prep.lemma,
                         )
 
         # Coordinated predicates can share an unexpressed subject or object.
@@ -1070,6 +1089,43 @@ class EnglishLinguisticTransfer:
                 arguments[key] = ArgumentHypothesis(
                     right_verb, source.child_index, "nsubj",
                     confidence, "subject_control_inheritance",
+                )
+
+        # Raising predicates take an infinitival complement whose
+        # syntactic subject is shared with the matrix subject. This records
+        # syntactic inheritance only; it does not assign an agent or other
+        # semantic role to the raised participant.
+        raising_subject_verbs = {
+            "appear", "happen", "prove", "seem", "tend",
+        }
+        for marker_index, _right_start, kind, left_verb, right_verb in separators:
+            if (
+                kind != "infinitive"
+                or left_verb is None or right_verb is None
+                or normalize_lemma(tokens[left_verb].lemma) not in raising_subject_verbs
+            ):
+                continue
+            if any(
+                tokens[index].upos in nominal
+                for index in range(left_verb + 1, marker_index)
+            ):
+                continue
+            matrix_subjects = [
+                item for item in arguments.values()
+                if item.head_index == left_verb and item.relation == "nsubj"
+            ]
+            if not matrix_subjects:
+                continue
+            source = max(matrix_subjects, key=lambda item: item.confidence)
+            if source.confidence < 0.50:
+                continue
+            key = (right_verb, source.child_index, "nsubj")
+            confidence = max(0.42, source.confidence * 0.84)
+            existing = arguments.get(key)
+            if existing is None or confidence > existing.confidence:
+                arguments[key] = ArgumentHypothesis(
+                    right_verb, source.child_index, "nsubj",
+                    confidence, "raising_subject_inheritance",
                 )
 
         # Object-control predicates select an overt matrix object as the
