@@ -399,23 +399,28 @@ class GrammarChartParser:
         def unary_close(start, end):
             nonlocal current_phase
             current_phase = "unary"
-            changed, rounds = True, 0
-            while changed and rounds < 32 and not budget_exhausted:
-                changed, rounds = False, rounds + 1
-                snapshot = [(sym, tuple(vals))
-                            for sym, vals in chart[(start, end)].items()]
-                for child_sym, vals in snapshot:
-                    for rule in self.unary.get(child_sym, ()):
-                        for child in vals:
-                            item = Alternative(
-                                new_id("a"), rule.lhs, start, end,
-                                child.score + self.grammar_weight * math.log(max(rule.probability, 1e-12)),
-                                rule.rule_id, left_id=child.alternative_id,
-                                left=child, head_index=child.head_index,
-                            )
-                            changed = add(item) or changed
-                            if budget_exhausted:
-                                return
+            queue = deque(
+                (item, 0)
+                for values in chart[(start, end)].values()
+                for item in tuple(values)
+            )
+            while queue and not budget_exhausted:
+                child, depth = queue.popleft()
+                if depth >= 32:
+                    continue
+                if child not in chart[(start, end)].get(child.symbol, ()):
+                    continue
+                for rule in self.unary.get(child.symbol, ()):
+                    item = Alternative(
+                        new_id("a"), rule.lhs, start, end,
+                        child.score + self.grammar_weight * math.log(max(rule.probability, 1e-12)),
+                        rule.rule_id, left_id=child.alternative_id,
+                        left=child, head_index=child.head_index,
+                    )
+                    if add(item):
+                        queue.append((item, depth + 1))
+                    if budget_exhausted:
+                        return
 
         for i, word in enumerate(words):
             current_phase = "lexical"
