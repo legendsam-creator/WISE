@@ -158,6 +158,11 @@ def test_oblique_scoring_reports_predicate_marker_pair():
 def test_predicate_marker_support_buckets_separate_unseen_and_sparse_pairs():
     from benchmarks.ud_compositional_syntax_v1 import _predicate_marker_support_bucket
 
-    assert [_predicate_marker_support_bucket(n) for n in (0, 1, 2, 4, 5, 9, 10, 50)] == [
-        "0", "1", "2-4", "2-4", "5-9", "5-9", "10+", "10+"
+    assert [
+        _predicate_marker_support_bucket(0, 0),
+        _predicate_marker_support_bucket(0, 12),
+        *(_predicate_marker_support_bucket(n, 20) for n in (1, 2, 4, 5, 9, 10, 50)),
+    ] == [
+        "0_predicate_unseen", "0_pair_seen_predicate",
+        "1", "2-4", "2-4", "5-9", "5-9", "10+", "10+"
     ]
