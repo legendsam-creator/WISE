@@ -166,3 +166,64 @@ def test_predicate_marker_support_buckets_separate_unseen_and_sparse_pairs():
         "0_predicate_unseen", "0_pair_seen_predicate",
         "1", "2-4", "2-4", "5-9", "5-9", "10+", "10+"
     ]
+
+
+
+def test_pp_diagnostics_distinguish_nominal_modifier_misattached_to_verb():
+    gold = ConlluSentence((
+        ConlluToken(1, "Mechanics", "mechanic", "NOUN", "_", 2, "nsubj"),
+        ConlluToken(2, "repaired", "repair", "VERB", "_", 0, "root"),
+        ConlluToken(3, "devices", "device", "NOUN", "_", 2, "obj"),
+        ConlluToken(4, "with", "with", "ADP", "_", 5, "case"),
+        ConlluToken(5, "cameras", "camera", "NOUN", "_", 3, "nmod"),
+    ))
+    predicted = type("Prediction", (), {
+        "tokens": tuple(type("Token", (), {"upos": pos})() for pos in
+                        ("NOUN", "VERB", "NOUN", "ADP", "NOUN")),
+        "arguments": (
+            type("Arc", (), {"head_index": 1, "child_index": 4,
+                             "relation": "obl", "marker": "with",
+                             "confidence": 0.8, "source": "test"})(),
+        ),
+    })()
+    scored = _score_sentence(gold, predicted)
+    assert scored["pp_attachment_diagnostics"] == {
+        "gold_nominal_modifier": 1,
+        "predicted_oblique": 1,
+        "predicted_on_gold_nmod": 1,
+    }
+    assert scored["pp_marker_attachment_diagnostics"]["with"] == {
+        "gold_NOUN:nmod": 1,
+        "predicted_oblique": 1,
+        "predicted_on_gold_nmod": 1,
+    }
+
+
+def test_pp_diagnostics_confirm_correct_verb_oblique_attachment():
+    gold = ConlluSentence((
+        ConlluToken(1, "Mechanics", "mechanic", "NOUN", "_", 2, "nsubj"),
+        ConlluToken(2, "deliver", "deliver", "VERB", "_", 0, "root"),
+        ConlluToken(3, "packages", "package", "NOUN", "_", 2, "obj"),
+        ConlluToken(4, "to", "to", "ADP", "_", 5, "case"),
+        ConlluToken(5, "clients", "client", "NOUN", "_", 2, "obl"),
+    ))
+    predicted = type("Prediction", (), {
+        "tokens": tuple(type("Token", (), {"upos": pos})() for pos in
+                        ("NOUN", "VERB", "NOUN", "ADP", "NOUN")),
+        "arguments": (
+            type("Arc", (), {"head_index": 1, "child_index": 4,
+                             "relation": "obl", "marker": "to",
+                             "confidence": 0.8, "source": "test"})(),
+        ),
+    })()
+    scored = _score_sentence(gold, predicted)
+    assert scored["pp_attachment_diagnostics"] == {
+        "correct_verb_attachment": 1,
+        "gold_verb_oblique": 1,
+        "predicted_oblique": 1,
+    }
+    assert scored["pp_marker_attachment_diagnostics"]["to"] == {
+        "correct_verb_attachment": 1,
+        "gold_VERB:obl": 1,
+        "predicted_oblique": 1,
+    }
