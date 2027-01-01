@@ -813,7 +813,7 @@ def _bare_xcomp_clause_experiment(validation, analyzer):
         "split": "official PropBank EWT development",
         "test_split_used_for_diagnostics": False,
         "selection_or_calibration_performed": False,
-        "generation": "opt-in; adjacent VERB pairs only, requiring at least two training xcomp observations for the governing predicate",
+        "generation": "opt-in; adjacent VERB pairs only, requiring infinitive morphology on the complement and at least two training xcomp observations for the governing predicate",
         "gold_xcomp_arcs": gold,
         "baseline": {
             "predicted": baseline_predicted,
