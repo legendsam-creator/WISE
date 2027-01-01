@@ -905,16 +905,23 @@ class EnglishLinguisticTransfer:
                 # Detect a local passive auxiliary chain before selecting
                 # the clause subject. Keep passive syntax distinct from an
                 # active nsubj relation.
-                passive = any(
-                    tokens[index].upos == "AUX"
-                    and (
-                        normalize_lemma(tokens[index].lemma) in {"be", "get"}
-                        or tokens[index].surface.casefold() in {
-                            "am", "is", "are", "was", "were", "be", "been",
-                            "being", "get", "gets", "got", "getting",
-                        }
+                passive = (
+                    # A be/get auxiliary also occurs in active progressive
+                    # chains ("has been inspecting"). Require participial
+                    # morphology on the lexical predicate before assigning
+                    # passive syntax; uncertain forms remain unclassified.
+                    verb.morphology == "participle"
+                    and any(
+                        tokens[index].upos == "AUX"
+                        and (
+                            normalize_lemma(tokens[index].lemma) in {"be", "get"}
+                            or tokens[index].surface.casefold() in {
+                                "am", "is", "are", "was", "were", "be", "been",
+                                "being", "get", "gets", "got", "getting",
+                            }
+                        )
+                        for index in range(left_start, verb_index)
                     )
-                    for index in range(left_start, verb_index)
                 )
                 subject_relation = "nsubj:pass" if passive else "nsubj"
 
