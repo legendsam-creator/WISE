@@ -523,6 +523,7 @@ def _argument_candidate_expansion_sweep(validation, analyzer, role_frames):
         totals = Counter()
         relation_totals = defaultdict(Counter)
         predicted_pairs = gold_pairs = correct_pairs = 0
+        predicted_relations = gold_relations = correct_relations = 0
         for sentence in validation:
             if not sentence.predicates:
                 continue
