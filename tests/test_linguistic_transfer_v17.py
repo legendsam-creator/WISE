@@ -642,3 +642,57 @@ def test_indirect_object_candidate_option_rejects_non_boolean_values():
         except TypeError:
             continue
         raise AssertionError(f"invalid indirect-object option was accepted: {invalid!r}")
+
+def test_markerless_xcomp_candidates_require_opt_in_and_repeated_predicate_frame_support():
+    training = [
+        _sentence([
+            ("managers", "manager", "NOUN", "Number=Plur", 2, "nsubj"),
+            ("help", "help", "VERB", "VerbForm=Fin", 0, "root"),
+            ("repair", "repair", "VERB", "VerbForm=Inf", 2, "xcomp"),
+            ("engines", "engine", "NOUN", "Number=Plur", 3, "obj"),
+        ]),
+        _sentence([
+            ("technicians", "technician", "NOUN", "Number=Plur", 2, "nsubj"),
+            ("help", "help", "VERB", "VerbForm=Fin", 0, "root"),
+            ("inspect", "inspect", "VERB", "VerbForm=Inf", 2, "xcomp"),
+            ("devices", "device", "NOUN", "Number=Plur", 3, "obj"),
+        ]),
+    ]
+    analyzer = EnglishLinguisticTransfer().fit(training)
+    default = analyzer.analyze("Managers help repair engines.")
+    experimental = analyzer.analyze(
+        "Managers help repair engines.", generate_bare_xcomp_candidates=True
+    )
+    help_index = next(token.index for token in experimental.tokens if token.lemma == "help")
+    repair_index = next(token.index for token in experimental.tokens if token.lemma == "repair")
+    assert not any(
+        item.head_index == help_index and item.child_index == repair_index
+        and item.relation == "xcomp" for item in default.arguments
+    )
+    assert any(
+        item.head_index == help_index and item.child_index == repair_index
+        and item.relation == "xcomp" and item.source == "clause_marker_rule"
+        for item in experimental.arguments
+    )
+
+
+def test_markerless_xcomp_candidates_do_not_generalize_without_predicate_frame_support():
+    analyzer = EnglishLinguisticTransfer().fit(_training_sentences())
+    result = analyzer.analyze(
+        "Technicians repair inspect engines.",
+        generate_bare_xcomp_candidates=True,
+    )
+    assert not any(item.relation == "xcomp" for item in result.arguments)
+
+
+def test_markerless_xcomp_option_rejects_non_boolean_values():
+    analyzer = EnglishLinguisticTransfer().fit(_training_sentences())
+    for invalid in (0, 1, "yes"):
+        try:
+            analyzer.analyze(
+                "Technicians help repair engines.",
+                generate_bare_xcomp_candidates=invalid,
+            )
+        except TypeError:
+            continue
+        raise AssertionError(f"invalid markerless xcomp option was accepted: {invalid!r}")
