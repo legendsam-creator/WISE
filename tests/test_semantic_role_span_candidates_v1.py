@@ -161,7 +161,8 @@ def test_training_document_subset_is_stable_and_keeps_whole_documents():
     assert first_docs == second_docs
     assert len(first_docs) == 2
     assert {row.document_id for row in first} == set(first_docs)
-    assert len(first) == sum(row.document_id in set(first_docs) for row in rows)\n    assert len(second) == len(first)
+    assert len(first) == sum(row.document_id in set(first_docs) for row in rows)
+    assert len(second) == len(first)
 
 
 def test_training_document_subset_rejects_nonpositive_limit():
