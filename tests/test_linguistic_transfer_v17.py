@@ -1052,3 +1052,68 @@ def test_nominally_biased_marker_can_use_moderate_predicate_specific_evidence():
         and item.source in {"ud_verb_frame_plus_order", "ud_predicate_frame"}
         for item in result.arguments
     )
+
+
+
+def test_low_predicate_share_does_not_override_global_nominal_marker_bias():
+    get_of = _sentence([
+        ("researchers", "researcher", "NOUN", "Number=Plur", 2, "nsubj"),
+        ("get", "get", "VERB", "VerbForm=Fin", 0, "root"),
+        ("packages", "package", "NOUN", "Number=Plur", 2, "obj"),
+        ("of", "of", "ADP", "_", 5, "case"),
+        ("clients", "client", "NOUN", "Number=Plur", 2, "obl"),
+    ])
+    get_to = _sentence([
+        ("researchers", "researcher", "NOUN", "Number=Plur", 2, "nsubj"),
+        ("get", "get", "VERB", "VerbForm=Fin", 0, "root"),
+        ("packages", "package", "NOUN", "Number=Plur", 2, "obj"),
+        ("to", "to", "ADP", "_", 5, "case"),
+        ("clients", "client", "NOUN", "Number=Plur", 2, "obl"),
+    ])
+    noun_of = _sentence([
+        ("covers", "cover", "NOUN", "Number=Plur", 0, "root"),
+        ("of", "of", "ADP", "_", 3, "case"),
+        ("manuals", "manual", "NOUN", "Number=Plur", 1, "nmod"),
+    ])
+    analyzer = EnglishLinguisticTransfer().fit(
+        _training_sentences() + [get_of] * 8 + [get_to] * 195 + [noun_of] * 100
+    )
+    result = analyzer.analyze("Technicians get devices of mechanics.")
+    assert not any(
+        item.relation == "obl" and item.marker == "of"
+        for item in result.arguments
+    )
+
+
+def test_object_adjacent_nominal_marker_abstains_when_predicate_share_is_weak():
+    take_of = _sentence([
+        ("researchers", "researcher", "NOUN", "Number=Plur", 2, "nsubj"),
+        ("take", "take", "VERB", "VerbForm=Fin", 0, "root"),
+        ("care", "care", "NOUN", "Number=Sing", 2, "obj"),
+        ("of", "of", "ADP", "_", 5, "case"),
+        ("devices", "device", "NOUN", "Number=Plur", 2, "obl"),
+    ])
+    take_to = _sentence([
+        ("researchers", "researcher", "NOUN", "Number=Plur", 2, "nsubj"),
+        ("take", "take", "VERB", "VerbForm=Fin", 0, "root"),
+        ("packages", "package", "NOUN", "Number=Plur", 2, "obj"),
+        ("to", "to", "ADP", "_", 5, "case"),
+        ("clients", "client", "NOUN", "Number=Plur", 2, "obl"),
+    ])
+    noun_of = _sentence([
+        ("covers", "cover", "NOUN", "Number=Plur", 0, "root"),
+        ("of", "of", "ADP", "_", 3, "case"),
+        ("manuals", "manual", "NOUN", "Number=Plur", 1, "nmod"),
+    ])
+    analyzer = EnglishLinguisticTransfer().fit(
+        _training_sentences() + [take_of] * 28 + [take_to] * 161 + [noun_of] * 100
+    )
+    result = analyzer.analyze("Technicians take care of devices.")
+    assert any(
+        item.relation == "obj" and result.tokens[item.child_index].lemma == "care"
+        for item in result.arguments
+    )
+    assert not any(
+        item.relation == "obl" and item.marker == "of"
+        for item in result.arguments
+    )
