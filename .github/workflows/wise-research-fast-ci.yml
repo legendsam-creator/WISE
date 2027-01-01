@@ -9,7 +9,7 @@ on:
       - "tests/**"
       - "benchmarks/**"
       - "requirements*.txt"
-      - ".github/workflows/wise-research-fast-ci.yml"
+      - ".github/workflows/**"
   pull_request:
     branches:
       - research/human-instruction-meaning-v1

@@ -93,6 +93,7 @@ jobs:
           test -s /tmp/wise-ud/train.conllu
           test -s /tmp/wise-ud/dev.conllu
           test -s /tmp/wise-wordnet/english-wordnet-2026.xml
+          echo "4be64823834af267cb311995bcd46fca7a64f1c7d5b5f21c3fd747f78b861c5c  /tmp/wise-wordnet/english-wordnet-2026.xml.gz" | sha256sum --check --strict
       - name: Run development diagnostics; held-out test is opt-in only
         run: |
           mkdir -p results
