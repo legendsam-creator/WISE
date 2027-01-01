@@ -682,6 +682,7 @@ def build_utterance_meaning_v2(
     diagnostics: dict | None = None,
     expand_argument_candidates: bool = False,
     max_argument_candidates_per_relation: int | None = None,
+    generate_indirect_object_candidates: bool = False,
 ) -> UtteranceMeaning:
     """Build a provisional meaning graph from an ordinary English sentence.
 
@@ -719,16 +720,24 @@ def build_utterance_meaning_v2(
             raise ValueError(f"unsupported sense model parameters: {sorted(unknown_parameters)}")
     if not isinstance(expand_argument_candidates, bool):
         raise TypeError("expand_argument_candidates must be a boolean")
+    if not isinstance(generate_indirect_object_candidates, bool):
+        raise TypeError("generate_indirect_object_candidates must be a boolean")
     if max_argument_candidates_per_relation is not None:
         analysis: LinguisticTransferAnalysis = analyzer.analyze(
             text,
             expand_argument_candidates=expand_argument_candidates,
             max_argument_candidates_per_relation=max_argument_candidates_per_relation,
+            generate_indirect_object_candidates=generate_indirect_object_candidates,
         )
     elif expand_argument_candidates:
-        analysis = analyzer.analyze(text, expand_argument_candidates=True)
+        analysis = analyzer.analyze(
+            text, expand_argument_candidates=True,
+            generate_indirect_object_candidates=generate_indirect_object_candidates,
+        )
     else:
-        analysis = analyzer.analyze(text)
+        analysis = analyzer.analyze(
+            text, generate_indirect_object_candidates=generate_indirect_object_candidates
+        )
     tokens = analysis.tokens
     token_by_index = {item.index: item for item in tokens}
     graph = analyzer.graph
