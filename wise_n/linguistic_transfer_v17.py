@@ -1146,7 +1146,6 @@ class EnglishLinguisticTransfer:
                             "passive_agent_attachment" if relation == "obl:agent" else source,
                             prep.lemma,
                         )
-                    else:
 
         # Coordinated predicates can share an unexpressed subject or object.
         # Inferred arcs remain available as semantic evidence and are tagged so
