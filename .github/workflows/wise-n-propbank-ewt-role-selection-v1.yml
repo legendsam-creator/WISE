@@ -36,6 +36,11 @@ on:
         required: true
         type: boolean
         default: false
+      run_adverbial_attachment_experiment:
+        description: "Run one development-only adverbial attachment experiment"
+        required: true
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -145,6 +150,12 @@ jobs:
           fi
           if [[ "${{ github.event_name }}" == "push" ]]; then
             ARGS+=(--predicate-sense-experiment)
+          fi
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ inputs.run_adverbial_attachment_experiment }}" == "true" ]]; then
+            ARGS+=(--adverbial-attachment-experiment)
+          fi
+          if [[ "${{ github.event_name }}" == "push" ]]; then
+            ARGS+=(--adverbial-attachment-experiment)
           fi
           python -m benchmarks.propbank_ewt_role_selection_eval_v1 "${ARGS[@]}"
       - name: Upload aggregate evaluation report only

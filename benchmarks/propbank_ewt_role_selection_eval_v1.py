@@ -997,12 +997,14 @@ def _predicate_sense_conditioning_experiment(train, validation, analyzer, role_f
     }
 
 
-def evaluate(sentences, analyzer, *, include_test: bool = True, extended_diagnostics: bool = False, use_marker_conditioned_role_frames: bool = False, predicate_sense_experiment: bool = False):
+def evaluate(sentences, analyzer, *, include_test: bool = True, extended_diagnostics: bool = False, use_marker_conditioned_role_frames: bool = False, predicate_sense_experiment: bool = False, run_adverbial_attachment_experiment: bool = False):
     train = tuple(x for x in sentences if x.split == "train")
     validation = tuple(x for x in sentences if x.split == "dev")
     test = tuple(x for x in sentences if x.split == "test") if include_test else ()
     if predicate_sense_experiment and include_test:
         raise ValueError("predicate-sense experiment is development-only; do not load the test split")
+    if not isinstance(run_adverbial_attachment_experiment, bool):
+        raise TypeError("run_adverbial_attachment_experiment must be a boolean")
     train_docs = {x.document_id for x in train}
     validation_docs = {x.document_id for x in validation}
     test_docs = {x.document_id for x in test}
@@ -1039,10 +1041,23 @@ def evaluate(sentences, analyzer, *, include_test: bool = True, extended_diagnos
     gold_stage_count = validation_stage_totals["gold_role_instances"]
     attached_stage_count = validation_stage_totals["gold_roles_with_discovered_attachment"]
     candidate_stage_count = validation_stage_totals["gold_roles_with_exact_role_candidate"]
+    direct_ud_count = validation_stage_totals["gold_roles_with_direct_ud_attachment"]
+    non_direct_ud_count = validation_stage_totals["gold_roles_without_direct_ud_attachment"]
+    direct_ud_found = validation_stage_totals["direct_ud_attachment_found_by_analyzer"]
+    non_direct_ud_found = validation_stage_totals["non_direct_ud_attachment_found_by_analyzer"]
     development_candidate_generation = {
         "totals": dict(sorted(validation_stage_totals.items())),
         "attachment_recall": (
             attached_stage_count / gold_stage_count if gold_stage_count else 0.0
+        ),
+        "direct_ud_attachment_coverage": (
+            direct_ud_count / gold_stage_count if gold_stage_count else 0.0
+        ),
+        "current_attachment_recall_given_direct_ud_attachment": (
+            direct_ud_found / direct_ud_count if direct_ud_count else None
+        ),
+        "current_attachment_recall_without_direct_ud_attachment": (
+            non_direct_ud_found / non_direct_ud_count if non_direct_ud_count else None
         ),
         "exact_role_candidate_recall": (
             candidate_stage_count / gold_stage_count if gold_stage_count else 0.0
@@ -1055,7 +1070,13 @@ def evaluate(sentences, analyzer, *, include_test: bool = True, extended_diagnos
             for key, value in sorted(validation_stage_roles.items())
         },
         "by_dependency_relation": {
-            key: dict(sorted(value.items()))
+            key: {
+                **dict(sorted(value.items())),
+                "direct_ud_attachment_recall": (
+                    value["direct_ud_attachment_found_by_analyzer"] / value["gold_direct_ud_attachment"]
+                    if value["gold_direct_ud_attachment"] else None
+                ),
+            }
             for key, value in sorted(validation_stage_relations.items())
         },
         "split": "official PropBank EWT development",
@@ -1089,7 +1110,10 @@ def evaluate(sentences, analyzer, *, include_test: bool = True, extended_diagnos
         argument_candidate_expansion_sweep = skipped
         indirect_object_candidate_experiment = skipped
         role_candidate_limit_sweep = skipped
-        adverbial_candidate_experiment = skipped
+        adverbial_candidate_experiment = (
+            _adverbial_candidate_experiment(validation, analyzer, role_frames)
+            if run_adverbial_attachment_experiment else skipped
+        )
     stage_timings["extended_diagnostics_seconds"] = round(time.perf_counter() - stage_started, 3)
     stage_started = time.perf_counter()
     selector = CalibratedPredicateRoleSelectorV1(
@@ -1221,6 +1245,7 @@ def evaluate(sentences, analyzer, *, include_test: bool = True, extended_diagnos
         "evaluation_mode": "full_locked_test" if include_test else "development_only_test_not_loaded",
         "role_candidate_mode": "marker_conditioned" if use_marker_conditioned_role_frames else "generic_predicate_relation",
         "predicate_sense_conditioning_experiment": predicate_sense_report,
+        "adverbial_attachment_experiment_enabled": run_adverbial_attachment_experiment,
         "research_profile": {
             "extended_diagnostics_enabled": extended_diagnostics,
             "stage_seconds": stage_timings,
@@ -1250,6 +1275,7 @@ def main():
     parser.add_argument("--extended-diagnostics", action="store_true", help="Run repeated development-only threshold and candidate-generation experiments")
     parser.add_argument("--marker-conditioned-role-frames", action="store_true", help="Use preposition-specific role frames; experimental and not enabled by default")
     parser.add_argument("--predicate-sense-experiment", action="store_true", help="Run train/dev-only calibrated PropBank roleset-conditioned role experiment; requires --development-only")
+    parser.add_argument("--adverbial-attachment-experiment", action="store_true", help="Run one development-only ADV attachment experiment")
     parser.add_argument("--wordnet", type=Path, required=True)
     parser.add_argument("--report", type=Path, required=True)
     args = parser.parse_args()
@@ -1275,6 +1301,7 @@ def main():
             extended_diagnostics=args.extended_diagnostics,
             use_marker_conditioned_role_frames=args.marker_conditioned_role_frames,
             predicate_sense_experiment=args.predicate_sense_experiment,
+            run_adverbial_attachment_experiment=args.adverbial_attachment_experiment,
         ),
         "alignment": alignment,
         "runtime": {
