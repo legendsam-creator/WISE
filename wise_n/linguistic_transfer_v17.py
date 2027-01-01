@@ -910,7 +910,7 @@ class EnglishLinguisticTransfer:
                     # chains ("has been inspecting"). Require participial
                     # morphology on the lexical predicate before assigning
                     # passive syntax; uncertain forms remain unclassified.
-                    verb.morphology == "participle"
+                    verb.morphology in {"participle", "unspecified"}
                     and any(
                         tokens[index].upos == "AUX"
                         and (
