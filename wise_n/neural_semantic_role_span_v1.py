@@ -44,14 +44,17 @@ def word_level_states(tokenizer, encoder, tokens: Sequence[str], device, max_len
     word_ids = encoded.word_ids(batch_index=0)
     model_inputs = {key: value.to(device) for key, value in encoded.items()}
     hidden = encoder(**model_inputs).last_hidden_state[0]
+    represented = {value for value in word_ids if value is not None}
+    if len(represented) != len(tokens):
+        raise ValueError(
+            f"sentence truncated by max_length={max_length}; "
+            "increase max_length or account for this row as skipped"
+        )
     states = []
     for word_index in range(len(tokens)):
         positions = [i for i, value in enumerate(word_ids) if value == word_index]
-        if not positions:
-            states.append(hidden.new_zeros(hidden.shape[-1]))
-        else:
-            states.append(hidden[positions].mean(dim=0))
-    return torch.stack(states), len([x for x in word_ids if x is not None])
+        states.append(hidden[positions].mean(dim=0))
+    return torch.stack(states), len(represented)
 
 
 @dataclass(frozen=True)
