@@ -1027,3 +1027,28 @@ def test_part_tagged_to_followed_by_verb_remains_infinitival():
         item.relation == "obl" and item.marker == "to"
         for item in result.arguments
     )
+
+
+
+def test_nominally_biased_marker_can_use_moderate_predicate_specific_evidence():
+    think_of = _sentence([
+        ("researchers", "researcher", "NOUN", "Number=Plur", 2, "nsubj"),
+        ("think", "think", "VERB", "VerbForm=Fin", 0, "root"),
+        ("of", "of", "ADP", "_", 4, "case"),
+        ("engines", "engine", "NOUN", "Number=Plur", 2, "obl"),
+    ])
+    think_about = _sentence([
+        ("researchers", "researcher", "NOUN", "Number=Plur", 2, "nsubj"),
+        ("think", "think", "VERB", "VerbForm=Fin", 0, "root"),
+        ("about", "about", "ADP", "_", 4, "case"),
+        ("engines", "engine", "NOUN", "Number=Plur", 2, "obl"),
+    ])
+    analyzer = EnglishLinguisticTransfer().fit(
+        _training_sentences() + [think_of] * 11 + [think_about] * 30
+    )
+    result = analyzer.analyze("Technicians think of devices.")
+    assert any(
+        item.relation == "obl" and item.marker == "of"
+        and item.source in {"ud_verb_frame_plus_order", "ud_predicate_frame"}
+        for item in result.arguments
+    )
