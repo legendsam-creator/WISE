@@ -647,7 +647,7 @@ class EnglishLinguisticTransfer:
             # predicate. Accept only AUX/ADV material between "to" and the
             # first lexical verb; do not jump across a nominal or conjunction.
             is_infinitive = (
-                token.upos == "ADP"
+                token.upos in {"ADP", "PART"}
                 and surface == "to"
                 and any(
                     tokens[candidate].upos == "VERB"
@@ -820,7 +820,13 @@ class EnglishLinguisticTransfer:
             pp_by_marker: dict[int, int] = {}
             for prep_index in range(span_start, span_end):
                 prep = tokens[prep_index]
-                if prep.upos != "ADP":
+                # In UD English, infinitival "to" is commonly tagged PART.
+                # Preserve that POS analysis but allow a PART-tagged "to"
+                # to introduce a nominal PP when local context supports it.
+                is_nominal_to = (
+                    prep.surface.casefold() == "to" and prep.upos == "PART"
+                )
+                if prep.upos != "ADP" and not is_nominal_to:
                     continue
                 if (
                     prep.surface.casefold() == "to"
