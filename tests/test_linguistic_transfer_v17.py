@@ -796,3 +796,56 @@ def test_active_progressive_be_auxiliary_is_not_misclassified_as_passive():
         and item.relation == "nsubj:pass"
         for item in result.arguments
     )
+
+
+
+def test_reduced_passive_uses_participle_and_by_agent_without_auxiliary():
+    training = _training_sentences() + [
+        _sentence([
+            ("devices", "device", "NOUN", "Number=Plur", 2, "nsubj:pass"),
+            ("repaired", "repair", "VERB", "VerbForm=Part", 0, "root"),
+            ("by", "by", "ADP", "_", 4, "case"),
+            ("technicians", "technician", "NOUN", "Number=Plur", 2, "obl:agent"),
+        ]),
+    ]
+    analyzer = EnglishLinguisticTransfer().fit(training)
+    result = analyzer.analyze("Engines repaired by mechanics.")
+    by_index = {item.index: item.surface.casefold() for item in result.tokens}
+    assert any(
+        by_index[item.head_index] == "repaired"
+        and by_index[item.child_index] == "engines"
+        and item.relation == "nsubj:pass"
+        for item in result.arguments
+    )
+    assert any(
+        by_index[item.head_index] == "repaired"
+        and by_index[item.child_index] == "mechanics"
+        and item.relation == "obl:agent"
+        for item in result.arguments
+    )
+
+
+def test_finite_active_verb_with_by_instrument_phrase_is_not_passive():
+    training = _training_sentences() + [
+        _sentence([
+            ("researchers", "researcher", "NOUN", "Number=Plur", 2, "nsubj"),
+            ("travelled", "travel", "VERB", "Tense=Past|VerbForm=Fin", 0, "root"),
+            ("by", "by", "ADP", "_", 4, "case"),
+            ("bus", "bus", "NOUN", "Number=Sing", 2, "obl"),
+        ]),
+    ]
+    analyzer = EnglishLinguisticTransfer().fit(training)
+    result = analyzer.analyze("Technicians travelled by train.")
+    by_index = {item.index: item.surface.casefold() for item in result.tokens}
+    assert any(
+        by_index[item.head_index] == "travelled"
+        and by_index[item.child_index] == "technicians"
+        and item.relation == "nsubj"
+        for item in result.arguments
+    )
+    assert not any(
+        by_index[item.head_index] == "travelled"
+        and by_index[item.child_index] == "technicians"
+        and item.relation == "nsubj:pass"
+        for item in result.arguments
+    )
