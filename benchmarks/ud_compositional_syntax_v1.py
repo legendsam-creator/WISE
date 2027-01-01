@@ -379,6 +379,32 @@ def evaluate(train: tuple[ConlluSentence, ...], dev: tuple[ConlluSentence, ...],
             "adjustment": adjustment,
             "source": source,
         }
+    context_marker_counts: dict[str, dict[str, Counter]] = defaultdict(
+        lambda: defaultdict(Counter)
+    )
+    for (marker, context, governor_pos), count in (
+        analyzer.case_marker_context_governor_pos_counts.items()
+    ):
+        context_marker_counts[marker][context][governor_pos] += count
+    case_marker_context_prior_diagnostics = {}
+    for marker, contexts in sorted(context_marker_counts.items()):
+        case_marker_context_prior_diagnostics[marker] = {}
+        for context, counts in sorted(contexts.items()):
+            adjustment, source, observations = (
+                analyzer._case_marker_context_attachment_adjustment(marker, context)
+            )
+            total = sum(counts.values())
+            case_marker_context_prior_diagnostics[marker][context] = {
+                "observations": observations,
+                "verb_governor_count": counts.get("VERB", 0),
+                "nominal_governor_count": sum(
+                    count for pos, count in counts.items()
+                    if pos in {"NOUN", "PROPN", "ADJ", "PRON"}
+                ),
+                "verb_governor_share": counts.get("VERB", 0) / total if total else 0.0,
+                "adjustment": adjustment,
+                "source": source,
+            }
     predicate_marker_training_support = {}
     support_bucket_totals: dict[str, Counter] = defaultdict(Counter)
     for key_name in sorted(oblique_predicate_marker_totals):
@@ -468,6 +494,7 @@ def evaluate(train: tuple[ConlluSentence, ...], dev: tuple[ConlluSentence, ...],
         "predicate_marker_training_support": predicate_marker_training_support,
         "predicate_marker_support_buckets": predicate_marker_support_buckets,
         "case_marker_prior_diagnostics": marker_prior_diagnostics,
+        "case_marker_context_prior_diagnostics": case_marker_context_prior_diagnostics,
         "prediction_sources": dict(sorted(source_counts.items())),
         "confidence_prediction_counts": dict(sorted(confidence_bins.items())),
         "promotion": {
@@ -510,6 +537,7 @@ def main() -> None:
         "predicate_marker_training_support": report["predicate_marker_training_support"],
         "predicate_marker_support_buckets": report["predicate_marker_support_buckets"],
         "case_marker_prior_diagnostics": report["case_marker_prior_diagnostics"],
+        "case_marker_context_prior_diagnostics": report["case_marker_context_prior_diagnostics"],
         "performance": report["performance"],
         "final_test_opened": False,
         "output": str(args.output),
