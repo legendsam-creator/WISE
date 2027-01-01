@@ -339,6 +339,7 @@ class PredicateRoleFrameLearner:
     def candidates(
         self, lemma: str, grammatical_relation: str, participant_upos: str,
         marker: str | None = None,
+        roleset_filter: str | None = None,
     ) -> tuple[PredicateRoleCandidate, ...]:
         key = (
             normalize_lemma(lemma),
@@ -365,6 +366,8 @@ class PredicateRoleFrameLearner:
             )
             minimum_pos_tags = 1 if match_level == "exact" else 2
             for (roleset, role), count in counts.items():
+                if roleset_filter is not None and roleset != roleset_filter:
+                    continue
                 documents = len(documents_by_label[(roleset, role)])
                 participant_pos = tuple(sorted(pos_by_label[(roleset, role)]))
                 if (
@@ -390,6 +393,8 @@ class PredicateRoleFrameLearner:
             marker_key = (key[0], key[1], key[2], normalized_marker)
             marker_rows = []
             for (roleset, role), count in self._marker_counts.get(marker_key, {}).items():
+                if roleset_filter is not None and roleset != roleset_filter:
+                    continue
                 documents = len(self._marker_documents[marker_key][(roleset, role)])
                 if documents < self.min_support_documents:
                     continue
@@ -778,6 +783,7 @@ def build_utterance_meaning_v2(
     generate_indirect_object_candidates: bool = False,
     generate_adverbial_candidates: bool = False,
     use_marker_conditioned_role_frames: bool = False,
+    predicate_rolesets: dict[int, str] | None = None,
 ) -> UtteranceMeaning:
     """Build a provisional meaning graph from an ordinary English sentence.
 
@@ -821,6 +827,15 @@ def build_utterance_meaning_v2(
         raise TypeError("generate_adverbial_candidates must be a boolean")
     if not isinstance(use_marker_conditioned_role_frames, bool):
         raise TypeError("use_marker_conditioned_role_frames must be a boolean")
+    if predicate_rolesets is not None:
+        if not isinstance(predicate_rolesets, dict):
+            raise TypeError("predicate_rolesets must be a mapping from token index to roleset")
+        if any(
+            isinstance(index, bool) or not isinstance(index, int) or index < 0
+            or not isinstance(roleset, str) or not roleset.strip()
+            for index, roleset in predicate_rolesets.items()
+        ):
+            raise ValueError("predicate_rolesets contains an invalid token index or roleset")
     if max_argument_candidates_per_relation is not None:
         analysis: LinguisticTransferAnalysis = analyzer.analyze(
             text,
@@ -1477,6 +1492,12 @@ def build_utterance_meaning_v2(
             if predicate_token.upos != "VERB":
                 continue
             event = events[head_index]
+            roleset_filter = (
+                None if predicate_rolesets is None
+                else predicate_rolesets.get(predicate_token.index)
+            )
+            if predicate_rolesets is not None and roleset_filter is None:
+                continue
             for argument in arguments:
                 child = token_by_index[argument.child_index]
                 for candidate in role_frames.candidates(
@@ -1487,6 +1508,7 @@ def build_utterance_meaning_v2(
                     ) else argument.relation,
                     child.upos,
                     marker=(argument.marker if use_marker_conditioned_role_frames else None),
+                    roleset_filter=roleset_filter,
                 )[:max_role_candidates_per_argument]:
                     mention_id = mention_by_token[argument.child_index]
                     role_evidence_id = add_evidence(
