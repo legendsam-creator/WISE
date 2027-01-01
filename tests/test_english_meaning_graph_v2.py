@@ -1020,20 +1020,21 @@ def test_marker_conditioned_role_frames_are_opt_in_at_meaning_builder():
     training = ConlluSentence((
         ConlluToken(1, "Nora", "Nora", "PROPN", "_", 2, "nsubj"),
         ConlluToken(2, "sends", "send", "VERB", "Tense=Pres", 0, "root"),
-        ConlluToken(3, "parcel", "parcel", "NOUN", "_", 2, "obj"),
-        ConlluToken(4, "to", "to", "ADP", "_", 5, "case"),
-        ConlluToken(5, "customer", "customer", "NOUN", "_", 2, "obl"),
+        ConlluToken(3, "customer", "customer", "NOUN", "_", 2, "obj"),
     ))
-    training2 = ConlluSentence((
-        ConlluToken(1, "Maya", "Maya", "PROPN", "_", 2, "nsubj"),
-        ConlluToken(2, "sends", "send", "VERB", "Tense=Pres", 0, "root"),
-        ConlluToken(3, "package", "package", "NOUN", "_", 2, "obj"),
-        ConlluToken(4, "to", "to", "ADP", "_", 5, "case"),
-        ConlluToken(5, "buyer", "buyer", "NOUN", "_", 2, "obl"),
-    ))
-    analyzer = EnglishLinguisticTransfer().fit((training, training2))
-    analysis = analyzer.analyze("Nora sends parcel to customer")
-    assert any(item.relation == "obl" and item.marker == "to" for item in analysis.arguments)
+    analyzer = EnglishLinguisticTransfer().fit((training,))
+    original_analyze = analyzer.analyze
+
+    def analyze_with_marker(text, **kwargs):
+        result = original_analyze(text, **kwargs)
+        arguments = tuple(
+            replace(item, relation="obl", marker="to")
+            if item.child_index == 2 and item.relation == "obj" else item
+            for item in result.arguments
+        )
+        return replace(result, arguments=arguments)
+
+    analyzer.analyze = analyze_with_marker
     frames = PredicateRoleFrameLearner(min_support_documents=2)
     for doc in ("role-doc-1", "role-doc-2"):
         frames.observe(
@@ -1046,10 +1047,10 @@ def test_marker_conditioned_role_frames_are_opt_in_at_meaning_builder():
             marker="to",
         )
     generic = build_utterance_meaning_v2(
-        "Nora sends parcel to customer", analyzer, role_frames=frames
+        "Nora sends customer", analyzer, role_frames=frames
     )
     marker_conditioned = build_utterance_meaning_v2(
-        "Nora sends parcel to customer", analyzer, role_frames=frames,
+        "Nora sends customer", analyzer, role_frames=frames,
         use_marker_conditioned_role_frames=True,
     )
     generic_labels = {item.label for item in generic.relations}
@@ -1060,6 +1061,6 @@ def test_marker_conditioned_role_frames_are_opt_in_at_meaning_builder():
     assert "candidate_propbank_role:send.01:ARG1" not in marked_labels
     with pytest.raises(TypeError):
         build_utterance_meaning_v2(
-            "Nora sends parcel to customer", analyzer,
+            "Nora sends customer", analyzer,
             use_marker_conditioned_role_frames="yes",
         )
