@@ -990,7 +990,7 @@ def test_marker_conditioned_role_frames_take_precedence_and_roundtrip():
         )
     generic = learner.candidates("send", "obl", "NOUN")
     marked = learner.candidates("send", "obl", "NOUN", marker="to")
-    assert [item.role for item in generic] == ["ARG1"]
+    assert {item.role for item in generic} == {"ARG1", "ARG2"}
     assert [item.role for item in marked] == ["ARG2"]
     assert marked[0].match_level == "exact_marker"
     assert marked[0].marker == "to"
@@ -1008,7 +1008,7 @@ def test_fit_gold_sentences_extracts_single_ud_case_marker():
         dependency_relations=("nsubj", "root", "obj", "case", "obl"),
         predicates=(SimpleNamespace(
             token_index=1, lemma="send", roleset="send.01",
-            arguments=(SimpleNamespace(start_token=4, end_token=4, grammatical_relation="obl"),),
+            arguments=(SimpleNamespace(start_token=4, end_token=4, grammatical_relation="obl", role="ARG1"),),
         ),),
     )
     learner = PredicateRoleFrameLearner(min_support_documents=1)
