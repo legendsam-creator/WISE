@@ -777,6 +777,7 @@ def build_utterance_meaning_v2(
     max_argument_candidates_per_relation: int | None = None,
     generate_indirect_object_candidates: bool = False,
     generate_adverbial_candidates: bool = False,
+    use_marker_conditioned_role_frames: bool = False,
 ) -> UtteranceMeaning:
     """Build a provisional meaning graph from an ordinary English sentence.
 
@@ -818,6 +819,8 @@ def build_utterance_meaning_v2(
         raise TypeError("generate_indirect_object_candidates must be a boolean")
     if not isinstance(generate_adverbial_candidates, bool):
         raise TypeError("generate_adverbial_candidates must be a boolean")
+    if not isinstance(use_marker_conditioned_role_frames, bool):
+        raise TypeError("use_marker_conditioned_role_frames must be a boolean")
     if max_argument_candidates_per_relation is not None:
         analysis: LinguisticTransferAnalysis = analyzer.analyze(
             text,
@@ -1482,7 +1485,8 @@ def build_utterance_meaning_v2(
                         argument.relation == "nsubj"
                         and _is_passive_predicate(predicate_token, tokens)
                     ) else argument.relation,
-                    child.upos, marker=argument.marker,
+                    child.upos,
+                    marker=(argument.marker if use_marker_conditioned_role_frames else None),
                 )[:max_role_candidates_per_argument]:
                     mention_id = mention_by_token[argument.child_index]
                     role_evidence_id = add_evidence(

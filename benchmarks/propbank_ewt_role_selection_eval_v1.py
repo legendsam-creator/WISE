@@ -751,7 +751,7 @@ def _adverbial_candidate_experiment(validation, analyzer, role_frames):
     }
 
 
-def evaluate(sentences, analyzer, *, include_test: bool = True, extended_diagnostics: bool = False):
+def evaluate(sentences, analyzer, *, include_test: bool = True, extended_diagnostics: bool = False, use_marker_conditioned_role_frames: bool = False):
     train = tuple(x for x in sentences if x.split == "train")
     validation = tuple(x for x in sentences if x.split == "dev")
     test = tuple(x for x in sentences if x.split == "test") if include_test else ()
@@ -774,6 +774,7 @@ def evaluate(sentences, analyzer, *, include_test: bool = True, extended_diagnos
             meaning = build_utterance_meaning_v2(
                 sentence.text, analyzer, role_frames=role_frames,
                 utterance_id=sentence.sentence_id,
+                use_marker_conditioned_role_frames=use_marker_conditioned_role_frames,
             )
             rows = _role_candidate_calibration_rows(sentence, meaning)
             validation_rows.extend(rows)
@@ -966,6 +967,7 @@ def evaluate(sentences, analyzer, *, include_test: bool = True, extended_diagnos
             "test_labels_used_for_selection_or_calibration": False,
         } if include_test else None),
         "evaluation_mode": "full_locked_test" if include_test else "development_only_test_not_loaded",
+        "role_candidate_mode": "marker_conditioned" if use_marker_conditioned_role_frames else "generic_predicate_relation",
         "research_profile": {
             "extended_diagnostics_enabled": extended_diagnostics,
             "stage_seconds": stage_timings,
@@ -993,6 +995,7 @@ def main():
     parser.add_argument("--ud-test", type=Path)
     parser.add_argument("--development-only", action="store_true", help="Do not load, inspect, or evaluate held-out test documents")
     parser.add_argument("--extended-diagnostics", action="store_true", help="Run repeated development-only threshold and candidate-generation experiments")
+    parser.add_argument("--marker-conditioned-role-frames", action="store_true", help="Use preposition-specific role frames; experimental and not enabled by default")
     parser.add_argument("--wordnet", type=Path, required=True)
     parser.add_argument("--report", type=Path, required=True)
     args = parser.parse_args()
@@ -1016,6 +1019,7 @@ def main():
             sentences, analyzer,
             include_test=not args.development_only,
             extended_diagnostics=args.extended_diagnostics,
+            use_marker_conditioned_role_frames=args.marker_conditioned_role_frames,
         ),
         "alignment": alignment,
         "runtime": {
