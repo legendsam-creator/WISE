@@ -202,6 +202,7 @@ def evaluate(train: tuple[ConlluSentence, ...], dev: tuple[ConlluSentence, ...],
     oblique_marker_totals: dict[str, Counter] = defaultdict(Counter)
     confidence_bins = Counter()
     source_counts = Counter()
+    pp_diagnostic_totals = Counter()
     aligned = 0
     character_aligned = 0
     scored_sentences = 0
@@ -217,6 +218,7 @@ def evaluate(train: tuple[ConlluSentence, ...], dev: tuple[ConlluSentence, ...],
         analysis_started = perf_counter()
         result = analyzer.analyze(text)
         analysis_seconds += perf_counter() - analysis_started
+        pp_diagnostic_totals.update(analyzer._last_pp_diagnostics)
         gold_forms = [token.form.casefold() for token in sentence.tokens]
         predicted_forms = [token.surface.casefold() for token in result.tokens]
         gold_token_total += len(gold_forms)
@@ -333,6 +335,7 @@ def evaluate(train: tuple[ConlluSentence, ...], dev: tuple[ConlluSentence, ...],
             for marker, values in sorted(oblique_marker_totals.items())
         },
         "case_marker_prior_diagnostics": marker_prior_diagnostics,
+        "pp_candidate_diagnostics": dict(sorted(pp_diagnostic_totals.items())),
         "prediction_sources": dict(sorted(source_counts.items())),
         "confidence_prediction_counts": dict(sorted(confidence_bins.items())),
         "promotion": {
@@ -370,6 +373,7 @@ def main() -> None:
         "by_relation": report["by_relation"],
         "by_oblique_marker": report["by_oblique_marker"],
         "case_marker_prior_diagnostics": report["case_marker_prior_diagnostics"],
+        "pp_candidate_diagnostics": report["pp_candidate_diagnostics"],
         "performance": report["performance"],
         "final_test_opened": False,
         "output": str(args.output),
