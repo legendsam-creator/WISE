@@ -12,9 +12,8 @@ import hashlib
 import json
 from collections import Counter, defaultdict
 from pathlib import Path
-from typing import Iterable
 
-from wise_n.linguistic_analysis_v15 import ConlluSentence, read_conllu
+from wise_n.linguistic_analysis_v15 import ConlluSentence, parse_conllu
 from wise_n.linguistic_transfer_v17 import EnglishLinguisticTransfer
 
 TARGET_RELATIONS = frozenset({"nsubj", "nsubj:pass", "obj", "obl", "obl:agent"})
@@ -187,8 +186,8 @@ def main() -> None:
     train_bytes = args.ud_train.read_bytes()
     dev_bytes = args.ud_dev.read_bytes()
     report = evaluate(
-        read_conllu(train_bytes.decode("utf-8")),
-        read_conllu(dev_bytes.decode("utf-8")),
+        parse_conllu(train_bytes.decode("utf-8")),
+        parse_conllu(dev_bytes.decode("utf-8")),
         train_sha256=hashlib.sha256(train_bytes).hexdigest(),
         dev_sha256=hashlib.sha256(dev_bytes).hexdigest(),
     )
