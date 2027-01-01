@@ -1092,10 +1092,20 @@ class EnglishLinguisticTransfer:
                     has_corpus_predicate_marker_preference = (
                         marker_observations >= 8 and marker_adjustment > 0
                     )
+                    predicate_oblique_total = self.verb_oblique_marker_totals.get(
+                        verb_lemma, 0
+                    )
+                    predicate_marker_share = (
+                        marker_support / predicate_oblique_total
+                        if predicate_oblique_total else 0.0
+                    )
                     strongly_nominal_marker_without_predicate_evidence = (
                         marker_total >= 8
                         and marker_verb_share <= 0.15
-                        and marker_support < 2
+                        and (
+                            marker_support < 5
+                            or predicate_marker_share < 0.50
+                        )
                     )
                     if strongly_nominal_marker_without_predicate_evidence:
                         continue
