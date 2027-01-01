@@ -1105,13 +1105,17 @@ class EnglishLinguisticTransfer:
                         marker_support / predicate_oblique_total
                         if predicate_oblique_total else 0.0
                     )
+                    has_strong_predicate_marker_evidence = (
+                        marker_support >= 2
+                        and (
+                            marker_support >= 8
+                            or predicate_marker_share >= 0.10
+                        )
+                    )
                     strongly_nominal_marker_without_predicate_evidence = (
                         marker_total >= 8
                         and marker_verb_share <= 0.15
-                        and (
-                            marker_support < 5
-                            or predicate_marker_share < 0.50
-                        )
+                        and not has_strong_predicate_marker_evidence
                     )
                     if strongly_nominal_marker_without_predicate_evidence:
                         continue
