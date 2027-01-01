@@ -100,6 +100,11 @@ def _score_sentence(
     if predicted_to_gold is None:
         predicted_to_gold = {index: index for index in range(len(predicted.tokens))}
     gold_edges = set()
+    gold_oblique_markers = {}
+    children_by_head = defaultdict(list)
+    for token in gold.tokens:
+        if token.head:
+            children_by_head[token.head].append(token)
     for dep_position, token in enumerate(gold.tokens):
         if token.deprel not in TARGET_RELATIONS or token.head == 0:
             continue
@@ -114,9 +119,19 @@ def _score_sentence(
             continue
         if token.upos not in {"NOUN", "PROPN", "PRON"}:
             continue
-        gold_edges.add((head_position, dep_position, token.deprel))
+        edge = (head_position, dep_position, token.deprel)
+        gold_edges.add(edge)
+        if token.deprel in {"obl", "obl:agent"}:
+            case_markers = [
+                child.lemma.casefold()
+                for child in children_by_head.get(token.token_id, ())
+                if child.deprel.split(":", 1)[0] == "case"
+            ]
+            if case_markers:
+                gold_oblique_markers[edge] = "+".join(sorted(case_markers))
 
     predicted_edges = set()
+    predicted_oblique_markers = {}
     for item in predicted.arguments:
         if item.relation not in TARGET_RELATIONS:
             continue
@@ -128,7 +143,10 @@ def _score_sentence(
             continue
         if gold.tokens[child_position].upos not in {"NOUN", "PROPN", "PRON"}:
             continue
-        predicted_edges.add((head_position, child_position, item.relation))
+        edge = (head_position, child_position, item.relation)
+        predicted_edges.add(edge)
+        if item.relation in {"obl", "obl:agent"} and item.marker:
+            predicted_oblique_markers[edge] = item.marker.casefold()
 
     true_positive = gold_edges & predicted_edges
     attachment_gold = {(head, child) for head, child, _ in gold_edges}
@@ -140,6 +158,14 @@ def _score_sentence(
         p = {edge for edge in predicted_edges if edge[2] == relation}
         tp = len(g & p)
         by_relation[relation] = {"gold": len(g), "predicted": len(p), "true_positive": tp}
+    marker_names = set(gold_oblique_markers.values()) | set(predicted_oblique_markers.values())
+    by_oblique_marker = {}
+    for marker in sorted(marker_names):
+        g = {edge for edge, value in gold_oblique_markers.items() if value == marker}
+        p = {edge for edge, value in predicted_oblique_markers.items() if value == marker}
+        by_oblique_marker[marker] = {
+            "gold": len(g), "predicted": len(p), "true_positive": len(g & p)
+        }
     return {
         "gold": gold_edges,
         "predicted": predicted_edges,
@@ -148,6 +174,7 @@ def _score_sentence(
         "attachment_predicted": attachment_pred,
         "attachment_true_positive": attachment_tp,
         "by_relation": by_relation,
+        "by_oblique_marker": by_oblique_marker,
     }
 
 
@@ -172,6 +199,7 @@ def evaluate(train: tuple[ConlluSentence, ...], dev: tuple[ConlluSentence, ...],
     analysis_seconds = 0.0
     totals = Counter()
     relation_totals: dict[str, Counter] = defaultdict(Counter)
+    oblique_marker_totals: dict[str, Counter] = defaultdict(Counter)
     confidence_bins = Counter()
     source_counts = Counter()
     aligned = 0
@@ -216,6 +244,9 @@ def evaluate(train: tuple[ConlluSentence, ...], dev: tuple[ConlluSentence, ...],
         for relation, values in scored["by_relation"].items():
             for key, value in values.items():
                 relation_totals[relation][key] += value
+        for marker, values in scored["by_oblique_marker"].items():
+            for key, value in values.items():
+                oblique_marker_totals[marker][key] += value
         for item in result.arguments:
             if item.relation not in TARGET_RELATIONS:
                 continue
@@ -278,6 +309,10 @@ def evaluate(train: tuple[ConlluSentence, ...], dev: tuple[ConlluSentence, ...],
         "by_relation": {
             relation: _prf(values["true_positive"], values["predicted"], values["gold"])
             for relation, values in sorted(relation_totals.items())
+        },
+        "by_oblique_marker": {
+            marker: _prf(values["true_positive"], values["predicted"], values["gold"])
+            for marker, values in sorted(oblique_marker_totals.items())
         },
         "prediction_sources": dict(sorted(source_counts.items())),
         "confidence_prediction_counts": dict(sorted(confidence_bins.items())),
