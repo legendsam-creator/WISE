@@ -220,3 +220,17 @@ def test_masc_archive_member_filter_excludes_appledouble_sidecars():
     assert _masc_conll_member_names(names) == (
         "masc-conll/data/written/110CYL067.conll",
     )
+
+
+
+def test_corpus_benchmark_scratch_store_uses_wal_normal_sync(tmp_path: Path):
+    from benchmarks.run_corpus_shared_learning_v1 import _open_scratch_learning_store
+
+    store = _open_scratch_learning_store(tmp_path / "scratch.sqlite3")
+    try:
+        journal_mode = store._conn.execute("PRAGMA journal_mode").fetchone()[0]
+        synchronous = store._conn.execute("PRAGMA synchronous").fetchone()[0]
+        assert journal_mode.casefold() == "wal"
+        assert synchronous == 1  # NORMAL; safe for a disposable, reproducible CI store.
+    finally:
+        store.close()
