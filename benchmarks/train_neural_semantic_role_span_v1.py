@@ -31,10 +31,15 @@ def evaluate(model, tokenizer, rows, label_to_id, device, max_span_tokens, max_l
     predicted = set()
     gold = set()
     confusion = Counter()
+    skipped_long_sentences = 0
     with torch.no_grad():
         for row in rows:
             tokens = row.tokens
-            states, _ = word_level_states(tokenizer, model.encoder, tokens, device, max_length)
+            try:
+                states, _ = word_level_states(tokenizer, model.encoder, tokens, device, max_length)
+            except ValueError:
+                skipped_long_sentences += 1
+                continue
             for predicate in row.predicates:
                 spans = list(candidate_spans(len(tokens), predicate.token_index, max_span_tokens))
                 logits = model.score_spans(states, predicate.token_index, spans)
@@ -74,6 +79,7 @@ def evaluate(model, tokenizer, rows, label_to_id, device, max_span_tokens, max_l
             "f1": 2 * precision * recall / (precision + recall) if precision + recall else 0.0,
         },
         "per_role": per_role,
+        "sentences_skipped_for_encoder_length": skipped_long_sentences,
         "candidate_confusion": {f"{a}->{b}": n for (a, b), n in sorted(confusion.items())},
     }
 
@@ -117,6 +123,7 @@ def main():
     model = PredicateConditionedSpanScorer(encoder, hidden_size, role_labels).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.learning_rate)
     history = []
+    training_length_skips = 0
     for epoch in range(args.epochs):
         model.train()
         losses = []
@@ -128,7 +135,11 @@ def main():
             )
             if not examples:
                 continue
-            states, _ = word_level_states(tokenizer, model.encoder, row.tokens, device, args.max_length)
+            try:
+                states, _ = word_level_states(tokenizer, model.encoder, row.tokens, device, args.max_length)
+            except ValueError:
+                training_length_skips += 1
+                continue
             groups = {}
             for pred_index, span, label in examples:
                 groups.setdefault(pred_index, []).append((span, label))
@@ -173,7 +184,9 @@ def main():
         "reserved_test_sentences": len(test), "training_documents": len(train_docs),
         "validation_documents": len(val_docs), "document_overlap": 0,
         "test_used_for_training_or_selection": False, "source_parse_failures": parse_failures,
-        "negative_sampling_ratio": args.negative_ratio, "epochs": history,
+        "negative_sampling_ratio": args.negative_ratio,
+        "training_sentence_length_skips_total_across_epochs": training_length_skips,
+        "epochs": history,
         "validation": final_metrics, "predictions_auto_accepted": False,
         "calibrated": False, "raw_text_predicate_detection_measured": False,
     }
