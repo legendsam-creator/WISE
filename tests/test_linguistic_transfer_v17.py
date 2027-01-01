@@ -527,3 +527,32 @@ def test_unseen_combinations_infer_arguments_from_order_not_sentence_lookup():
         }
         assert (expected_subject, "nsubj") in roles, (sentence, roles)
         assert (expected_object, "obj") in roles, (sentence, roles)
+
+
+def test_relative_clause_gap_attaches_antecedent_as_missing_subject_or_object():
+    analyzer = EnglishLinguisticTransfer().fit(_training_sentences())
+
+    cases = (
+        (
+            "The mechanic who repaired engines.",
+            "mechanic",
+            "repaired",
+            "nsubj",
+        ),
+        (
+            "The device that technicians repaired.",
+            "device",
+            "repaired",
+            "obj",
+        ),
+    )
+    for sentence, antecedent, predicate, relation in cases:
+        result = analyzer.analyze(sentence)
+        by_index = {item.index: item.surface.casefold() for item in result.tokens}
+        assert any(
+            by_index[item.head_index] == predicate
+            and by_index[item.child_index] == antecedent
+            and item.relation == relation
+            and item.source == "relative_clause_gap"
+            for item in result.arguments
+        ), (sentence, result.tokens, result.arguments)
