@@ -637,3 +637,67 @@ def test_object_control_uses_matrix_object_as_infinitival_subject():
         and item.source == "subject_control_inheritance"
         for item in complement_subjects
     )
+
+def test_raising_subject_is_inherited_as_syntax_not_semantic_agent():
+    training = _training_sentences() + [
+        _sentence([
+            ("researchers", "researcher", "NOUN", "Number=Plur", 2, "nsubj"),
+            ("seemed", "seem", "VERB", "Tense=Past|VerbForm=Fin", 0, "root"),
+            ("to", "to", "ADP", "_", 4, "mark"),
+            ("inspect", "inspect", "VERB", "VerbForm=Inf", 2, "xcomp"),
+            ("devices", "device", "NOUN", "Number=Plur", 4, "obj"),
+        ]),
+    ]
+    analyzer = EnglishLinguisticTransfer().fit(training)
+    result = analyzer.analyze("Technicians seem to inspect devices.")
+    by_index = {item.index: item.surface.casefold() for item in result.tokens}
+    inherited = [
+        item for item in result.arguments
+        if by_index[item.head_index] == "inspect"
+        and by_index[item.child_index] == "technicians"
+        and item.relation == "nsubj"
+    ]
+    assert any(
+        item.source == "raising_subject_inheritance"
+        for item in inherited
+    )
+    assert not any(
+        item.source in {"semantic_agent", "agent_role_assignment"}
+        for item in inherited
+    )
+
+
+def test_passive_clause_preserves_passive_subject_and_agent_relations():
+    training = _training_sentences() + [
+        _sentence([
+            ("devices", "device", "NOUN", "Number=Plur", 3, "nsubj:pass"),
+            ("were", "be", "AUX", "Tense=Past|VerbForm=Fin", 3, "aux:pass"),
+            ("repaired", "repair", "VERB", "Tense=Past|VerbForm=Part", 0, "root"),
+            ("by", "by", "ADP", "_", 5, "case"),
+            ("technicians", "technician", "NOUN", "Number=Plur", 3, "obl:agent"),
+        ]),
+    ]
+    analyzer = EnglishLinguisticTransfer().fit(training)
+    result = analyzer.analyze("Engines were inspected by mechanics.")
+    by_index = {item.index: item.surface.casefold() for item in result.tokens}
+    assert any(
+        by_index[item.head_index] == "inspected"
+        and by_index[item.child_index] == "engines"
+        and item.relation == "nsubj:pass"
+        and item.source == "passive_subject_attachment"
+        for item in result.arguments
+    )
+    assert any(
+        by_index[item.head_index] == "inspected"
+        and by_index[item.child_index] == "mechanics"
+        and item.relation == "obl:agent"
+        and item.source == "passive_agent_attachment"
+        and item.marker == "by"
+        for item in result.arguments
+    )
+    assert not any(
+        by_index[item.head_index] == "inspected"
+        and by_index[item.child_index] == "engines"
+        and item.relation == "nsubj"
+        for item in result.arguments
+    )
