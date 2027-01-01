@@ -1043,8 +1043,14 @@ def test_nominally_biased_marker_can_use_moderate_predicate_specific_evidence():
         ("about", "about", "ADP", "_", 4, "case"),
         ("engines", "engine", "NOUN", "Number=Plur", 2, "obl"),
     ])
+    noun_of = _sentence([
+        ("covers", "cover", "NOUN", "Number=Plur", 0, "root"),
+        ("of", "of", "ADP", "_", 3, "case"),
+        ("manuals", "manual", "NOUN", "Number=Plur", 1, "nmod"),
+    ])
     analyzer = EnglishLinguisticTransfer().fit(
         _training_sentences() + [think_of] * 11 + [think_about] * 30
+        + [noun_of] * 100
     )
     result = analyzer.analyze("Technicians think of devices.")
     assert any(
@@ -1106,7 +1112,7 @@ def test_object_adjacent_nominal_marker_abstains_when_predicate_share_is_weak():
         ("manuals", "manual", "NOUN", "Number=Plur", 1, "nmod"),
     ])
     analyzer = EnglishLinguisticTransfer().fit(
-        _training_sentences() + [take_of] * 28 + [take_to] * 161 + [noun_of] * 100
+        _training_sentences() + [take_of] * 28 + [take_to] * 161 + [noun_of] * 200
     )
     result = analyzer.analyze("Technicians take care of devices.")
     assert any(
