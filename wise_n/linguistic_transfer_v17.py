@@ -642,22 +642,40 @@ class EnglishLinguisticTransfer:
             # matrix verb (The device that failed...). Keep its pronoun inside
             # the subordinate clause and do not require a left-side predicate.
             relative_antecedent = None
-            for candidate_index in range(
-                index - 1, max(sentence_start - 1, index - 4), -1
-            ):
-                candidate = tokens[candidate_index]
-                if candidate.upos in nominal:
-                    relative_antecedent = candidate_index
-                    break
+            candidate_index = index - 1
+            # A preposition immediately before the relative pronoun belongs
+            # to the relative clause ("the engine to which..."). A preposition
+            # before the candidate nominal instead marks a PP object, which
+            # must not steal the antecedent ("the pilot from Nairobi who...").
+            if candidate_index >= sentence_start and tokens[candidate_index].upos == "ADP":
+                candidate_index -= 1
                 if (
-                    candidate.upos == "ADP"
-                    or (
-                        candidate.upos == "PUNCT"
-                        and candidate.surface == ","
+                    candidate_index >= sentence_start
+                    and tokens[candidate_index].upos == "PUNCT"
+                    and tokens[candidate_index].surface == ","
+                ):
+                    candidate_index -= 1
+                if (
+                    candidate_index >= sentence_start
+                    and tokens[candidate_index].upos in nominal
+                ):
+                    relative_antecedent = candidate_index
+            else:
+                if (
+                    candidate_index >= sentence_start
+                    and tokens[candidate_index].upos == "PUNCT"
+                    and tokens[candidate_index].surface == ","
+                ):
+                    candidate_index -= 1
+                if (
+                    candidate_index >= sentence_start
+                    and tokens[candidate_index].upos in nominal
+                    and not (
+                        candidate_index > sentence_start
+                        and tokens[candidate_index - 1].upos == "ADP"
                     )
                 ):
-                    continue
-                break
+                    relative_antecedent = candidate_index
             prior_is_nominal = relative_antecedent is not None
             has_overt_subject = (
                 right is not None
