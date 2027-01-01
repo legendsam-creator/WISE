@@ -97,6 +97,28 @@ The exact Viterbi semantic-role evaluation was attempted after the bounded role 
 
 **Operational decision:** keep the bounded chart semantic-role result as the only completed parser-discovered role score (exact-span F1 14.03%, rejected for integration). Do not rerun the full exact-Viterbi role stage in the main 45-minute workflow. Exact Viterbi remains a promising parser candidate, but its semantic-role utility is unmeasured. A future role experiment should first use a deliberately bounded, document-disjoint training subset and a fixed validation protocol, report its sample size and runtime, and be treated as exploratory rather than directly comparable with the full-data bounded result. Keep the reserved test partition untouched.
 
+### Bounded exact-Viterbi semantic-role follow-up
+
+A bounded exploratory gate now evaluates the exact Viterbi parser on a
+stable four-document subset of the 28 training documents, while retaining all
+148 validation sentences from the same six document-disjoint validation
+documents. The subset is selected by ascending SHA-256 of each training
+document ID, with the ID as a deterministic tie-breaker; all sentences from
+each selected document are retained. The report records the selected document
+IDs, sentence count, and subset-selection policy. The reserved 603-sentence
+test partition remains excluded.
+
+This experiment is explicitly exploratory and is **not directly comparable**
+with the full 28-document bounded-chart result. It tests whether exact parser
+candidate extraction can be completed within a controlled CI budget and
+whether its role predictions justify further work. The exact-Viterbi step has
+a 12-minute step timeout and is isolated from the main bounded-chart result.
+A timeout is an operational failure to measure, not a role-model score. No
+integration decision may be based on parser completion alone: compare exact
+predicate-role-span precision/recall/F1, predicate detection, candidate
+coverage, training parse coverage, and runtime. Keep the full-data conditional
+baseline and the bounded-chart negative result unchanged.
+
 ## Earlier rejected experiments
 
 A simple predicate-sense Naive Bayes baseline achieved 27.24% top-1 accuracy and 7.28% macro F1 over 525 validation predicates. Although 87.81% of validation predicate-sense instances had an exact lemma/roleset pair represented in training, accuracy on seen pairs was only 31.02%; unseen-sense accuracy was 0%. It is not used to condition semantic-role predictions.
