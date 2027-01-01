@@ -1,0 +1,209 @@
+"""Document-held-out evaluation of WISE's compositional argument hypotheses.
+
+The analyzer is fitted only on UD English EWT train sentences. Development
+sentences are passed to analyze() as surface text; gold heads and relations are
+consulted only by the scorer after predictions have been produced. The final
+test split is never opened by this benchmark.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+from collections import Counter, defaultdict
+from pathlib import Path
+from typing import Iterable
+
+from wise_n.linguistic_analysis_v15 import ConlluSentence, read_conllu
+from wise_n.linguistic_transfer_v17 import EnglishLinguisticTransfer
+
+TARGET_RELATIONS = frozenset({"nsubj", "nsubj:pass", "obj", "obl", "obl:agent"})
+
+
+def _surface_text(sentence: ConlluSentence) -> str:
+    """Reconstruct a token-preserving input string without exposing annotations."""
+    parts: list[str] = []
+    no_space_before = {".", ",", "!", "?", ";", ":", "%", ")", "]", "}"}
+    no_space_after = {"(", "[", "{"}
+    for token in sentence.tokens:
+        form = token.form
+        if not parts:
+            parts.append(form)
+        elif form in no_space_before:
+            parts[-1] += form
+        elif parts[-1] in no_space_after:
+            parts[-1] += form
+        else:
+            parts.append(form)
+    return " ".join(parts)
+
+
+def _score_sentence(gold: ConlluSentence, predicted) -> dict:
+    """Score exact head/dependent/relation tuples after token alignment."""
+    gold_edges = set()
+    for dep_position, token in enumerate(gold.tokens):
+        if token.deprel not in TARGET_RELATIONS or token.head == 0:
+            continue
+        head_position = next(
+            (i for i, candidate in enumerate(gold.tokens)
+             if candidate.token_id == token.head),
+            None,
+        )
+        if head_position is None:
+            continue
+        if gold.tokens[head_position].upos != "VERB":
+            continue
+        if token.upos not in {"NOUN", "PROPN", "PRON"}:
+            continue
+        gold_edges.add((head_position, dep_position, token.deprel))
+
+    predicted_edges = {
+        (item.head_index, item.child_index, item.relation)
+        for item in predicted.arguments
+        if item.relation in TARGET_RELATIONS
+        and 0 <= item.head_index < len(predicted.tokens)
+        and 0 <= item.child_index < len(predicted.tokens)
+        and predicted.tokens[item.head_index].upos == "VERB"
+        and predicted.tokens[item.child_index].upos in {"NOUN", "PROPN", "PRON"}
+    }
+    true_positive = gold_edges & predicted_edges
+    attachment_gold = {(head, child) for head, child, _ in gold_edges}
+    attachment_pred = {(head, child) for head, child, _ in predicted_edges}
+    attachment_tp = attachment_gold & attachment_pred
+    by_relation = {}
+    for relation in sorted(TARGET_RELATIONS):
+        g = {edge for edge in gold_edges if edge[2] == relation}
+        p = {edge for edge in predicted_edges if edge[2] == relation}
+        tp = len(g & p)
+        by_relation[relation] = {"gold": len(g), "predicted": len(p), "true_positive": tp}
+    return {
+        "gold": gold_edges,
+        "predicted": predicted_edges,
+        "true_positive": true_positive,
+        "attachment_gold": attachment_gold,
+        "attachment_predicted": attachment_pred,
+        "attachment_true_positive": attachment_tp,
+        "by_relation": by_relation,
+    }
+
+
+def _prf(tp: int, predicted: int, gold: int) -> dict:
+    precision = tp / predicted if predicted else 0.0
+    recall = tp / gold if gold else 0.0
+    return {
+        "precision": precision, "recall": recall,
+        "f1": 2 * precision * recall / (precision + recall)
+        if precision + recall else 0.0,
+        "true_positive": tp, "predicted": predicted, "gold": gold,
+    }
+
+
+def evaluate(train: tuple[ConlluSentence, ...], dev: tuple[ConlluSentence, ...],
+             *, train_sha256: str, dev_sha256: str) -> dict:
+    if not train or not dev:
+        raise ValueError("UD train and development partitions must both be non-empty")
+    analyzer = EnglishLinguisticTransfer().fit(train)
+    totals = Counter()
+    relation_totals: dict[str, Counter] = defaultdict(Counter)
+    confidence_bins = Counter()
+    source_counts = Counter()
+    aligned = 0
+    token_mismatches = 0
+    for sentence in dev:
+        text = _surface_text(sentence)
+        result = analyzer.analyze(text)
+        gold_forms = [token.form.casefold() for token in sentence.tokens]
+        predicted_forms = [token.surface.casefold() for token in result.tokens]
+        if gold_forms != predicted_forms:
+            token_mismatches += 1
+            continue
+        aligned += 1
+        scored = _score_sentence(sentence, result)
+        totals["gold"] += len(scored["gold"])
+        totals["predicted"] += len(scored["predicted"])
+        totals["tp"] += len(scored["true_positive"])
+        totals["attachment_gold"] += len(scored["attachment_gold"])
+        totals["attachment_predicted"] += len(scored["attachment_predicted"])
+        totals["attachment_tp"] += len(scored["attachment_true_positive"])
+        for relation, values in scored["by_relation"].items():
+            for key, value in values.items():
+                relation_totals[relation][key] += value
+        for item in result.arguments:
+            if item.relation not in TARGET_RELATIONS:
+                continue
+            bucket = min(9, int(item.confidence * 10))
+            confidence_bins[f"{bucket / 10:.1f}-{(bucket + 1) / 10:.1f}"] += 1
+            source_counts[item.source] += 1
+
+    if not aligned:
+        raise ValueError("no development sentences aligned with analyzer tokenization")
+    return {
+        "schema": "WISE.UDCompositionalSyntaxEvaluation.v1",
+        "training": {
+            "sentences": len(train), "tokens": sum(len(s.tokens) for s in train),
+            "sha256": train_sha256,
+        },
+        "development": {
+            "sentences": len(dev), "aligned_sentences": aligned,
+            "tokenization_mismatches": token_mismatches,
+            "alignment_coverage": aligned / len(dev),
+            "tokens": sum(len(s.tokens) for s in dev),
+            "sha256": dev_sha256,
+        },
+        "evaluation_contract": {
+            "training_partition": "UD English EWT train only",
+            "scored_partition": "UD English EWT development only",
+            "final_test_opened": False,
+            "gold_dependencies_passed_to_analyzer": False,
+            "exact_relation_subtypes_preserved": True,
+            "target_relations": sorted(TARGET_RELATIONS),
+            "unit": "exact token-indexed head/dependent/relation arc",
+            "note": "This measures syntactic argument hypotheses, not semantic roles or unrestricted comprehension.",
+        },
+        "exact_arc": _prf(totals["tp"], totals["predicted"], totals["gold"]),
+        "attachment_only": _prf(
+            totals["attachment_tp"], totals["attachment_predicted"],
+            totals["attachment_gold"],
+        ),
+        "by_relation": {
+            relation: _prf(values["true_positive"], values["predicted"], values["gold"])
+            for relation, values in sorted(relation_totals.items())
+        },
+        "prediction_sources": dict(sorted(source_counts.items())),
+        "confidence_prediction_counts": dict(sorted(confidence_bins.items())),
+        "promotion": {
+            "promoted": False,
+            "reason": "measurement-only benchmark; no threshold or production policy selected",
+        },
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--ud-train", required=True, type=Path)
+    parser.add_argument("--ud-dev", required=True, type=Path)
+    parser.add_argument("--output", required=True, type=Path)
+    args = parser.parse_args()
+    train_bytes = args.ud_train.read_bytes()
+    dev_bytes = args.ud_dev.read_bytes()
+    report = evaluate(
+        read_conllu(train_bytes.decode("utf-8")),
+        read_conllu(dev_bytes.decode("utf-8")),
+        train_sha256=hashlib.sha256(train_bytes).hexdigest(),
+        dev_sha256=hashlib.sha256(dev_bytes).hexdigest(),
+    )
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    print(json.dumps({
+        "training_sentences": report["training"]["sentences"],
+        "development_sentences": report["development"]["sentences"],
+        "alignment_coverage": report["development"]["alignment_coverage"],
+        "exact_arc": report["exact_arc"],
+        "attachment_only": report["attachment_only"],
+        "final_test_opened": False,
+        "output": str(args.output),
+    }, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()
