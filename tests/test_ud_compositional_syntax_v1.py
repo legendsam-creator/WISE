@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from wise_n.linguistic_analysis_v15 import ConlluSentence, ConlluToken
-from benchmarks.ud_compositional_syntax_v1 import _prf, _score_sentence
+from benchmarks.ud_compositional_syntax_v1 import _alignment_failure_kind, _prf, _score_sentence
 
 
 def _sentence():
@@ -44,3 +44,19 @@ def test_prf_reports_zero_denominators_without_division_errors():
         "precision": 0.0, "recall": 0.0, "f1": 0.0,
         "true_positive": 0, "predicted": 0, "gold": 0,
     }
+
+
+
+def test_alignment_diagnostics_identify_token_boundary_mismatch():
+    assert _alignment_failure_kind(
+        ["I", "can't", "go", "."],
+        ["I", "ca", "n't", "go", "."],
+    ) == "token_boundary_or_segmentation"
+
+
+def test_alignment_diagnostics_identify_punctuation_mismatch():
+    assert _alignment_failure_kind(["Hello", "."], ["Hello", "!"]) == "punctuation_boundary_difference"
+
+
+def test_alignment_diagnostics_do_not_silently_normalize_lexical_mismatch():
+    assert _alignment_failure_kind(["can't"], ["can", "not"]) == "token_count_and_surface_difference"
