@@ -143,6 +143,9 @@ jobs:
           if [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ inputs.run_predicate_sense_experiment }}" == "true" ]]; then
             ARGS+=(--predicate-sense-experiment)
           fi
+          if [[ "${{ github.event_name }}" == "push" ]]; then
+            ARGS+=(--predicate-sense-experiment)
+          fi
           python -m benchmarks.propbank_ewt_role_selection_eval_v1 "${ARGS[@]}"
       - name: Upload aggregate evaluation report only
         uses: actions/upload-artifact@v4
