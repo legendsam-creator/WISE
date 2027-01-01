@@ -154,13 +154,7 @@ jobs:
           if [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ inputs.run_predicate_sense_experiment }}" == "true" ]]; then
             ARGS+=(--predicate-sense-experiment)
           fi
-          if [[ "${{ github.event_name }}" == "push" ]]; then
-            ARGS+=(--predicate-sense-experiment)
-          fi
           if [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ inputs.run_adverbial_attachment_experiment }}" == "true" ]]; then
-            ARGS+=(--adverbial-attachment-experiment)
-          fi
-          if [[ "${{ github.event_name }}" == "push" ]]; then
             ARGS+=(--adverbial-attachment-experiment)
           fi
           if [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ inputs.run_bare_xcomp_attachment_experiment }}" == "true" ]]; then
