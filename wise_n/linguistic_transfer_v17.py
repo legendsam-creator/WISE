@@ -1023,8 +1023,16 @@ class EnglishLinguisticTransfer:
                         adjustment += min(
                             0.08, 0.02 + log(1.0 + marker_support) / 60.0
                         )
-                    elif obj is not None:
-                        confidence -= 0.05
+                    # A post-object PP is structurally ambiguous: it may
+                    # modify the object NP rather than the predicate. Do not
+                    # force an oblique attachment for an unseen verb-marker
+                    # pair. Predicate-specific marker evidence can license it;
+                    # passive by-agents remain handled separately below.
+                    ambiguous_object_adjacent_pp = (
+                        obj is not None and marker_support < 2 and marker != "by"
+                    )
+                    if ambiguous_object_adjacent_pp:
+                        continue
                     confidence = min(0.95, confidence + adjustment + learned)
                     if learned:
                         source = learned_source
