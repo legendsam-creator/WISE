@@ -364,6 +364,7 @@ def _candidate_generation_diagnostics(sentence, meaning, rows):
         for predicate_index, participant_index, _relation in predicted_attachments
     }
     gold_attachment_pairs = set()
+    gold_attachment_relations = set()
     candidate_keys = set()
     for row in rows:
         try:
@@ -374,6 +375,7 @@ def _candidate_generation_diagnostics(sentence, meaning, rows):
         except (TypeError, ValueError):
             continue
 
+    predicted_attachment_relations = set(predicted_attachments)
     totals = Counter()
     by_role = defaultdict(Counter)
     by_relation = defaultdict(Counter)
@@ -387,6 +389,7 @@ def _candidate_generation_diagnostics(sentence, meaning, rows):
             gold_attachment_pairs.add((predicate.token_index, head))
             role = argument.role
             relation = str(argument.grammatical_relation or sentence.dependency_relations[head]).split(":", 1)[0]
+            gold_attachment_relations.add((predicate.token_index, head, relation))
             attached = any(
                 pred_index == predicate.token_index and participant_index == head
                 for pred_index, participant_index, _relation in predicted_attachments
@@ -401,6 +404,9 @@ def _candidate_generation_diagnostics(sentence, meaning, rows):
             by_role[role]["exact_candidate_found"] += int(proposed)
             by_relation[relation]["gold"] += 1
             by_relation[relation]["attachment_found"] += int(attached)
+            by_relation[relation]["relation_match_found"] += int(
+                (predicate.token_index, head, relation) in predicted_attachment_relations
+            )
             by_relation[relation]["exact_candidate_found"] += int(proposed)
 
     for row in rows:
@@ -410,11 +416,23 @@ def _candidate_generation_diagnostics(sentence, meaning, rows):
     attached_count = totals["gold_roles_with_discovered_attachment"]
     candidate_count = totals["gold_roles_with_exact_role_candidate"]
     correct_attachment_pairs = gold_attachment_pairs & predicted_attachment_pairs
+    correct_attachment_relations = gold_attachment_relations & predicted_attachment_relations
     return {
         "totals": dict(sorted(totals.items())),
         "predicted_attachment_pairs": len(predicted_attachment_pairs),
         "gold_attachment_pairs": len(gold_attachment_pairs),
         "correct_attachment_pairs": len(correct_attachment_pairs),
+        "predicted_attachment_relations": len(predicted_attachment_relations),
+        "gold_attachment_relations": len(gold_attachment_relations),
+        "correct_attachment_relations": len(correct_attachment_relations),
+        "attachment_relation_precision": (
+            len(correct_attachment_relations) / len(predicted_attachment_relations)
+            if predicted_attachment_relations else 0.0
+        ),
+        "attachment_relation_recall": (
+            len(correct_attachment_relations) / len(gold_attachment_relations)
+            if gold_attachment_relations else 0.0
+        ),
         "attachment_precision": (
             len(correct_attachment_pairs) / len(predicted_attachment_pairs)
             if predicted_attachment_pairs else 0.0
@@ -450,6 +468,7 @@ def _argument_confidence_threshold_sweep(validation, analyzer, role_frames):
     for threshold in ARGUMENT_CONFIDENCE_THRESHOLD_SWEEP:
         totals = Counter()
         predicted_pairs = gold_pairs = correct_pairs = 0
+        predicted_relations = gold_relations = correct_relations = 0
         for sentence in validation:
             if not sentence.predicates:
                 continue
@@ -518,6 +537,9 @@ def _argument_candidate_expansion_sweep(validation, analyzer, role_frames):
             predicted_pairs += stage["predicted_attachment_pairs"]
             gold_pairs += stage["gold_attachment_pairs"]
             correct_pairs += stage["correct_attachment_pairs"]
+            predicted_relations += stage["predicted_attachment_relations"]
+            gold_relations += stage["gold_attachment_relations"]
+            correct_relations += stage["correct_attachment_relations"]
             for relation, values in stage["by_dependency_relation"].items():
                 relation_totals[relation].update(values)
         gold_count = totals["gold_role_instances"]
@@ -532,6 +554,12 @@ def _argument_candidate_expansion_sweep(validation, analyzer, role_frames):
             "gold_roles_with_exact_role_candidate": exact_candidates,
             "attachment_precision": correct_pairs / predicted_pairs if predicted_pairs else 0.0,
             "attachment_pair_recall": correct_pairs / gold_pairs if gold_pairs else 0.0,
+            "attachment_relation_precision": (
+                correct_relations / predicted_relations if predicted_relations else 0.0
+            ),
+            "attachment_relation_recall": (
+                correct_relations / gold_relations if gold_relations else 0.0
+            ),
             "exact_role_candidate_recall": exact_candidates / gold_count if gold_count else 0.0,
             "exact_role_candidate_recall_given_attachment": (
                 exact_candidates / attached if attached else 0.0
@@ -539,6 +567,9 @@ def _argument_candidate_expansion_sweep(validation, analyzer, role_frames):
             "predicted_attachment_pairs": predicted_pairs,
             "gold_attachment_pairs": gold_pairs,
             "correct_attachment_pairs": correct_pairs,
+            "predicted_attachment_relations": predicted_relations,
+            "gold_attachment_relations": gold_relations,
+            "correct_attachment_relations": correct_relations,
             "by_dependency_relation": {
                 key: dict(sorted(value.items()))
                 for key, value in sorted(relation_totals.items())

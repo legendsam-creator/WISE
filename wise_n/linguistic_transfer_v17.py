@@ -854,7 +854,7 @@ class EnglishLinguisticTransfer:
                         subject_candidates.append((
                             base + learned, candidate, learned_source if learned else base_source
                         ))
-                subject_candidates.sort(key=lambda item: (-item[0], item[1].index))
+                subject_candidates.sort(key=lambda item: (-item[0], -item[1].index))
                 selected_subjects = (
                     subject_candidates[:4] if expand_candidate_arguments
                     else subject_candidates[:1]
