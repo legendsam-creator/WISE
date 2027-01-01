@@ -399,6 +399,7 @@ def main() -> None:
         "attachment_only": report["attachment_only"],
         "by_relation": report["by_relation"],
         "by_oblique_marker": report["by_oblique_marker"],
+        "by_oblique_predicate_marker": report["by_oblique_predicate_marker"],
         "case_marker_prior_diagnostics": report["case_marker_prior_diagnostics"],
         "performance": report["performance"],
         "final_test_opened": False,
