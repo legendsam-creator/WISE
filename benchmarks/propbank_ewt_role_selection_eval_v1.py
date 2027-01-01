@@ -4,7 +4,7 @@ import argparse, json, re, resource, time, zipfile
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from benchmarks.english_meaning_graph_eval_v1 import _graph_predictions, _role_candidate_calibration_rows, _top_role_candidates
+from benchmarks.english_meaning_graph_eval_v1 import _gold_argument_head, _graph_predictions, _role_candidate_calibration_rows, _top_role_candidates
 from benchmarks.human_authored_meaning_eval_v1 import GoldArgument, GoldPredicate, opaque_id, parse_argument_column, _dependency_root
 from wise_n.english_meaning_graph_v2 import PredicateRoleFrameLearner, build_utterance_meaning_v2
 from wise_n.linguistic_analysis_v15 import read_conllu
