@@ -911,6 +911,7 @@ class EnglishLinguisticTransfer:
                     # morphology on the lexical predicate before assigning
                     # passive syntax; uncertain forms remain unclassified.
                     verb.morphology in {"participle", "unspecified"}
+                    and not verb.surface.casefold().endswith("ing")
                     and any(
                         tokens[index].upos == "AUX"
                         and (
