@@ -586,3 +586,31 @@ def test_argument_candidate_limit_rejects_invalid_values():
         except (TypeError, ValueError):
             continue
         raise AssertionError(f"invalid candidate limit was accepted: {invalid!r}")
+
+
+def test_indirect_object_candidates_require_opt_in_and_predicate_frame_support():
+    analyzer = EnglishLinguisticTransfer().fit(_training_sentences())
+    analyzer.form_pos["mechanics"]["NOUN"] += 1
+    analyzer.form_pos["give"]["VERB"] += 1
+    analyzer.form_pos["technicians"]["NOUN"] += 1
+    analyzer.form_pos["engines"]["NOUN"] += 1
+    analyzer.verb_occurrences["give"] = 3
+    analyzer.verb_relation_counts[("give", "iobj")] = 3
+    analyzer.verb_relation_child_pos_counts[("give", "iobj", "NOUN")] = 3
+    sentence = "Mechanics give technicians engines."
+    default = analyzer.analyze(sentence)
+    experimental = analyzer.analyze(sentence, generate_indirect_object_candidates=True)
+    verb_index = next(token.index for token in experimental.tokens if token.lemma == "give")
+    recipient_index = next(token.index for token in experimental.tokens if token.surface.casefold() == "technicians")
+    assert not any(item.relation == "iobj" for item in default.arguments)
+    assert any(item.head_index == verb_index and item.child_index == recipient_index and item.relation == "iobj" for item in experimental.arguments)
+
+
+def test_indirect_object_candidate_option_rejects_non_boolean_values():
+    analyzer = EnglishLinguisticTransfer().fit(_training_sentences())
+    for invalid in (0, 1, "yes"):
+        try:
+            analyzer.analyze("Mechanics repair engines.", generate_indirect_object_candidates=invalid)
+        except TypeError:
+            continue
+        raise AssertionError(f"invalid indirect-object option was accepted: {invalid!r}")
