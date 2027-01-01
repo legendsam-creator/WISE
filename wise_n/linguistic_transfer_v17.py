@@ -1078,9 +1078,27 @@ class EnglishLinguisticTransfer:
                     # force an oblique attachment for an unseen verb-marker
                     # pair. Predicate-specific marker evidence can license it;
                     # passive by-agents remain handled separately below.
+                    marker_counts = {
+                        pos: count
+                        for (observed_marker, pos), count
+                        in self.case_marker_governor_pos_counts.items()
+                        if observed_marker == marker
+                    }
+                    marker_total = sum(marker_counts.values())
+                    marker_verb_share = (
+                        marker_counts.get("VERB", 0) / marker_total
+                        if marker_total else 0.0
+                    )
                     has_corpus_predicate_marker_preference = (
                         marker_observations >= 8 and marker_adjustment > 0
                     )
+                    strongly_nominal_marker_without_predicate_evidence = (
+                        marker_total >= 8
+                        and marker_verb_share <= 0.15
+                        and marker_support < 2
+                    )
+                    if strongly_nominal_marker_without_predicate_evidence:
+                        continue
                     ambiguous_object_adjacent_pp = (
                         obj is not None
                         and marker_support < 2
