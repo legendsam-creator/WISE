@@ -466,6 +466,11 @@ def evaluate(train: tuple[ConlluSentence, ...], dev: tuple[ConlluSentence, ...],
             "gold_dependencies_passed_to_analyzer": False,
             "exact_relation_subtypes_preserved": True,
             "target_relations": sorted(TARGET_RELATIONS),
+            "pp_attachment_diagnostic_contract": (
+                "case-marked nominal dependents with gold governor relations "
+                "obl, obl:agent, or nmod are classified separately; these "
+                "gold-derived diagnostics are never passed to the analyzer"
+            ),
             "unit": "exact token-indexed head/dependent/relation arc after conservative one-to-one character-span alignment",
             "note": "This measures syntactic argument hypotheses, not semantic roles or unrestricted comprehension.",
         },
