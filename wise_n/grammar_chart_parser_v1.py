@@ -471,12 +471,34 @@ class GrammarChartParser:
                                     continue
                                 for left in tuple(left_alternatives):
                                     for right in tuple(right_alternatives):
+                                        # Alternatives in each chart cell are
+                                        # score-sorted. If every rule's candidate
+                                        # is already below its full top-k cell's
+                                        # cutoff, all later right alternatives
+                                        # are also dominated and can be skipped.
+                                        all_rules_dominated = self.top_k is not None
                                         for rule in rules:
+                                            candidate_score = (
+                                                left.score + right.score
+                                                + self.grammar_weight * math.log(
+                                                    max(rule.probability, 1e-12)
+                                                )
+                                            )
+                                            target_cell = chart[(start, end)][rule.lhs]
+                                            if (
+                                                self.top_k is not None
+                                                and created_item_count < self.max_chart_items
+                                                and len(target_cell) >= self.top_k
+                                                and candidate_score <= target_cell[-1].score
+                                            ):
+                                                phase_diagnostics[(
+                                                    "binary", "score_bound_skipped"
+                                                )] += 1
+                                                continue
+                                            all_rules_dominated = False
                                             item = Alternative(
                                                 new_id("a"), rule.lhs, start, end,
-                                                left.score + right.score
-                                                + self.grammar_weight * math.log(max(rule.probability, 1e-12)),
-                                                rule.rule_id, split,
+                                                candidate_score, rule.rule_id, split,
                                                 left.alternative_id, right.alternative_id,
                                                 left=left, right=right,
                                                 head_index=(
@@ -489,6 +511,8 @@ class GrammarChartParser:
                                             if budget_exhausted:
                                                 break
                                         if budget_exhausted:
+                                            break
+                                        if all_rules_dominated:
                                             break
                                     if budget_exhausted:
                                         break
