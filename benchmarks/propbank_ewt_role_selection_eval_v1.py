@@ -775,6 +775,66 @@ def _adverbial_candidate_experiment(validation, analyzer, role_frames):
 
 
 
+
+def _bare_xcomp_clause_experiment(validation, analyzer):
+    """Compare opt-in markerless xcomp hypotheses with UD development arcs."""
+    baseline_predicted = experimental_predicted = gold = 0
+    baseline_correct = experimental_correct = 0
+    added_predicted = added_correct = 0
+    for sentence in validation:
+        gold_pairs = {
+            (head, child)
+            for child, (head, relation) in enumerate(
+                zip(sentence.heads, sentence.dependency_relations)
+            )
+            if relation.split(":", 1)[0] == "xcomp" and head >= 0
+        }
+        baseline = analyzer.analyze(sentence.text)
+        experimental = analyzer.analyze(
+            sentence.text, generate_bare_xcomp_candidates=True
+        )
+        baseline_pairs = {
+            (item.head_index, item.child_index)
+            for item in baseline.arguments if item.relation == "xcomp"
+        }
+        experimental_pairs = {
+            (item.head_index, item.child_index)
+            for item in experimental.arguments if item.relation == "xcomp"
+        }
+        gold += len(gold_pairs)
+        baseline_predicted += len(baseline_pairs)
+        experimental_predicted += len(experimental_pairs)
+        baseline_correct += len(baseline_pairs & gold_pairs)
+        experimental_correct += len(experimental_pairs & gold_pairs)
+        added = experimental_pairs - baseline_pairs
+        added_predicted += len(added)
+        added_correct += len(added & gold_pairs)
+    return {
+        "split": "official PropBank EWT development",
+        "test_split_used_for_diagnostics": False,
+        "selection_or_calibration_performed": False,
+        "generation": "opt-in; adjacent VERB pairs only, requiring at least two training xcomp observations for the governing predicate",
+        "gold_xcomp_arcs": gold,
+        "baseline": {
+            "predicted": baseline_predicted,
+            "correct": baseline_correct,
+            "precision": baseline_correct / baseline_predicted if baseline_predicted else 0.0,
+            "recall": baseline_correct / gold if gold else 0.0,
+        },
+        "with_markerless_xcomp": {
+            "predicted": experimental_predicted,
+            "correct": experimental_correct,
+            "precision": experimental_correct / experimental_predicted if experimental_predicted else 0.0,
+            "recall": experimental_correct / gold if gold else 0.0,
+        },
+        "new_candidates": {
+            "predicted": added_predicted,
+            "correct": added_correct,
+            "precision": added_correct / added_predicted if added_predicted else 0.0,
+        },
+    }
+
+
 def _partition_development_documents(sentences):
     """Stable three-way document partition; the official test split is untouched."""
     documents = sorted({sentence.document_id for sentence in sentences})
@@ -997,7 +1057,7 @@ def _predicate_sense_conditioning_experiment(train, validation, analyzer, role_f
     }
 
 
-def evaluate(sentences, analyzer, *, include_test: bool = True, extended_diagnostics: bool = False, use_marker_conditioned_role_frames: bool = False, predicate_sense_experiment: bool = False, run_adverbial_attachment_experiment: bool = False):
+def evaluate(sentences, analyzer, *, include_test: bool = True, extended_diagnostics: bool = False, use_marker_conditioned_role_frames: bool = False, predicate_sense_experiment: bool = False, run_adverbial_attachment_experiment: bool = False, run_bare_xcomp_attachment_experiment: bool = False):
     train = tuple(x for x in sentences if x.split == "train")
     validation = tuple(x for x in sentences if x.split == "dev")
     test = tuple(x for x in sentences if x.split == "test") if include_test else ()
@@ -1005,6 +1065,10 @@ def evaluate(sentences, analyzer, *, include_test: bool = True, extended_diagnos
         raise ValueError("predicate-sense experiment is development-only; do not load the test split")
     if not isinstance(run_adverbial_attachment_experiment, bool):
         raise TypeError("run_adverbial_attachment_experiment must be a boolean")
+    if not isinstance(run_bare_xcomp_attachment_experiment, bool):
+        raise TypeError("run_bare_xcomp_attachment_experiment must be a boolean")
+    if run_bare_xcomp_attachment_experiment and include_test:
+        raise ValueError("bare-xcomp experiment is development-only; do not load the test split")
     train_docs = {x.document_id for x in train}
     validation_docs = {x.document_id for x in validation}
     test_docs = {x.document_id for x in test}
@@ -1017,6 +1081,10 @@ def evaluate(sentences, analyzer, *, include_test: bool = True, extended_diagnos
     predicate_sense_report = (
         _predicate_sense_conditioning_experiment(train, validation, analyzer, role_frames)
         if predicate_sense_experiment else None
+    )
+    bare_xcomp_attachment_experiment = (
+        _bare_xcomp_clause_experiment(validation, analyzer)
+        if run_bare_xcomp_attachment_experiment else None
     )
     stage_started = time.perf_counter()
     validation_rows = []
@@ -1276,6 +1344,7 @@ def main():
     parser.add_argument("--marker-conditioned-role-frames", action="store_true", help="Use preposition-specific role frames; experimental and not enabled by default")
     parser.add_argument("--predicate-sense-experiment", action="store_true", help="Run train/dev-only calibrated PropBank roleset-conditioned role experiment; requires --development-only")
     parser.add_argument("--adverbial-attachment-experiment", action="store_true", help="Run one development-only ADV attachment experiment")
+    parser.add_argument("--bare-xcomp-attachment-experiment", action="store_true", help="Run development-only markerless xcomp attachment comparison")
     parser.add_argument("--wordnet", type=Path, required=True)
     parser.add_argument("--report", type=Path, required=True)
     args = parser.parse_args()
@@ -1302,6 +1371,7 @@ def main():
             use_marker_conditioned_role_frames=args.marker_conditioned_role_frames,
             predicate_sense_experiment=args.predicate_sense_experiment,
             run_adverbial_attachment_experiment=args.adverbial_attachment_experiment,
+            run_bare_xcomp_attachment_experiment=args.bare_xcomp_attachment_experiment,
         ),
         "alignment": alignment,
         "runtime": {
