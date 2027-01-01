@@ -556,6 +556,7 @@ class EnglishLinguisticTransfer:
         separators: list[tuple[int, int, str, int | None, int | None]] = []
         initial_clause_edges: list[tuple[int, int, str, str, str]] = []
         relative_gap_edges: list[tuple[int, int, str]] = []
+        relative_matrix_edges: list[tuple[int, int, str]] = []
         sentence_start = 0
         for index, token in enumerate(tokens):
             surface = token.surface.casefold()
@@ -651,6 +652,41 @@ class EnglishLinguisticTransfer:
                 relative_gap_edges.append(
                     (right, antecedent_index, gap_relation)
                 )
+
+                # Recover the antecedent's role in the surrounding matrix
+                # clause as a separate, low-confidence hypothesis. If a
+                # matrix predicate precedes the relative marker, the
+                # antecedent is its object only when an overt nominal subject
+                # occurs before that predicate; otherwise it is its subject.
+                if left is not None:
+                    has_matrix_subject = any(
+                        tokens[j].upos in nominal
+                        for j in range(sentence_start, left)
+                    )
+                    relative_matrix_edges.append((
+                        left, antecedent_index,
+                        "obj" if has_matrix_subject else "nsubj",
+                    ))
+                else:
+                    # For a sentence-initial antecedent, a following matrix
+                    # predicate can take it as subject. Avoid crossing a
+                    # coordinator, which may still belong to the relative
+                    # clause.
+                    matrix_verb = next(
+                        (
+                            j for j in range(right + 1, right_bound)
+                            if tokens[j].upos == "VERB"
+                            and not any(
+                                tokens[k].upos == "CCONJ"
+                                for k in range(right + 1, j)
+                            )
+                        ),
+                        None,
+                    )
+                    if matrix_verb is not None:
+                        relative_matrix_edges.append((
+                            matrix_verb, antecedent_index, "nsubj"
+                        ))
                 separators.append((index, index, "relative_clause", left, right))
                 continue
 
@@ -709,6 +745,10 @@ class EnglishLinguisticTransfer:
             )
             for head, child, relation in relative_gap_edges
         }
+        for head, child, relation in relative_matrix_edges:
+            arguments[(head, child, relation)] = ArgumentHypothesis(
+                head, child, relation, 0.50, "relative_clause_matrix_attachment"
+            )
         for span_start, span_end in spans:
             predicates = [
                 index for index in range(span_start, span_end)
