@@ -263,18 +263,21 @@ def main():
     if overlap:
         raise RuntimeError("document overlap between grammar and role training/validation")
 
+    selected_train, selected_train_docs = select_training_documents(
+        train, args.max_training_documents
+    )
     if args.parser_mode == "exact_viterbi":
         base_parser = GrammarChartParser(
             top_k=None, max_chart_items=None, max_tokens=args.max_tokens,
-        ).fit(train)
+        ).fit(selected_train)
         parser = ViterbiParserAdapter(base_parser)
     else:
         parser = GrammarChartParser(
             top_k=args.top_k,
             max_chart_items=args.max_chart_items,
             max_tokens=args.max_tokens,
-        ).fit(train)
-    model = GrammarSpanRoleLabeler().fit(train, parser)
+        ).fit(selected_train)
+    model = GrammarSpanRoleLabeler().fit(selected_train, parser)
     metrics = evaluate(model, parser, validation)
     report = {
         "schema": "WISE.GrammarDiscoveredSemanticRoleSpanEvaluation.v1",
@@ -289,10 +292,18 @@ def main():
             "transfer beyond MASC",
         ],
         "split": {
-            "training_sentences": len(train),
+            "training_sentences": len(selected_train),
+            "full_available_training_sentences": len(train),
             "validation_sentences": len(validation),
             "reserved_test_sentences": len(test),
-            "training_documents": len(train_docs),
+            "training_documents": len(selected_train_docs),
+            "full_available_training_documents": len(train_docs),
+            "selected_training_document_ids": selected_train_docs,
+            "training_subset_selection": (
+                "ascending_sha256_document_id_with_id_tiebreak"
+                if args.max_training_documents is not None else "all_training_documents"
+            ),
+            "max_training_documents": args.max_training_documents,
             "validation_documents": len(validation_docs),
             "document_overlap": len(overlap),
         },
