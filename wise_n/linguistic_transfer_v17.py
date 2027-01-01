@@ -897,7 +897,13 @@ class EnglishLinguisticTransfer:
                 # active nsubj relation.
                 passive = any(
                     tokens[index].upos == "AUX"
-                    and normalize_lemma(tokens[index].lemma) in {"be", "get"}
+                    and (
+                        normalize_lemma(tokens[index].lemma) in {"be", "get"}
+                        or tokens[index].surface.casefold() in {
+                            "am", "is", "are", "was", "were", "be", "been",
+                            "being", "get", "gets", "got", "getting",
+                        }
+                    )
                     for index in range(left_start, verb_index)
                 )
                 subject_relation = "nsubj:pass" if passive else "nsubj"
@@ -990,12 +996,14 @@ class EnglishLinguisticTransfer:
                         source = learned_source
                     elif adjustment:
                         source = "ud_verb_frame_plus_order"
+                    relation = (
+                        "obl:agent"
+                        if passive and marker == "by"
+                        else "obl"
+                    )
+                    if relation == "obl:agent":
+                        confidence = max(confidence, 0.52)
                     if confidence >= 0.42:
-                        relation = (
-                            "obl:agent"
-                            if passive and marker == "by"
-                            else "obl"
-                        )
                         arguments[(verb_index, target.index, relation)] = ArgumentHypothesis(
                             verb_index, target.index, relation,
                             confidence,
