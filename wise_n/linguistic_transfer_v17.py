@@ -1179,9 +1179,18 @@ class EnglishLinguisticTransfer:
                 add_clause_edge(left_verb, right_verb, "xcomp", marker, "right")
                 continue
             if kind == "subordination":
+                governor_lemma = normalize_lemma(tokens[left_verb].lemma)
                 if marker in {"that", "whether"}:
                     relation = "ccomp"
-                elif marker == "if" and normalize_lemma(tokens[left_verb].lemma) in complement_verbs:
+                elif marker == "if" and governor_lemma in complement_verbs:
+                    relation = "ccomp"
+                elif marker in {"who", "whom", "whose", "which"}:
+                    # Relative/interrogative pronouns are not adverbial markers.
+                    # If a clear nominal antecedent was not found above, only
+                    # emit a complement hypothesis for a predicate that can
+                    # select an interrogative complement; otherwise abstain.
+                    if governor_lemma not in complement_verbs:
+                        continue
                     relation = "ccomp"
                 else:
                     relation = "advcl"

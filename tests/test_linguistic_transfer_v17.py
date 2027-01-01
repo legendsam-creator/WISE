@@ -376,6 +376,39 @@ def test_clause_aware_arguments_do_not_cross_subordinate_clause_boundaries():
     assert ("repaired", "pilots", "obj") not in edges
 
 
+def test_interrogative_relative_pronoun_is_not_misclassified_as_advcl():
+    training = [
+        _sentence([
+            ("managers", "manager", "NOUN", "Number=Plur", 2, "nsubj"),
+            ("know", "know", "VERB", "VerbForm=Fin", 0, "root"),
+            ("technicians", "technician", "NOUN", "Number=Plur", 2, "obj"),
+        ]),
+        _sentence([
+            ("pilots", "pilot", "NOUN", "Number=Plur", 2, "nsubj"),
+            ("repair", "repair", "VERB", "VerbForm=Fin", 0, "root"),
+            ("engines", "engine", "NOUN", "Number=Plur", 2, "obj"),
+        ]),
+    ]
+    analyzer = EnglishLinguisticTransfer().fit(training)
+
+    selected = analyzer.analyze("The manager knows who repaired engines.")
+    selected_tokens = {token.index: token.surface.casefold() for token in selected.tokens}
+    selected_edges = {
+        (selected_tokens[item.head_index], selected_tokens[item.child_index], item.relation)
+        for item in selected.arguments
+    }
+    assert ("knows", "repaired", "ccomp") in selected_edges
+    assert ("knows", "repaired", "advcl") not in selected_edges
+
+    unresolved = analyzer.analyze("The technician watched who repaired engines.")
+    unresolved_tokens = {token.index: token.surface.casefold() for token in unresolved.tokens}
+    unresolved_edges = {
+        (unresolved_tokens[item.head_index], unresolved_tokens[item.child_index], item.relation)
+        for item in unresolved.arguments
+    }
+    assert ("watched", "repaired", "advcl") not in unresolved_edges
+
+
 def test_clause_aware_coordination_inherits_unexpressed_subject_and_shared_object():
     training = [
         _sentence([
