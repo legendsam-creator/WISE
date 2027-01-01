@@ -1,6 +1,6 @@
 """Document-disjoint PropBank EWT role-selection calibration and held-out evaluation."""
 from __future__ import annotations
-import argparse, json, re, resource, time, zipfile
+import argparse, hashlib, json, re, resource, time, zipfile
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -10,6 +10,7 @@ from wise_n.english_meaning_graph_v2 import PredicateRoleFrameLearner, build_utt
 from wise_n.linguistic_analysis_v15 import read_conllu
 from wise_n.linguistic_transfer_v17 import EnglishLinguisticTransfer, _TOKEN_RE
 from wise_n.role_selection_v1 import CalibratedPredicateRoleSelectorV1
+from wise_n.predicate_sense_v1 import PredicateRolesetDisambiguatorV1
 from wise_n.wordnet_semantics_v15 import WordNetLexicalGraph
 
 PROP_BANK_COMMIT = "4abade0b53ce4a181e1d98b3518101c1a44d395a"
@@ -751,10 +752,213 @@ def _adverbial_candidate_experiment(validation, analyzer, role_frames):
     }
 
 
-def evaluate(sentences, analyzer, *, include_test: bool = True, extended_diagnostics: bool = False, use_marker_conditioned_role_frames: bool = False):
+
+def _partition_development_documents(sentences):
+    """Stable three-way document partition; the official test split is untouched."""
+    documents = sorted({sentence.document_id for sentence in sentences})
+    ordered = sorted(
+        documents,
+        key=lambda value: hashlib.sha256(value.encode("utf-8")).hexdigest(),
+    )
+    partitions = [set(ordered[index::3]) for index in range(3)]
+    if any(not partition for partition in partitions):
+        raise ValueError("development partition requires at least three documents")
+    if any(partitions[i] & partitions[j] for i in range(3) for j in range(i + 1, 3)):
+        raise RuntimeError("development document partition overlaps")
+    return tuple(
+        tuple(sentence for sentence in sentences if sentence.document_id in partition)
+        for partition in partitions
+    )
+
+
+def _selected_roleset_map(sentence, model):
+    """Map PropBank token indices to only independently calibrated rolesets."""
+    tokenized = tuple(_TOKEN_RE.findall(sentence.text))
+    if tuple(value.casefold() for value in tokenized) != tuple(
+        value.casefold() for value in sentence.tokens
+    ):
+        raise ValueError("PropBank predicate tokens do not align with WISE tokenizer")
+    selected = {}
+    for predicate in sentence.predicates:
+        roleset = model.selected_roleset(sentence, predicate)
+        if roleset is not None:
+            selected[predicate.token_index] = roleset
+    return selected
+
+
+def _collect_role_rows(sentences, analyzer, role_frames, sense_model=None):
+    rows = []
+    prediction_stats = Counter()
+    for sentence in sentences:
+        if not sentence.predicates:
+            continue
+        predicate_rolesets = (
+            _selected_roleset_map(sentence, sense_model)
+            if sense_model is not None else None
+        )
+        if sense_model is not None:
+            for predicate in sentence.predicates:
+                prediction = sense_model.predict(sentence, predicate)
+                prediction_stats["predicates"] += 1
+                prediction_stats["raw_top1_correct"] += int(
+                    prediction.roleset == predicate.roleset
+                )
+                selected = predicate_rolesets.get(predicate.token_index)
+                if selected is not None:
+                    prediction_stats["selected"] += 1
+                    prediction_stats["selected_correct"] += int(
+                        selected == predicate.roleset
+                    )
+        meaning = build_utterance_meaning_v2(
+            sentence.text, analyzer, role_frames=role_frames,
+            utterance_id=sentence.sentence_id,
+            predicate_rolesets=predicate_rolesets,
+        )
+        rows.extend(_role_candidate_calibration_rows(sentence, meaning))
+    return rows, prediction_stats
+
+
+def _evaluate_role_rows(sentences, analyzer, role_frames, selector, sense_model=None):
+    totals = Counter()
+    by_relation = defaultdict(Counter)
+    abstentions = Counter()
+    for sentence in sentences:
+        if not sentence.predicates:
+            continue
+        predicate_rolesets = (
+            _selected_roleset_map(sentence, sense_model)
+            if sense_model is not None else None
+        )
+        meaning = build_utterance_meaning_v2(
+            sentence.text, analyzer, role_frames=role_frames,
+            utterance_id=sentence.sentence_id,
+            predicate_rolesets=predicate_rolesets,
+        )
+        rows = _role_candidate_calibration_rows(sentence, meaning)
+        stage = _candidate_generation_diagnostics(sentence, meaning, rows)
+        totals.update(stage["totals"])
+        for relation, values in stage["by_dependency_relation"].items():
+            by_relation[relation].update(values)
+        totals["candidate_rows"] += len(rows)
+        for row, unique_top in _top_role_candidates(rows):
+            relation = next(
+                (item for item in meaning.relations if item.relation_id == row.candidate_id),
+                None,
+            )
+            decision = selector.decide(
+                candidate_id=row.candidate_id,
+                support_documents=row.support_documents,
+                match_level=row.match_level,
+                uniquely_top_ranked=unique_top,
+                evidence_linked=bool(relation and relation.evidence_ids),
+            )
+            if decision.selected:
+                totals["selected_roles"] += 1
+                totals["correct_selected_roles"] += int(row.is_correct)
+            else:
+                abstentions[decision.status] += 1
+    gold = totals["gold_role_instances"]
+    candidate_correct = totals["gold_roles_with_exact_role_candidate"]
+    selected = totals["selected_roles"]
+    precision = totals["correct_selected_roles"] / selected if selected else None
+    return {
+        "documents": len({sentence.document_id for sentence in sentences}),
+        "gold_role_instances": gold,
+        "candidate_rows": totals["candidate_rows"],
+        "candidate_coverage_of_gold_roles": candidate_correct / gold if gold else 0.0,
+        "selected_roles": selected,
+        "correct_selected_roles": totals["correct_selected_roles"],
+        "precision": precision,
+        "selective_risk": 1.0 - precision if precision is not None else None,
+        "abstentions_by_reason": dict(sorted(abstentions.items())),
+        "by_dependency_relation": {
+            key: dict(sorted(value.items())) for key, value in sorted(by_relation.items())
+        },
+    }
+
+
+def _predicate_sense_conditioning_experiment(train, validation, analyzer, role_frames):
+    """Train, calibrate and evaluate roleset-conditioned candidates without test data."""
+    sense_calibration, role_calibration, development_evaluation = (
+        _partition_development_documents(validation)
+    )
+    sense_model = PredicateRolesetDisambiguatorV1().fit_gold_sentences(train)
+    sense_model.calibrate(
+        sense_calibration, target_precision=0.95, confidence_z=1.96,
+        minimum_examples=20, minimum_documents=10,
+    )
+
+    baseline_calibration_rows, _ = _collect_role_rows(
+        role_calibration, analyzer, role_frames
+    )
+    conditioned_calibration_rows, _ = _collect_role_rows(
+        role_calibration, analyzer, role_frames, sense_model
+    )
+    baseline_selector = CalibratedPredicateRoleSelectorV1(
+        target_precision=0.95, confidence_z=1.96,
+        minimum_calibration_examples=20, minimum_calibration_documents=10,
+    ).fit(baseline_calibration_rows)
+    conditioned_selector = CalibratedPredicateRoleSelectorV1(
+        target_precision=0.95, confidence_z=1.96,
+        minimum_calibration_examples=20, minimum_calibration_documents=10,
+    ).fit(conditioned_calibration_rows)
+
+    baseline = _evaluate_role_rows(
+        development_evaluation, analyzer, role_frames, baseline_selector
+    )
+    conditioned = _evaluate_role_rows(
+        development_evaluation, analyzer, role_frames,
+        conditioned_selector, sense_model,
+    )
+    _sense_rows, sense_stats = _collect_role_rows(
+        development_evaluation, analyzer, role_frames, sense_model
+    )
+    predicate_total = sense_stats["predicates"]
+    selected_total = sense_stats["selected"]
+    conditioned["predicate_roleset_prediction"] = {
+        "predicates": predicate_total,
+        "raw_top1_accuracy": (
+            sense_stats["raw_top1_correct"] / predicate_total if predicate_total else None
+        ),
+        "calibrated_coverage": selected_total / predicate_total if predicate_total else 0.0,
+        "calibrated_precision": (
+            sense_stats["selected_correct"] / selected_total if selected_total else None
+        ),
+        "selected_predicates": selected_total,
+    }
+    return {
+        "schema": "WISE.PredicateSenseConditionedRoleExperiment.v1",
+        "split_policy": (
+            "PropBank EWT train documents fit models; official development documents "
+            "partitioned by stable SHA-256 ordering into separate sense calibration, "
+            "role calibration and development evaluation groups; official test not loaded"
+        ),
+        "development_partition_documents": {
+            "sense_calibration": len({x.document_id for x in sense_calibration}),
+            "role_calibration": len({x.document_id for x in role_calibration}),
+            "evaluation": len({x.document_id for x in development_evaluation}),
+        },
+        "predicate_sense_model": sense_model.summary(),
+        "baseline_generic_role_candidates": {
+            **baseline,
+            "selector_calibration": baseline_selector.summary(),
+        },
+        "predicate_sense_conditioned_role_candidates": {
+            **conditioned,
+            "selector_calibration": conditioned_selector.summary(),
+        },
+        "test_split_loaded": False,
+        "runtime_semantic_roles_promoted": False,
+        "executable": False,
+    }
+
+
+def evaluate(sentences, analyzer, *, include_test: bool = True, extended_diagnostics: bool = False, use_marker_conditioned_role_frames: bool = False, predicate_sense_experiment: bool = False):
     train = tuple(x for x in sentences if x.split == "train")
     validation = tuple(x for x in sentences if x.split == "dev")
     test = tuple(x for x in sentences if x.split == "test") if include_test else ()
+    if predicate_sense_experiment and include_test:
+        raise ValueError("predicate-sense experiment is development-only; do not load the test split")
     train_docs = {x.document_id for x in train}
     validation_docs = {x.document_id for x in validation}
     test_docs = {x.document_id for x in test}
@@ -764,6 +968,10 @@ def evaluate(sentences, analyzer, *, include_test: bool = True, extended_diagnos
     stage_started = time.perf_counter()
     role_frames = PredicateRoleFrameLearner(min_support_documents=2, max_candidates=8).fit_gold_sentences(train)
     stage_timings["role_frame_training_seconds"] = round(time.perf_counter() - stage_started, 3)
+    predicate_sense_report = (
+        _predicate_sense_conditioning_experiment(train, validation, analyzer, role_frames)
+        if predicate_sense_experiment else None
+    )
     stage_started = time.perf_counter()
     validation_rows = []
     validation_stage_totals = Counter()
@@ -968,6 +1176,7 @@ def evaluate(sentences, analyzer, *, include_test: bool = True, extended_diagnos
         } if include_test else None),
         "evaluation_mode": "full_locked_test" if include_test else "development_only_test_not_loaded",
         "role_candidate_mode": "marker_conditioned" if use_marker_conditioned_role_frames else "generic_predicate_relation",
+        "predicate_sense_conditioning_experiment": predicate_sense_report,
         "research_profile": {
             "extended_diagnostics_enabled": extended_diagnostics,
             "stage_seconds": stage_timings,
@@ -996,6 +1205,7 @@ def main():
     parser.add_argument("--development-only", action="store_true", help="Do not load, inspect, or evaluate held-out test documents")
     parser.add_argument("--extended-diagnostics", action="store_true", help="Run repeated development-only threshold and candidate-generation experiments")
     parser.add_argument("--marker-conditioned-role-frames", action="store_true", help="Use preposition-specific role frames; experimental and not enabled by default")
+    parser.add_argument("--predicate-sense-experiment", action="store_true", help="Run train/dev-only calibrated PropBank roleset-conditioned role experiment; requires --development-only")
     parser.add_argument("--wordnet", type=Path, required=True)
     parser.add_argument("--report", type=Path, required=True)
     args = parser.parse_args()
@@ -1020,6 +1230,7 @@ def main():
             include_test=not args.development_only,
             extended_diagnostics=args.extended_diagnostics,
             use_marker_conditioned_role_frames=args.marker_conditioned_role_frames,
+            predicate_sense_experiment=args.predicate_sense_experiment,
         ),
         "alignment": alignment,
         "runtime": {
