@@ -1072,6 +1072,41 @@ class EnglishLinguisticTransfer:
                     confidence, "subject_control_inheritance",
                 )
 
+        # Object-control predicates select an overt matrix object as the
+        # understood subject of their infinitival xcomp. This is separate
+        # from subject control: never fall back to the matrix subject when
+        # the required object evidence is absent.
+        object_control_verbs = {
+            "advise", "allow", "ask", "cause", "convince", "encourage",
+            "force", "hire", "instruct", "invite", "order", "persuade",
+            "permit", "remind", "require", "tell", "urge",
+        }
+        for marker_index, _right_start, kind, left_verb, right_verb in separators:
+            if (
+                kind != "infinitive"
+                or left_verb is None or right_verb is None
+                or normalize_lemma(tokens[left_verb].lemma) not in object_control_verbs
+            ):
+                continue
+            matrix_objects = [
+                item for item in arguments.values()
+                if item.head_index == left_verb and item.relation == "obj"
+                and left_verb < item.child_index < marker_index
+            ]
+            if not matrix_objects:
+                continue
+            source = max(matrix_objects, key=lambda item: item.confidence)
+            if source.confidence < 0.50:
+                continue
+            key = (right_verb, source.child_index, "nsubj")
+            confidence = max(0.42, source.confidence * 0.88)
+            existing = arguments.get(key)
+            if existing is None or confidence > existing.confidence:
+                arguments[key] = ArgumentHypothesis(
+                    right_verb, source.child_index, "nsubj",
+                    confidence, "object_control_inheritance",
+                )
+
         # Add explicit clause-dependency hypotheses from clause markers and
         # punctuation. These remain hypotheses (with bounded confidence), not
         # asserted parses; the meaning composer preserves their evidence.
