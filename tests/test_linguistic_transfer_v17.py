@@ -725,3 +725,56 @@ def test_relative_clause_antecedent_survives_comma_and_preposition():
             and item.relation == "acl:relcl"
             for item in result.arguments
         )
+
+
+def test_clause_frame_support_gate_requires_repeated_governor_evidence():
+    training = [
+        _sentence([
+            ("managers", "manager", "NOUN", "Number=Plur", 2, "nsubj"),
+            ("believe", "believe", "VERB", "VerbForm=Fin", 0, "root"),
+            ("that", "that", "SCONJ", "_", 5, "mark"),
+            ("pilots", "pilot", "NOUN", "Number=Plur", 5, "nsubj"),
+            ("repair", "repair", "VERB", "VerbForm=Fin", 2, "ccomp"),
+            ("engines", "engine", "NOUN", "Number=Plur", 5, "obj"),
+        ]),
+        _sentence([
+            ("technicians", "technician", "NOUN", "Number=Plur", 2, "nsubj"),
+            ("believe", "believe", "VERB", "VerbForm=Fin", 0, "root"),
+            ("that", "that", "SCONJ", "_", 5, "mark"),
+            ("operators", "operator", "NOUN", "Number=Plur", 5, "nsubj"),
+            ("inspect", "inspect", "VERB", "VerbForm=Fin", 2, "ccomp"),
+            ("devices", "device", "NOUN", "Number=Plur", 5, "obj"),
+        ]),
+        _sentence([
+            ("managers", "manager", "NOUN", "Number=Plur", 2, "nsubj"),
+            ("hope", "hope", "VERB", "VerbForm=Fin", 0, "root"),
+        ]),
+    ]
+    analyzer = EnglishLinguisticTransfer().fit(training)
+    supported = analyzer.analyze(
+        "Managers believe that technicians repair engines.",
+        require_clause_frame_support=True,
+    )
+    unsupported = analyzer.analyze(
+        "Managers hope that technicians repair engines.",
+        require_clause_frame_support=True,
+    )
+    unsupported_default = analyzer.analyze(
+        "Managers hope that technicians repair engines."
+    )
+    assert any(item.relation == "ccomp" for item in supported.arguments)
+    assert not any(item.relation == "ccomp" for item in unsupported.arguments)
+    assert any(item.relation == "ccomp" for item in unsupported_default.arguments)
+
+
+def test_clause_frame_support_option_rejects_non_boolean_values():
+    analyzer = EnglishLinguisticTransfer().fit(_training_sentences())
+    for invalid in (0, 1, "yes"):
+        try:
+            analyzer.analyze(
+                "Technicians believe that pilots repair engines.",
+                require_clause_frame_support=invalid,
+            )
+        except TypeError:
+            continue
+        raise AssertionError(f"invalid clause frame support option was accepted: {invalid!r}")
