@@ -578,8 +578,11 @@ def test_argument_candidate_limit_is_bounded_and_monotonic():
 def test_argument_candidate_limit_rejects_invalid_values():
     analyzer = EnglishLinguisticTransfer().fit(_training_sentences())
     for invalid in (0, 9, -1, True, 1.5, "2"):
-        with pytest.raises((TypeError, ValueError)):
+        try:
             analyzer.analyze(
                 "Technicians repair engines.",
                 max_argument_candidates_per_relation=invalid,
             )
+        except (TypeError, ValueError):
+            continue
+        raise AssertionError(f"invalid candidate limit was accepted: {invalid!r}")
