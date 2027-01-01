@@ -200,6 +200,19 @@ def _score_sentence(
     }
 
 
+def _predicate_marker_support_bucket(support: int) -> str:
+    """Group predicate-marker pairs by training evidence, without test leakage."""
+    if support <= 0:
+        return "0"
+    if support == 1:
+        return "1"
+    if support <= 4:
+        return "2-4"
+    if support <= 9:
+        return "5-9"
+    return "10+"
+
+
 def _prf(tp: int, predicted: int, gold: int) -> dict:
     precision = tp / predicted if predicted else 0.0
     recall = tp / gold if gold else 0.0
@@ -301,6 +314,7 @@ def evaluate(train: tuple[ConlluSentence, ...], dev: tuple[ConlluSentence, ...],
             "source": source,
         }
     predicate_marker_training_support = {}
+    support_bucket_totals: dict[str, Counter] = defaultdict(Counter)
     for key_name in sorted(oblique_predicate_marker_totals):
         predicate, marker = key_name.split("|", 1)
         support = analyzer.verb_oblique_marker_counts.get((predicate, marker), 0)
@@ -310,6 +324,14 @@ def evaluate(train: tuple[ConlluSentence, ...], dev: tuple[ConlluSentence, ...],
             "training_predicate_oblique_total": total,
             "training_marker_share": support / total if total else 0.0,
         }
+        bucket = _predicate_marker_support_bucket(support)
+        for metric, value in oblique_predicate_marker_totals[key_name].items():
+            support_bucket_totals[bucket][metric] += value
+    predicate_marker_support_buckets = {}
+    for bucket, values in sorted(support_bucket_totals.items()):
+        predicate_marker_support_buckets[bucket] = _prf(
+            values["true_positive"], values["predicted"], values["gold"]
+        )
     return {
         "schema": "WISE.UDCompositionalSyntaxEvaluation.v1",
         "training": {
@@ -373,6 +395,7 @@ def evaluate(train: tuple[ConlluSentence, ...], dev: tuple[ConlluSentence, ...],
             for key_name, values in sorted(oblique_predicate_marker_totals.items())
         },
         "predicate_marker_training_support": predicate_marker_training_support,
+        "predicate_marker_support_buckets": predicate_marker_support_buckets,
         "case_marker_prior_diagnostics": marker_prior_diagnostics,
         "prediction_sources": dict(sorted(source_counts.items())),
         "confidence_prediction_counts": dict(sorted(confidence_bins.items())),
@@ -412,6 +435,7 @@ def main() -> None:
         "by_oblique_marker": report["by_oblique_marker"],
         "by_oblique_predicate_marker": report["by_oblique_predicate_marker"],
         "predicate_marker_training_support": report["predicate_marker_training_support"],
+        "predicate_marker_support_buckets": report["predicate_marker_support_buckets"],
         "case_marker_prior_diagnostics": report["case_marker_prior_diagnostics"],
         "performance": report["performance"],
         "final_test_opened": False,
