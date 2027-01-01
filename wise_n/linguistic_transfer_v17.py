@@ -1158,11 +1158,6 @@ class EnglishLinguisticTransfer:
                             marker, pp_context
                         )
                     )
-                    context_marker_support = (
-                        self.verb_oblique_marker_context_counts.get(
-                            (verb_lemma, marker, pp_context), 0
-                        )
-                    )
                     has_contextual_nominal_marker_bias = (
                         context_observations >= 8 and context_adjustment < 0
                     )
@@ -1221,7 +1216,7 @@ class EnglishLinguisticTransfer:
                     ambiguous_object_adjacent_pp = (
                         obj is not None
                         and (
-                            context_marker_support < 2
+                            marker_support < 2
                             or (
                                 has_contextual_nominal_marker_bias
                                 and predicate_marker_share < 0.20
