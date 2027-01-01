@@ -35,7 +35,7 @@ MASC_RELEASE = "datasets-2026-09-25"
 MASC_ARCHIVE_SHA256 = "e688db4e825edb0438f50d3c00b07ccf5b16e72065650cb9f13bb26c1decf5cd"
 GUM_COMMIT = "1d999e5a0327ecb83015007774f6a9be23ecbc41"
 MASC_SPLIT_SALT = "WISE-MASC-CONLL-document-split-v1"
-INGEST_BATCH_SIZE = 4000
+INGEST_BATCH_SIZE = 12000
 
 
 def stable_document_split(namespace: str, document_id: str) -> str:
@@ -714,6 +714,11 @@ def run(
 ) -> dict[str, Any]:
     output_path.parent.mkdir(parents=True, exist_ok=True)
     store = LearningStore(output_path.with_suffix(".sqlite3"))
+    # This database is a disposable CI scratch store, not a durable user store.
+    # WAL + NORMAL keeps SQLite crash consistency while avoiding a full sync
+    # for every 12k-row ingestion transaction; failed runs are rebuilt from
+    # pinned sources and never publish the scratch database.
+    store._conn.execute("PRAGMA synchronous = NORMAL")
     try:
         semcor_report = _read_semcor(semcor_root, store)
         ud_report = _read_ud(ud_train, ud_dev, ud_test, store)
