@@ -517,7 +517,7 @@ def _argument_confidence_threshold_sweep(validation, analyzer, role_frames):
 
 
 def _argument_candidate_expansion_sweep(validation, analyzer, role_frames):
-    """Compare bounded multi-candidate generation against the default on development only."""
+    """Sweep per-relation candidate caps 1, 2, 3, 4, 6 and 8 on development only."""
     results = []
     for candidate_limit in (1, 2, 3, 4, 6, 8):
         totals = Counter()
