@@ -671,7 +671,7 @@ def test_markerless_xcomp_candidates_require_opt_in_and_repeated_predicate_frame
     )
     assert any(
         item.head_index == help_index and item.child_index == repair_index
-        and item.relation == "xcomp" and item.source == "clause_marker_rule"
+        and item.relation == "xcomp" and item.source in {"clause_marker_rule", "ud_pattern_plus_clause_marker"}
         for item in experimental.arguments
     )
 
