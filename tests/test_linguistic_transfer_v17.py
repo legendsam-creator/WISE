@@ -949,3 +949,22 @@ def test_strong_nominal_marker_prior_blocks_unseen_verb_oblique_false_positive()
         item.relation == "obl" and item.marker == "of"
         for item in result.arguments
     )
+
+
+
+def test_strong_predicate_specific_evidence_can_override_nominal_marker_prior():
+    think_of = _sentence([
+        ("researchers", "researcher", "NOUN", "Number=Plur", 2, "nsubj"),
+        ("think", "think", "VERB", "VerbForm=Fin", 0, "root"),
+        ("of", "of", "ADP", "_", 4, "case"),
+        ("engines", "engine", "NOUN", "Number=Plur", 2, "obl"),
+    ])
+    analyzer = EnglishLinguisticTransfer().fit(
+        _training_sentences() + [think_of] * 8
+    )
+    result = analyzer.analyze("Technicians think of devices.")
+    assert any(
+        item.relation == "obl" and item.marker == "of"
+        and item.source == "ud_verb_frame_plus_order"
+        for item in result.arguments
+    )
