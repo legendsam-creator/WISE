@@ -781,27 +781,45 @@ def _bare_xcomp_clause_experiment(validation, analyzer):
     baseline_predicted = experimental_predicted = gold = 0
     baseline_correct = experimental_correct = 0
     added_predicted = added_correct = 0
-    for sentence in validation:
-        gold_pairs = {
-            (head, child)
-            for child, (head, relation) in enumerate(
-                zip(sentence.heads, sentence.dependency_relations)
-            )
-            if relation.split(":", 1)[0] == "xcomp" and head >= 0
+    other_clause_diagnostics = defaultdict(
+        lambda: {
+            "gold": 0, "predicted": 0, "correct": 0,
+            "by_marker": defaultdict(Counter),
+            "by_source": defaultdict(Counter),
         }
+    )
+    for sentence in validation:
+        gold_by_relation = {
+            relation: {
+                (head, child)
+                for child, (head, raw_relation) in enumerate(
+                    zip(sentence.heads, sentence.dependency_relations)
+                )
+                if raw_relation.split(":", 1)[0] == relation and head >= 0
+            }
+            for relation in ("xcomp", "ccomp", "advcl")
+        }
+        gold_pairs = gold_by_relation["xcomp"]
         baseline = analyzer.analyze(sentence.text)
         experimental = analyzer.analyze(
             sentence.text, generate_bare_xcomp_candidates=True
         )
-        baseline_pairs = {
-            (item.head_index, item.child_index)
-            for item in baseline.arguments if item.relation == "xcomp"
-        }
-        experimental_pairs = {
-            (item.head_index, item.child_index)
-            for item in experimental.arguments if item.relation == "xcomp"
-        }
-        gold += len(gold_pairs)
+        for relation in ("ccomp", "advcl"):
+            diagnostic = other_clause_diagnostics[relation]
+            relation_gold = gold_by_relation[relation]
+            candidates = [
+                item for item in baseline.arguments if item.relation == relation
+            ]
+            diagnostic["gold"] += len(relation_gold)
+            diagnostic["predicted"] += len(candidates)
+            for item in candidates:
+                correct = (item.head_index, item.child_index) in relation_gold
+                diagnostic["correct"] += int(correct)
+                marker = item.marker or "<none>"
+                diagnostic["by_marker"][marker]["predicted"] += 1
+                diagnostic["by_marker"][marker]["correct"] += int(correct)
+                diagnostic["by_source"][item.source]["predicted"] += 1
+                diagnostic["by_source"][item.source]["correct"] += int(correct)
         baseline_predicted += len(baseline_pairs)
         experimental_predicted += len(experimental_pairs)
         baseline_correct += len(baseline_pairs & gold_pairs)
@@ -831,6 +849,24 @@ def _bare_xcomp_clause_experiment(validation, analyzer):
             "predicted": added_predicted,
             "correct": added_correct,
             "precision": added_correct / added_predicted if added_predicted else 0.0,
+        },
+        "existing_clause_relations": {
+            relation: {
+                "gold": values["gold"],
+                "predicted": values["predicted"],
+                "correct": values["correct"],
+                "precision": values["correct"] / values["predicted"] if values["predicted"] else 0.0,
+                "recall": values["correct"] / values["gold"] if values["gold"] else 0.0,
+                "by_marker": {
+                    marker: dict(counts)
+                    for marker, counts in sorted(values["by_marker"].items())
+                },
+                "by_source": {
+                    source: dict(counts)
+                    for source, counts in sorted(values["by_source"].items())
+                },
+            }
+            for relation, values in sorted(other_clause_diagnostics.items())
         },
     }
 
