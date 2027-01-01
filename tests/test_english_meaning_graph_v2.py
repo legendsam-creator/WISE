@@ -330,11 +330,20 @@ def test_predicate_relation_pos_backoff_is_document_counted_and_exportable():
     assert candidates[0].support_participant_pos == ("NOUN", "PROPN")
     assert len(candidates[0].support_evidence_refs) == 3
     assert learner.candidates("invent", "obj", "PRON") == ()
+    assert learner._keys_by_predicate_relation[("repair", "obj")] == {
+        ("repair", "obj", "NOUN"), ("repair", "obj", "PROPN"),
+    }
+    assert ("invent", "obj", "NOUN") not in learner._keys_by_predicate_relation.get(
+        ("repair", "obj"), set()
+    )
 
     compact = learner.to_compact_dict()
     assert "doc-a" not in repr(compact) and "doc-b" not in repr(compact)
     restored = PredicateRoleFrameLearner.from_compact_dict(compact)
     assert restored.candidates("repair", "obj", "PRON") == candidates
+    assert restored._keys_by_predicate_relation[("repair", "obj")] == {
+        ("repair", "obj", "NOUN"), ("repair", "obj", "PROPN"),
+    }
     assert restored.summary()["training_documents"] == 3
 
     corrupted = dict(compact)

@@ -224,6 +224,7 @@ class PredicateRoleFrameLearner:
         self.min_support_documents = min_support_documents
         self.max_candidates = max_candidates
         self._counts: dict[tuple[str, str, str], Counter[tuple[str, str]]] = defaultdict(Counter)
+        self._keys_by_predicate_relation: dict[tuple[str, str], set[tuple[str, str, str]]] = defaultdict(set)
         self._documents: dict[tuple[str, str, str], dict[tuple[str, str], set[str]]] = defaultdict(
             lambda: defaultdict(set)
         )
@@ -251,6 +252,8 @@ class PredicateRoleFrameLearner:
         if not all(key) or not roleset or not role or not document_id:
             raise ValueError("role-frame observations require lemma, roleset, role and document")
         label = (str(roleset), str(role))
+        if key not in self._counts:
+            self._keys_by_predicate_relation[(key[0], key[1])].add(key)
         self._counts[key][label] += 1
         self._documents[key][label].add(str(document_id))
         document_fingerprint = hashlib.sha256(
@@ -370,8 +373,7 @@ class PredicateRoleFrameLearner:
         # lemma and grammatical relation. Never transfer roles across verbs,
         # rolesets, or dependency relations; keep the independent-document gate.
         related_keys = tuple(sorted(
-            item for item in self._counts
-            if item[0] == key[0] and item[1] == key[1]
+            self._keys_by_predicate_relation.get((key[0], key[1]), ())
         ))
         backed_off = build_rows(related_keys, "predicate_relation_backoff", "ANY")
         return tuple(backed_off[:self.max_candidates])
@@ -474,6 +476,8 @@ class PredicateRoleFrameLearner:
             if len(doc_refs) != docs or not doc_refs.issubset(training_docs):
                 raise ValueError("role-frame evidence does not match its document support")
             key, label = (lemma, relation, upos), (roleset, role)
+            if key not in model._counts:
+                model._keys_by_predicate_relation[(key[0], key[1])].add(key)
             if label in model._counts[key]:
                 raise ValueError("duplicate predicate role-frame entry")
             model._counts[key][label] = count
