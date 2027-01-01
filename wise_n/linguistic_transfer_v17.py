@@ -538,6 +538,7 @@ class EnglishLinguisticTransfer:
         generate_indirect_object_candidates: bool = False,
         generate_adverbial_candidates: bool = False,
         generate_bare_xcomp_candidates: bool = False,
+        require_clause_frame_support: bool = False,
     ) -> tuple[ArgumentHypothesis, ...]:
         """Infer arguments within bounded clause spans, not a flat token window.
 
@@ -553,6 +554,8 @@ class EnglishLinguisticTransfer:
             raise TypeError("generate_adverbial_candidates must be a boolean")
         if not isinstance(generate_bare_xcomp_candidates, bool):
             raise TypeError("generate_bare_xcomp_candidates must be a boolean")
+        if not isinstance(require_clause_frame_support, bool):
+            raise TypeError("require_clause_frame_support must be a boolean")
         if max_candidates_per_relation is not None and (
             isinstance(max_candidates_per_relation, bool)
             or not isinstance(max_candidates_per_relation, int)
@@ -1118,6 +1121,17 @@ class EnglishLinguisticTransfer:
                 return
             head_token = tokens[head_index]
             child_token = tokens[child_index]
+            if (
+                require_clause_frame_support
+                and relation in {"ccomp", "advcl"}
+                and (
+                    head_token.upos != "VERB"
+                    or self.verb_relation_counts.get(
+                        (normalize_lemma(head_token.lemma), relation), 0
+                    ) < 2
+                )
+            ):
+                return
             confidence, source = self._edge_confidence(
                 head_token.upos, child_token.upos, relation, direction, 0.55
             )
@@ -1946,6 +1960,7 @@ class EnglishLinguisticTransfer:
         generate_indirect_object_candidates: bool = False,
         generate_adverbial_candidates: bool = False,
         generate_bare_xcomp_candidates: bool = False,
+        require_clause_frame_support: bool = False,
     ) -> LinguisticTransferAnalysis:
         if not isinstance(text, str):
             raise TypeError("text must be a string")
@@ -1986,6 +2001,7 @@ class EnglishLinguisticTransfer:
             generate_indirect_object_candidates=generate_indirect_object_candidates,
             generate_adverbial_candidates=generate_adverbial_candidates,
             generate_bare_xcomp_candidates=generate_bare_xcomp_candidates,
+            require_clause_frame_support=require_clause_frame_support,
         )
         features: set[str] = set()
         word_tokens = [token for token in tokens if token.upos != "PUNCT"]
