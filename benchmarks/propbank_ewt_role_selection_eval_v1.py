@@ -183,9 +183,12 @@ def _parse_gold_skel_rows(rows, ud, *, document_id: str, sentence_index: int, sp
         ud.tokens, penn_pos, ud.heads, ud.relations, tuple(predicates), split
     )
 
-def load_propbank_ewt(archive_path: Path, ud_paths: dict[str, Path]):
+def load_propbank_ewt(archive_path: Path, ud_paths: dict[str, Path], *, include_test: bool = True):
     with zipfile.ZipFile(archive_path) as archive:
         membership = _read_split_membership(archive)
+        required_splits = ("train", "dev", "test") if include_test else ("train", "dev")
+        if set(ud_paths) != set(required_splits):
+            raise ValueError(f"UD paths must contain exactly {required_splits}")
         ud_records = _parse_ud_files(ud_paths)
         split_docs = {s: {k for k, v in membership.items() if v == s} for s in ("train", "dev", "test")}
         overlap = {
@@ -202,6 +205,8 @@ def load_propbank_ewt(archive_path: Path, ud_paths: dict[str, Path]):
         rows_without_argument_columns = 0
         for name in skeletons:
             doc_key = _gold_skel_doc_key(name)
+            if membership.get(doc_key) == "test" and not include_test:
+                continue
             skeleton_doc_keys.add(doc_key)
             for raw in archive.read(name).decode("utf-8").splitlines():
                 if not raw.strip():
@@ -264,8 +269,9 @@ def load_propbank_ewt(archive_path: Path, ud_paths: dict[str, Path]):
             "raw_text_exported": False,
             "document_ids_exported": False,
         }
-    if not parsed or any(not any(x.split == s for x in parsed) for s in ("train", "dev", "test")):
-        raise RuntimeError("PropBank EWT has no aligned sentences in one or more official partitions")
+    required_splits = ("train", "dev", "test") if include_test else ("train", "dev")
+    if not parsed or any(not any(x.split == split for x in parsed) for split in required_splits):
+        raise RuntimeError("PropBank EWT has no aligned sentences in one or more required partitions")
     return tuple(parsed), report
 
 def _gold_role_keys(sentence):
@@ -745,10 +751,10 @@ def _adverbial_candidate_experiment(validation, analyzer, role_frames):
     }
 
 
-def evaluate(sentences, analyzer):
+def evaluate(sentences, analyzer, *, include_test: bool = True):
     train = tuple(x for x in sentences if x.split == "train")
     validation = tuple(x for x in sentences if x.split == "dev")
-    test = tuple(x for x in sentences if x.split == "test")
+    test = tuple(x for x in sentences if x.split == "test") if include_test else ()
     train_docs = {x.document_id for x in train}
     validation_docs = {x.document_id for x in validation}
     test_docs = {x.document_id for x in test}
@@ -894,7 +900,7 @@ def evaluate(sentences, analyzer):
             "split": "official PropBank EWT development",
             "test_split_used_for_calibration": False,
         },
-        "test": {
+        "test": ({
             "documents": len(test_docs), "sentences": len(test),
             "gold_role_instances": gold_roles, "candidate_rows": candidate_rows,
             "top_candidate_groups": candidate_groups,
@@ -910,7 +916,8 @@ def evaluate(sentences, analyzer):
                 if selected_doc_correctness else None
             ),
             "test_labels_used_for_selection_or_calibration": False,
-        },
+        } if include_test else None),
+        "evaluation_mode": "full_locked_test" if include_test else "development_only_test_not_loaded",
         "contract": {
             "target_precision": 0.95,
             "minimum_calibration_examples": 20,
@@ -931,14 +938,18 @@ def main():
     parser.add_argument("--propbank-archive", type=Path, required=True)
     parser.add_argument("--ud-train", type=Path, required=True)
     parser.add_argument("--ud-dev", type=Path, required=True)
-    parser.add_argument("--ud-test", type=Path, required=True)
+    parser.add_argument("--ud-test", type=Path)
+    parser.add_argument("--development-only", action="store_true", help="Do not load, inspect, or evaluate held-out test documents")
     parser.add_argument("--wordnet", type=Path, required=True)
     parser.add_argument("--report", type=Path, required=True)
     args = parser.parse_args()
     started = time.perf_counter()
-    sentences, alignment = load_propbank_ewt(args.propbank_archive, {
-        "train": args.ud_train, "dev": args.ud_dev, "test": args.ud_test,
-    })
+    if not args.development_only and args.ud_test is None:
+        parser.error("--ud-test is required unless --development-only is set")
+    ud_paths = {"train": args.ud_train, "dev": args.ud_dev}
+    if not args.development_only:
+        ud_paths["test"] = args.ud_test
+    sentences, alignment = load_propbank_ewt(ud_paths=ud_paths, archive_path=args.propbank_archive, include_test=not args.development_only)
     ud_train = read_conllu(args.ud_train)
     if not ud_train:
         raise ValueError("pinned UD EWT train split is empty")
@@ -948,7 +959,7 @@ def main():
         raise ValueError("Open English WordNet failed graph integrity validation")
     analyzer = EnglishLinguisticTransfer(graph=graph).fit(ud_train)
     report = {
-        **evaluate(sentences, analyzer),
+        **evaluate(sentences, analyzer, include_test=not args.development_only),
         "alignment": alignment,
         "runtime": {
             "elapsed_seconds": round(time.perf_counter() - started, 2),
