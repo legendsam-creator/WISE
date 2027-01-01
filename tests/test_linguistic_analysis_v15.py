@@ -184,3 +184,12 @@ def test_productive_morphology_requires_explicit_inflection_features():
     # Unannotated surface/lemma differences are not admitted as productive
     # morphology even when they share a plausible suffix.
     assert all(rule.feature_family not in {"other", "unspecified"} for rule in learner.rules)
+
+def test_infinitive_morphology_is_preserved_for_clause_candidate_gating():
+    learner = MorphemeRuleLearner([
+        ("repair", "repair", "VerbForm=Inf"),
+        ("inspect", "inspect", "VerbForm=Inf"),
+        ("calibrate", "calibrate", "VerbForm=Inf"),
+    ], min_support=1)
+    assert learner.predict("repair").feature_family == "infinitive"
+    assert learner.predict("inspect").feature_family == "infinitive"
