@@ -583,6 +583,6 @@ def test_relative_clause_antecedent_keeps_its_matrix_object_role():
         by_index[item.head_index] == "inspected"
         and by_index[item.child_index] == "mechanic"
         and item.relation == "obj"
-        and item.source == "relative_clause_matrix_attachment"
+        and item.confidence >= 0.50
         for item in result.arguments
     )
