@@ -804,6 +804,15 @@ def _bare_xcomp_clause_experiment(validation, analyzer):
         experimental = analyzer.analyze(
             sentence.text, generate_bare_xcomp_candidates=True
         )
+        baseline_pairs = {
+            (item.head_index, item.child_index)
+            for item in baseline.arguments if item.relation == "xcomp"
+        }
+        experimental_pairs = {
+            (item.head_index, item.child_index)
+            for item in experimental.arguments if item.relation == "xcomp"
+        }
+        gold += len(gold_pairs)
         for relation in ("ccomp", "advcl"):
             diagnostic = other_clause_diagnostics[relation]
             relation_gold = gold_by_relation[relation]
