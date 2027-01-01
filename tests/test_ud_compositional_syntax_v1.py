@@ -152,3 +152,12 @@ def test_oblique_scoring_reports_predicate_marker_pair():
     assert scored["by_oblique_predicate_marker"]["deliver|to"] == {
         "gold": 1, "predicted": 1, "true_positive": 1
     }
+
+
+
+def test_predicate_marker_support_buckets_separate_unseen_and_sparse_pairs():
+    from benchmarks.ud_compositional_syntax_v1 import _predicate_marker_support_bucket
+
+    assert [_predicate_marker_support_bucket(n) for n in (0, 1, 2, 4, 5, 9, 10, 50)] == [
+        "0", "1", "2-4", "2-4", "5-9", "5-9", "10+", "10+"
+    ]
