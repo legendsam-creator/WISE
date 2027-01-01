@@ -78,3 +78,28 @@ def test_character_span_alignment_recovers_unambiguous_tokens_across_contraction
     mapping, kind = _token_alignment(gold, predicted)
     assert kind == "token_boundary_or_segmentation"
     assert mapping == {0: 0, 3: 2, 4: 3}
+
+
+
+def test_arc_scoring_uses_only_unambiguous_mapped_token_spans():
+    gold = ConlluSentence((
+        ConlluToken(1, "I", "I", "PRON", "_", 3, "nsubj"),
+        ConlluToken(2, "can't", "can", "AUX", "_", 3, "aux"),
+        ConlluToken(3, "go", "go", "VERB", "_", 0, "root"),
+        ConlluToken(4, ".", ".", "PUNCT", "_", 3, "punct"),
+    ))
+    predicted = type("Prediction", (), {
+        "tokens": tuple(type("Token", (), {"surface": value, "upos": pos})() for value, pos in
+                        (("I", "PRON"), ("ca", "AUX"), ("n't", "PART"),
+                         ("go", "VERB"), (".", "PUNCT"))),
+        "arguments": (
+            type("Arc", (), {"head_index": 3, "child_index": 0,
+                             "relation": "nsubj", "confidence": 0.8,
+                             "source": "test"})(),
+        ),
+    })()
+    mapping, _ = _token_alignment(gold, predicted)
+    scored = _score_sentence(gold, predicted, mapping)
+    assert scored["gold"] == {(2, 0, "nsubj")}
+    assert scored["predicted"] == {(2, 0, "nsubj")}
+    assert scored["true_positive"] == {(2, 0, "nsubj")}
