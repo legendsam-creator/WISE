@@ -915,3 +915,37 @@ def test_case_marker_attachment_priors_survive_compact_model_roundtrip():
     assert restored._case_marker_attachment_adjustment("to") == (
         analyzer._case_marker_attachment_adjustment("to")
     )
+
+
+
+def test_global_predicate_marker_prior_generalizes_to_unseen_verb_marker_pair():
+    verb_governed = _sentence([
+        ("deliver", "deliver", "VERB", "VerbForm=Fin", 0, "root"),
+        ("packages", "package", "NOUN", "Number=Plur", 1, "obj"),
+        ("to", "to", "ADP", "_", 4, "case"),
+        ("clients", "client", "NOUN", "Number=Plur", 1, "obl"),
+    ])
+    analyzer = EnglishLinguisticTransfer().fit(
+        _training_sentences() + [verb_governed] * 8
+    )
+    result = analyzer.analyze("Technicians repair packages to clients.")
+    assert any(
+        item.relation == "obl" and item.marker == "to"
+        for item in result.arguments
+    )
+
+
+def test_strong_nominal_marker_prior_blocks_unseen_verb_oblique_false_positive():
+    noun_governed = _sentence([
+        ("covers", "cover", "NOUN", "Number=Plur", 0, "root"),
+        ("of", "of", "ADP", "_", 3, "case"),
+        ("manuals", "manual", "NOUN", "Number=Plur", 1, "nmod"),
+    ])
+    analyzer = EnglishLinguisticTransfer().fit(
+        _training_sentences() + [noun_governed] * 8
+    )
+    result = analyzer.analyze("Technicians inspect devices of mechanics.")
+    assert not any(
+        item.relation == "obl" and item.marker == "of"
+        for item in result.arguments
+    )
