@@ -586,3 +586,25 @@ def test_relative_clause_antecedent_keeps_its_matrix_object_role():
         and item.confidence >= 0.50
         for item in result.arguments
     )
+
+
+def test_subject_control_inherits_matrix_subject_into_infinitival_complement():
+    training = _training_sentences() + [
+        _sentence([
+            ("researchers", "researcher", "NOUN", "Number=Plur", 2, "nsubj"),
+            ("planned", "plan", "VERB", "Tense=Past|VerbForm=Fin", 0, "root"),
+            ("to", "to", "ADP", "_", 4, "mark"),
+            ("inspect", "inspect", "VERB", "VerbForm=Inf", 2, "xcomp"),
+            ("devices", "device", "NOUN", "Number=Plur", 4, "obj"),
+        ]),
+    ]
+    analyzer = EnglishLinguisticTransfer().fit(training)
+    result = analyzer.analyze("Technicians planned to inspect devices.")
+    by_index = {item.index: item.surface.casefold() for item in result.tokens}
+    assert any(
+        by_index[item.head_index] == "inspect"
+        and by_index[item.child_index] == "technicians"
+        and item.relation == "nsubj"
+        and item.source == "subject_control_inheritance"
+        for item in result.arguments
+    )
