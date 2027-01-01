@@ -308,6 +308,22 @@ def test_research_defaults_do_not_apply_deployment_search_caps():
     assert summary["max_tokens"] is None
     assert summary["research_search_unbounded"] is True
 
+def test_binary_score_bound_skips_candidates_dominated_by_top_k():
+    training = _training() + [
+        _sentence("train-proper-variant", ["The", "pilot", "waved", "."],
+                  ["DT", "NNP", "VBD", "."], [1, 2, -1, 2],
+                  ["det", "nsubj", "root", "punct"])
+    ]
+    parser = GrammarChartParser(
+        top_k=1, max_chart_items=10_000
+    ).fit(training)
+    forest = parser.parse(["The", "pilot", "waved", "."])
+    diagnostics = parser.summary()["search_diagnostics"]
+
+    assert forest.complete
+    assert diagnostics.get("binary.score_bound_skipped", 0) > 0
+
+
 def test_search_diagnostics_attribute_budget_and_top_k_by_phase():
     budgeted = GrammarChartParser(
         top_k=8, max_chart_items=5
