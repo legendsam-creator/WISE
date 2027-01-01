@@ -200,10 +200,10 @@ def _score_sentence(
     }
 
 
-def _predicate_marker_support_bucket(support: int) -> str:
-    """Group predicate-marker pairs by training evidence, without test leakage."""
+def _predicate_marker_support_bucket(support: int, predicate_total: int) -> str:
+    """Separate unseen pairs from unseen predicates, without test leakage."""
     if support <= 0:
-        return "0"
+        return "0_pair_seen_predicate" if predicate_total > 0 else "0_predicate_unseen"
     if support == 1:
         return "1"
     if support <= 4:
@@ -324,7 +324,7 @@ def evaluate(train: tuple[ConlluSentence, ...], dev: tuple[ConlluSentence, ...],
             "training_predicate_oblique_total": total,
             "training_marker_share": support / total if total else 0.0,
         }
-        bucket = _predicate_marker_support_bucket(support)
+        bucket = _predicate_marker_support_bucket(support, total)
         for metric, value in oblique_predicate_marker_totals[key_name].items():
             support_bucket_totals[bucket][metric] += value
     predicate_marker_support_buckets = {}
