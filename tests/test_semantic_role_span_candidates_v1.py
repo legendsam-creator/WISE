@@ -2,7 +2,8 @@ from dataclasses import dataclass
 
 import pytest
 
-from benchmarks.evaluate_grammar_discovered_role_spans_v1 import select_training_documents\nfrom wise_n.semantic_role_span_candidates_v1 import (
+from benchmarks.evaluate_grammar_discovered_role_spans_v1 import select_training_documents
+from wise_n.semantic_role_span_candidates_v1 import (
     DiscoveredSpanRoleLabeler, GrammarSpanRoleLabeler, grammar_span_candidates,
     predicate_candidates, span_candidates,
 )
