@@ -359,6 +359,11 @@ def _calibration_diagnostics(rows):
 def _candidate_generation_diagnostics(sentence, meaning, rows):
     """Separate missing argument attachments from missing role-frame proposals."""
     predicted_attachments = _graph_predictions(sentence, meaning)[1]
+    predicted_attachment_pairs = {
+        (predicate_index, participant_index)
+        for predicate_index, participant_index, _relation in predicted_attachments
+    }
+    gold_attachment_pairs = set()
     candidate_keys = set()
     for row in rows:
         try:
@@ -379,6 +384,7 @@ def _candidate_generation_diagnostics(sentence, meaning, rows):
                 totals["gold_arguments_without_unique_dependency_head"] += 1
                 continue
             totals["gold_role_instances"] += 1
+            gold_attachment_pairs.add((predicate.token_index, head))
             role = argument.role
             relation = str(argument.grammatical_relation or sentence.dependency_relations[head]).split(":", 1)[0]
             attached = any(
@@ -403,8 +409,20 @@ def _candidate_generation_diagnostics(sentence, meaning, rows):
     gold_count = totals["gold_role_instances"]
     attached_count = totals["gold_roles_with_discovered_attachment"]
     candidate_count = totals["gold_roles_with_exact_role_candidate"]
+    correct_attachment_pairs = gold_attachment_pairs & predicted_attachment_pairs
     return {
         "totals": dict(sorted(totals.items())),
+        "predicted_attachment_pairs": len(predicted_attachment_pairs),
+        "gold_attachment_pairs": len(gold_attachment_pairs),
+        "correct_attachment_pairs": len(correct_attachment_pairs),
+        "attachment_precision": (
+            len(correct_attachment_pairs) / len(predicted_attachment_pairs)
+            if predicted_attachment_pairs else 0.0
+        ),
+        "attachment_pair_recall": (
+            len(correct_attachment_pairs) / len(gold_attachment_pairs)
+            if gold_attachment_pairs else 0.0
+        ),
         "attachment_recall": attached_count / gold_count if gold_count else 0.0,
         "exact_role_candidate_recall": candidate_count / gold_count if gold_count else 0.0,
         "exact_role_candidate_recall_given_attachment": (
@@ -419,6 +437,58 @@ def _candidate_generation_diagnostics(sentence, meaning, rows):
             for key, value in sorted(by_relation.items())
         },
     }
+
+def _argument_confidence_threshold_sweep(validation, analyzer, role_frames):
+    """Measure attachment/role proposal trade-offs on development only."""
+    results = []
+    for threshold in (0.0, 0.38):
+        totals = Counter()
+        predicted_pairs = gold_pairs = correct_pairs = 0
+        for sentence in validation:
+            if not sentence.predicates:
+                continue
+            meaning = build_utterance_meaning_v2(
+                sentence.text, analyzer, role_frames=role_frames,
+                utterance_id=sentence.sentence_id,
+                minimum_argument_confidence=threshold,
+            )
+            rows = _role_candidate_calibration_rows(sentence, meaning)
+            stage = _candidate_generation_diagnostics(sentence, meaning, rows)
+            totals.update(stage["totals"])
+            predicted_pairs += stage["predicted_attachment_pairs"]
+            gold_pairs += stage["gold_attachment_pairs"]
+            correct_pairs += stage["correct_attachment_pairs"]
+        results.append({
+            "minimum_argument_confidence": threshold,
+            "gold_role_instances": totals["gold_role_instances"],
+            "gold_roles_with_discovered_attachment": totals[
+                "gold_roles_with_discovered_attachment"
+            ],
+            "gold_roles_with_exact_role_candidate": totals[
+                "gold_roles_with_exact_role_candidate"
+            ],
+            "attachment_pair_precision": (
+                correct_pairs / predicted_pairs if predicted_pairs else 0.0
+            ),
+            "attachment_pair_recall": (
+                correct_pairs / gold_pairs if gold_pairs else 0.0
+            ),
+            "exact_role_candidate_recall": (
+                totals["gold_roles_with_exact_role_candidate"]
+                / totals["gold_role_instances"]
+                if totals["gold_role_instances"] else 0.0
+            ),
+            "predicted_attachment_pairs": predicted_pairs,
+            "gold_attachment_pairs": gold_pairs,
+            "correct_attachment_pairs": correct_pairs,
+        })
+    return {
+        "split": "official PropBank EWT development",
+        "test_split_used_for_diagnostics": False,
+        "thresholds_are_diagnostic_only": True,
+        "thresholds": results,
+    }
+
 
 def evaluate(sentences, analyzer):
     train = tuple(x for x in sentences if x.split == "train")
@@ -473,6 +543,9 @@ def evaluate(sentences, analyzer):
         "split": "official PropBank EWT development",
         "test_split_used_for_diagnostics": False,
     }
+    argument_confidence_threshold_sweep = _argument_confidence_threshold_sweep(
+        validation, analyzer, role_frames
+    )
     selector = CalibratedPredicateRoleSelectorV1(
         target_precision=0.95, confidence_z=1.96,
         minimum_calibration_examples=20, minimum_calibration_documents=10,
@@ -546,6 +619,7 @@ def evaluate(sentences, analyzer):
             "validation_documents_used_for_training": 0,
         },
         "development_candidate_generation": development_candidate_generation,
+        "argument_confidence_threshold_sweep": argument_confidence_threshold_sweep,
         "calibration": {
             **selector.summary(),
             "candidate_rows": len(validation_rows),

@@ -126,3 +126,8 @@ def test_candidate_generation_diagnostics_separates_attachment_and_role_proposal
     assert result["attachment_recall"] == 1.0
     assert result["exact_role_candidate_recall"] == 0.5
     assert result["exact_role_candidate_recall_given_attachment"] == 0.5
+    assert result["predicted_attachment_pairs"] == 2
+    assert result["gold_attachment_pairs"] == 2
+    assert result["correct_attachment_pairs"] == 2
+    assert result["attachment_precision"] == 1.0
+    assert result["attachment_pair_recall"] == 1.0
