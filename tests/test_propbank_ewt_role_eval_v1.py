@@ -1,8 +1,12 @@
 from __future__ import annotations
+from types import SimpleNamespace
 import pytest
 from benchmarks.propbank_ewt_role_selection_eval_v1 import (
-    UDRecord, _document_key_from_list, _document_key_from_ud, _parse_gold_skel_rows,
+    UDRecord, _candidate_generation_diagnostics, _document_key_from_list,
+    _document_key_from_ud, _parse_gold_skel_rows,
 )
+from benchmarks.human_authored_meaning_eval_v1 import GoldArgument, GoldPredicate
+from wise_n.role_selection_v1 import RoleCandidateCalibrationRow
 
 def test_document_keys_match_ud_and_propbank_paths():
     assert _document_key_from_ud("weblog-blogspot.com_example_20060101000000_ENG_20060101_000000") == (
@@ -76,3 +80,49 @@ def test_gold_skeleton_rows_without_predicates_are_valid_not_malformed():
         rows, ud, document_id="opaque-doc", sentence_index=0, split="dev"
     )
     assert sentence.predicates == ()
+
+
+def test_candidate_generation_diagnostics_separates_attachment_and_role_proposal_gaps():
+    sentence = SimpleNamespace(
+        tokens=("Maya", "delivered", "parcels", "."),
+        heads=(1, -1, 1, 1),
+        dependency_relations=("nsubj", "root", "obj", "punct"),
+        document_id="doc",
+        sentence_id="doc:sent-0",
+        predicates=(GoldPredicate(
+            1, "delivered", "deliver", "deliver.01", (
+                GoldArgument("ARG0", 0, 0, 0, "nsubj"),
+                GoldArgument("ARG1", 2, 2, 0, "obj"),
+            )
+        ),),
+    )
+    mentions = (
+        SimpleNamespace(mention_id="maya", start=0, end=4),
+        SimpleNamespace(mention_id="verb", start=5, end=14),
+        SimpleNamespace(mention_id="parcels", start=15, end=21),
+    )
+    meaning = SimpleNamespace(
+        mentions=mentions,
+        predicates=(SimpleNamespace(predicate_id="pred", mention_id="verb"),),
+        events=(SimpleNamespace(
+            event_id="event", predicate_id="pred",
+            participants=(
+                SimpleNamespace(mention_id="maya", grammatical_role="nsubj"),
+                SimpleNamespace(mention_id="parcels", grammatical_role="obj"),
+            ),
+        ),),
+        relations=(),
+    )
+    rows = (RoleCandidateCalibrationRow(
+        document_id="doc", group_id="doc:sent-0:1:0",
+        candidate_id="candidate-arg0", roleset="deliver.01", role="ARG0",
+        support_documents=5, support_count=8, match_level="exact",
+        rank=1, is_correct=True,
+    ),)
+    result = _candidate_generation_diagnostics(sentence, meaning, rows)
+    assert result["totals"]["gold_role_instances"] == 2
+    assert result["totals"]["gold_roles_with_discovered_attachment"] == 2
+    assert result["totals"]["gold_roles_with_exact_role_candidate"] == 1
+    assert result["attachment_recall"] == 1.0
+    assert result["exact_role_candidate_recall"] == 0.5
+    assert result["exact_role_candidate_recall_given_attachment"] == 0.5

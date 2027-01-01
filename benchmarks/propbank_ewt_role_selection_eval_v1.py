@@ -355,6 +355,71 @@ def _calibration_diagnostics(rows):
     }
 
 
+
+def _candidate_generation_diagnostics(sentence, meaning, rows):
+    """Separate missing argument attachments from missing role-frame proposals."""
+    predicted_attachments = _graph_predictions(sentence, meaning)[1]
+    candidate_keys = set()
+    for row in rows:
+        try:
+            _prefix, predicate_index, participant_index = row.group_id.rsplit(":", 2)
+            candidate_keys.add((
+                int(predicate_index), int(participant_index), row.roleset, row.role
+            ))
+        except (TypeError, ValueError):
+            continue
+
+    totals = Counter()
+    by_role = defaultdict(Counter)
+    by_relation = defaultdict(Counter)
+    for predicate in sentence.predicates:
+        for argument in predicate.arguments:
+            head = _gold_argument_head(sentence, argument)
+            if head is None:
+                totals["gold_arguments_without_unique_dependency_head"] += 1
+                continue
+            totals["gold_role_instances"] += 1
+            role = argument.role
+            relation = str(argument.grammatical_relation or sentence.dependency_relations[head]).split(":", 1)[0]
+            attached = any(
+                pred_index == predicate.token_index and participant_index == head
+                for pred_index, participant_index, _relation in predicted_attachments
+            )
+            proposed = (
+                predicate.token_index, head, predicate.roleset, role
+            ) in candidate_keys
+            totals["gold_roles_with_discovered_attachment"] += int(attached)
+            totals["gold_roles_with_exact_role_candidate"] += int(proposed)
+            by_role[role]["gold"] += 1
+            by_role[role]["attachment_found"] += int(attached)
+            by_role[role]["exact_candidate_found"] += int(proposed)
+            by_relation[relation]["gold"] += 1
+            by_relation[relation]["attachment_found"] += int(attached)
+            by_relation[relation]["exact_candidate_found"] += int(proposed)
+
+    for row in rows:
+        by_role[row.role]["candidate_rows"] += 1
+        by_role[row.role]["correct_candidate_rows"] += int(row.is_correct)
+    gold_count = totals["gold_role_instances"]
+    attached_count = totals["gold_roles_with_discovered_attachment"]
+    candidate_count = totals["gold_roles_with_exact_role_candidate"]
+    return {
+        "totals": dict(sorted(totals.items())),
+        "attachment_recall": attached_count / gold_count if gold_count else 0.0,
+        "exact_role_candidate_recall": candidate_count / gold_count if gold_count else 0.0,
+        "exact_role_candidate_recall_given_attachment": (
+            candidate_count / attached_count if attached_count else 0.0
+        ),
+        "by_propbank_role": {
+            key: dict(sorted(value.items()))
+            for key, value in sorted(by_role.items())
+        },
+        "by_dependency_relation": {
+            key: dict(sorted(value.items()))
+            for key, value in sorted(by_relation.items())
+        },
+    }
+
 def evaluate(sentences, analyzer):
     train = tuple(x for x in sentences if x.split == "train")
     validation = tuple(x for x in sentences if x.split == "dev")
@@ -366,13 +431,48 @@ def evaluate(sentences, analyzer):
         raise ValueError("document leakage across PropBank EWT partitions")
     role_frames = PredicateRoleFrameLearner(min_support_documents=2, max_candidates=8).fit_gold_sentences(train)
     validation_rows = []
+    validation_stage_totals = Counter()
+    validation_stage_roles = defaultdict(Counter)
+    validation_stage_relations = defaultdict(Counter)
     for sentence in validation:
         if sentence.predicates:
             meaning = build_utterance_meaning_v2(
                 sentence.text, analyzer, role_frames=role_frames,
                 utterance_id=sentence.sentence_id,
             )
-            validation_rows.extend(_role_candidate_calibration_rows(sentence, meaning))
+            rows = _role_candidate_calibration_rows(sentence, meaning)
+            validation_rows.extend(rows)
+            stage = _candidate_generation_diagnostics(sentence, meaning, rows)
+            validation_stage_totals.update(stage["totals"])
+            for role, values in stage["by_propbank_role"].items():
+                validation_stage_roles[role].update(values)
+            for relation, values in stage["by_dependency_relation"].items():
+                validation_stage_relations[relation].update(values)
+    gold_stage_count = validation_stage_totals["gold_role_instances"]
+    attached_stage_count = validation_stage_totals["gold_roles_with_discovered_attachment"]
+    candidate_stage_count = validation_stage_totals["gold_roles_with_exact_role_candidate"]
+    development_candidate_generation = {
+        "totals": dict(sorted(validation_stage_totals.items())),
+        "attachment_recall": (
+            attached_stage_count / gold_stage_count if gold_stage_count else 0.0
+        ),
+        "exact_role_candidate_recall": (
+            candidate_stage_count / gold_stage_count if gold_stage_count else 0.0
+        ),
+        "exact_role_candidate_recall_given_attachment": (
+            candidate_stage_count / attached_stage_count if attached_stage_count else 0.0
+        ),
+        "by_propbank_role": {
+            key: dict(sorted(value.items()))
+            for key, value in sorted(validation_stage_roles.items())
+        },
+        "by_dependency_relation": {
+            key: dict(sorted(value.items()))
+            for key, value in sorted(validation_stage_relations.items())
+        },
+        "split": "official PropBank EWT development",
+        "test_split_used_for_diagnostics": False,
+    }
     selector = CalibratedPredicateRoleSelectorV1(
         target_precision=0.95, confidence_z=1.96,
         minimum_calibration_examples=20, minimum_calibration_documents=10,
@@ -445,6 +545,7 @@ def evaluate(sentences, analyzer):
             "test_documents_used_for_training": 0,
             "validation_documents_used_for_training": 0,
         },
+        "development_candidate_generation": development_candidate_generation,
         "calibration": {
             **selector.summary(),
             "candidate_rows": len(validation_rows),
