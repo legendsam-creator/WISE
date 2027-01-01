@@ -256,6 +256,24 @@ def evaluate(train: tuple[ConlluSentence, ...], dev: tuple[ConlluSentence, ...],
 
     if not scored_sentences:
         raise ValueError("no development sentences could be character-aligned")
+    marker_counts: dict[str, Counter] = defaultdict(Counter)
+    for (marker, governor_pos), count in analyzer.case_marker_governor_pos_counts.items():
+        marker_counts[marker][governor_pos] += count
+    marker_prior_diagnostics = {}
+    for marker, counts in sorted(marker_counts.items()):
+        adjustment, source, observations = analyzer._case_marker_attachment_adjustment(marker)
+        total = sum(counts.values())
+        marker_prior_diagnostics[marker] = {
+            "observations": observations,
+            "verb_governor_count": counts.get("VERB", 0),
+            "nominal_governor_count": sum(
+                count for pos, count in counts.items()
+                if pos in {"NOUN", "PROPN", "ADJ", "PRON"}
+            ),
+            "verb_governor_share": counts.get("VERB", 0) / total if total else 0.0,
+            "adjustment": adjustment,
+            "source": source,
+        }
     return {
         "schema": "WISE.UDCompositionalSyntaxEvaluation.v1",
         "training": {
@@ -314,6 +332,7 @@ def evaluate(train: tuple[ConlluSentence, ...], dev: tuple[ConlluSentence, ...],
             marker: _prf(values["true_positive"], values["predicted"], values["gold"])
             for marker, values in sorted(oblique_marker_totals.items())
         },
+        "case_marker_prior_diagnostics": marker_prior_diagnostics,
         "prediction_sources": dict(sorted(source_counts.items())),
         "confidence_prediction_counts": dict(sorted(confidence_bins.items())),
         "promotion": {
@@ -350,6 +369,7 @@ def main() -> None:
         "attachment_only": report["attachment_only"],
         "by_relation": report["by_relation"],
         "by_oblique_marker": report["by_oblique_marker"],
+        "case_marker_prior_diagnostics": report["case_marker_prior_diagnostics"],
         "performance": report["performance"],
         "final_test_opened": False,
         "output": str(args.output),
