@@ -968,3 +968,62 @@ def test_strong_predicate_specific_evidence_can_override_nominal_marker_prior():
         and item.source == "ud_verb_frame_plus_order"
         for item in result.arguments
     )
+
+
+
+def test_part_tagged_to_is_recognized_as_preposition_before_nominal():
+    infinitive = _sentence([
+        ("researchers", "researcher", "NOUN", "Number=Plur", 2, "nsubj"),
+        ("planned", "plan", "VERB", "Tense=Past|VerbForm=Fin", 0, "root"),
+        ("to", "to", "PART", "_", 4, "mark"),
+        ("inspect", "inspect", "VERB", "VerbForm=Inf", 2, "xcomp"),
+        ("devices", "device", "NOUN", "Number=Plur", 4, "obj"),
+    ])
+    preposition = _sentence([
+        ("deliver", "deliver", "VERB", "VerbForm=Fin", 0, "root"),
+        ("packages", "package", "NOUN", "Number=Plur", 1, "obj"),
+        ("to", "to", "ADP", "_", 4, "case"),
+        ("clients", "client", "NOUN", "Number=Plur", 1, "obl"),
+    ])
+    analyzer = EnglishLinguisticTransfer().fit(
+        _training_sentences() + [infinitive] * 12 + [preposition] * 8
+    )
+    result = analyzer.analyze("Technicians repair packages to clients.")
+    to_token = next(token for token in result.tokens if token.surface.casefold() == "to")
+    assert to_token.upos == "PART"
+    assert any(
+        item.relation == "obl" and item.marker == "to"
+        for item in result.arguments
+    )
+
+
+def test_part_tagged_to_followed_by_verb_remains_infinitival():
+    infinitive = _sentence([
+        ("researchers", "researcher", "NOUN", "Number=Plur", 2, "nsubj"),
+        ("planned", "plan", "VERB", "Tense=Past|VerbForm=Fin", 0, "root"),
+        ("to", "to", "PART", "_", 4, "mark"),
+        ("inspect", "inspect", "VERB", "VerbForm=Inf", 2, "xcomp"),
+        ("devices", "device", "NOUN", "Number=Plur", 4, "obj"),
+    ])
+    preposition = _sentence([
+        ("deliver", "deliver", "VERB", "VerbForm=Fin", 0, "root"),
+        ("packages", "package", "NOUN", "Number=Plur", 1, "obj"),
+        ("to", "to", "ADP", "_", 4, "case"),
+        ("clients", "client", "NOUN", "Number=Plur", 1, "obl"),
+    ])
+    analyzer = EnglishLinguisticTransfer().fit(
+        _training_sentences() + [infinitive] * 12 + [preposition] * 8
+    )
+    result = analyzer.analyze("Technicians plan to inspect devices.")
+    by_index = {token.index: token.surface.casefold() for token in result.tokens}
+    assert any(
+        by_index[item.head_index] == "inspect"
+        and by_index[item.child_index] == "technicians"
+        and item.relation == "nsubj"
+        and item.source == "subject_control_inheritance"
+        for item in result.arguments
+    )
+    assert not any(
+        item.relation == "obl" and item.marker == "to"
+        for item in result.arguments
+    )
