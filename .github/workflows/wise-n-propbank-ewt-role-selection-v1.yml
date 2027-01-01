@@ -105,8 +105,8 @@ jobs:
             --report results/wise_propbank_ewt_role_selection_report.json
           )
           if [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ inputs.evaluate_heldout_test }}" == "true" ]]; then
-            curl --fail --location --retry 3 --silent --show-error \\
-              "https://raw.githubusercontent.com/UniversalDependencies/UD_English-EWT/491be069d36e378f67c29f183699eea88308ea42/en_ewt-ud-test.conllu" \\
+            curl --fail --location --retry 3 --silent --show-error \
+              "https://raw.githubusercontent.com/UniversalDependencies/UD_English-EWT/491be069d36e378f67c29f183699eea88308ea42/en_ewt-ud-test.conllu" \
               -o /tmp/wise-ud/test.conllu
             ARGS+=(--ud-test /tmp/wise-ud/test.conllu)
           else
