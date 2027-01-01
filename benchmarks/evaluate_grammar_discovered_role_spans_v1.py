@@ -8,6 +8,7 @@ generation or inference features.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 import time
@@ -48,6 +49,21 @@ class ViterbiParserAdapter:
         result = self.parser.summary()
         result["evaluation_parse_mode"] = "exact_viterbi_best_derivations"
         return result
+
+
+def select_training_documents(rows, max_documents=None):
+    """Select a stable, document-disjoint training subset for bounded experiments."""
+    documents = sorted({str(row.document_id) for row in rows})
+    if max_documents is None:
+        return list(rows), documents
+    if max_documents < 1:
+        raise ValueError("max training documents must be positive")
+    selected = set(sorted(
+        documents,
+        key=lambda value: (hashlib.sha256(value.encode("utf-8")).hexdigest(), value),
+    )[:max_documents])
+    subset = [row for row in rows if str(row.document_id) in selected]
+    return subset, sorted(selected)
 
 
 def evaluate(model, parser, rows):
@@ -229,7 +245,7 @@ def main():
     cli.add_argument("--report", required=True)
     cli.add_argument("--top-k", type=int, default=4)
     cli.add_argument("--max-chart-items", type=int, default=20000)
-    cli.add_argument("--max-tokens", type=int, default=80)
+    cli.add_argument("--max-tokens", type=int, default=80)\n    cli.add_argument("--max-training-documents", type=int, default=None,\n                     help="stable hash-selected document subset; exploratory only")
     cli.add_argument(
         "--parser-mode", choices=("bounded_forest", "exact_viterbi"),
         default="bounded_forest",
