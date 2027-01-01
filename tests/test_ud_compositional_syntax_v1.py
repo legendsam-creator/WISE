@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from wise_n.linguistic_analysis_v15 import ConlluSentence, ConlluToken
-from benchmarks.ud_compositional_syntax_v1 import _alignment_failure_kind, _prf, _score_sentence
+from benchmarks.ud_compositional_syntax_v1 import _alignment_failure_kind, _prf, _score_sentence, _token_alignment
 
 
 def _sentence():
@@ -60,3 +60,21 @@ def test_alignment_diagnostics_identify_punctuation_mismatch():
 
 def test_alignment_diagnostics_do_not_silently_normalize_lexical_mismatch():
     assert _alignment_failure_kind(["can't"], ["can", "not"]) == "token_count_and_surface_difference"
+
+
+
+def test_character_span_alignment_recovers_unambiguous_tokens_across_contraction_split():
+    gold = ConlluSentence((
+        ConlluToken(1, "I", "I", "PRON", "_", 3, "nsubj"),
+        ConlluToken(2, "can't", "can", "AUX", "_", 3, "aux"),
+        ConlluToken(3, "go", "go", "VERB", "_", 0, "root"),
+        ConlluToken(4, ".", ".", "PUNCT", "_", 3, "punct"),
+    ))
+    predicted = type("Prediction", (), {
+        "tokens": tuple(type("Token", (), {"surface": value})() for value in
+                        ("I", "ca", "n't", "go", ".")),
+        "arguments": (),
+    })()
+    mapping, kind = _token_alignment(gold, predicted)
+    assert kind == "token_boundary_or_segmentation"
+    assert mapping == {0: 0, 3: 2, 4: 3}
