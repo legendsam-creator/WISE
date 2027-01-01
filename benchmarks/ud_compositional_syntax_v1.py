@@ -349,6 +349,7 @@ def main() -> None:
         "exact_arc": report["exact_arc"],
         "attachment_only": report["attachment_only"],
         "by_relation": report["by_relation"],
+        "by_oblique_marker": report["by_oblique_marker"],
         "performance": report["performance"],
         "final_test_opened": False,
         "output": str(args.output),
