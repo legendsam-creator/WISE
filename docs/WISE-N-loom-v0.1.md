@@ -1,11 +1,13 @@
 # WISE-N Loom v0.1 — a compression-driven mind under a 2 GiB memory cap
 
-**Status:** design proposal only. No part of this document is implemented,
-measured or validated. It describes a research direction for WISE, not a
-current capability and not a claim of general intelligence.
+**Status:** design plus prototype. Prototype steps 1-6 are implemented with
+hardened, randomized, multi-seed checks and baselines on
+`research/wise-loom-v0.1`; see `docs/WISE-N-loom-v0.1-results.md`. This is not
+general intelligence and not a claim of it. Step 7 (a compact language front
+end) is not built.
 
-**Branch:** none yet. This is a design for a future branch
-(`research/wise-loom-v0.1`). Nothing is merged into `main` or `development`.
+**Branch:** `research/wise-loom-v0.1`. Nothing is merged into `main` or
+`development`.
 
 ## Objective
 
