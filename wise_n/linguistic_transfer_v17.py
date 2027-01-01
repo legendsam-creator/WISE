@@ -1034,6 +1034,44 @@ class EnglishLinguisticTransfer:
                     "clause_coordination_inheritance",
                 )
 
+        # Subject-control predicates can share their matrix subject with
+        # an infinitival xcomp when no overt object intervenes. Keep this
+        # narrower than a general xcomp rule: object-control and ambiguous
+        # predicates are deliberately excluded.
+        subject_control_verbs = {
+            "agree", "attempt", "choose", "decide", "hope", "intend",
+            "need", "plan", "promise", "refuse", "try", "want",
+        }
+        for marker_index, _right_start, kind, left_verb, right_verb in separators:
+            if (
+                kind != "infinitive"
+                or left_verb is None or right_verb is None
+                or normalize_lemma(tokens[left_verb].lemma) not in subject_control_verbs
+            ):
+                continue
+            if any(
+                tokens[index].upos in nominal
+                for index in range(left_verb + 1, marker_index)
+            ):
+                continue
+            matrix_subjects = [
+                item for item in arguments.values()
+                if item.head_index == left_verb and item.relation == "nsubj"
+            ]
+            if not matrix_subjects:
+                continue
+            source = max(matrix_subjects, key=lambda item: item.confidence)
+            if source.confidence < 0.50:
+                continue
+            key = (right_verb, source.child_index, "nsubj")
+            confidence = max(0.42, source.confidence * 0.88)
+            existing = arguments.get(key)
+            if existing is None or confidence > existing.confidence:
+                arguments[key] = ArgumentHypothesis(
+                    right_verb, source.child_index, "nsubj",
+                    confidence, "subject_control_inheritance",
+                )
+
         # Add explicit clause-dependency hypotheses from clause markers and
         # punctuation. These remain hypotheses (with bounded confidence), not
         # asserted parses; the meaning composer preserves their evidence.
