@@ -556,3 +556,33 @@ def test_relative_clause_gap_attaches_antecedent_as_missing_subject_or_object():
             and item.source == "relative_clause_gap"
             for item in result.arguments
         ), (sentence, result.tokens, result.arguments)
+
+
+def test_relative_clause_antecedent_keeps_its_matrix_subject_role():
+    analyzer = EnglishLinguisticTransfer().fit(_training_sentences())
+    result = analyzer.analyze(
+        "The mechanic who repaired engines inspected devices."
+    )
+    by_index = {item.index: item.surface.casefold() for item in result.tokens}
+    assert any(
+        by_index[item.head_index] == "inspected"
+        and by_index[item.child_index] == "mechanic"
+        and item.relation == "nsubj"
+        and item.source == "relative_clause_matrix_attachment"
+        for item in result.arguments
+    )
+
+
+def test_relative_clause_antecedent_keeps_its_matrix_object_role():
+    analyzer = EnglishLinguisticTransfer().fit(_training_sentences())
+    result = analyzer.analyze(
+        "I inspected the mechanic who repaired engines."
+    )
+    by_index = {item.index: item.surface.casefold() for item in result.tokens}
+    assert any(
+        by_index[item.head_index] == "inspected"
+        and by_index[item.child_index] == "mechanic"
+        and item.relation == "obj"
+        and item.source == "relative_clause_matrix_attachment"
+        for item in result.arguments
+    )
