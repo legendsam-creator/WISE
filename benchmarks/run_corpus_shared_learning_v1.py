@@ -50,6 +50,13 @@ def stable_document_split(namespace: str, document_id: str) -> str:
     return "test"
 
 
+def _open_scratch_learning_store(path: Path) -> LearningStore:
+    """Open the disposable CI store with WAL-safe, lower-sync write settings."""
+    store = LearningStore(path)
+    store._conn.execute("PRAGMA synchronous = NORMAL")
+    return store
+
+
 def _flush(store: LearningStore, batch: list[LearningExperience]) -> int:
     if not batch:
         return 0
@@ -713,12 +720,8 @@ def run(
     masc_archive: Path, gum_root: Path, output_path: Path,
 ) -> dict[str, Any]:
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    store = LearningStore(output_path.with_suffix(".sqlite3"))
-    # This database is a disposable CI scratch store, not a durable user store.
-    # WAL + NORMAL keeps SQLite crash consistency while avoiding a full sync
-    # for every 12k-row ingestion transaction; failed runs are rebuilt from
-    # pinned sources and never publish the scratch database.
-    store._conn.execute("PRAGMA synchronous = NORMAL")
+    # Disposable CI scratch store; failed runs are rebuilt from pinned sources.
+    store = _open_scratch_learning_store(output_path.with_suffix(".sqlite3"))
     try:
         semcor_report = _read_semcor(semcor_root, store)
         ud_report = _read_ud(ud_train, ud_dev, ud_test, store)
