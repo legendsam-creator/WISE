@@ -782,16 +782,16 @@ def test_active_progressive_be_auxiliary_is_not_misclassified_as_passive():
         ]),
     ]
     analyzer = EnglishLinguisticTransfer().fit(training)
-    result = analyzer.analyze("Technicians have been inspecting devices.")
+    result = analyzer.analyze("Technicians have been calibrating devices.")
     by_index = {item.index: item.surface.casefold() for item in result.tokens}
     assert any(
-        by_index[item.head_index] == "inspecting"
+        by_index[item.head_index] == "calibrating"
         and by_index[item.child_index] == "technicians"
         and item.relation == "nsubj"
         for item in result.arguments
     )
     assert not any(
-        by_index[item.head_index] == "inspecting"
+        by_index[item.head_index] == "calibrating"
         and by_index[item.child_index] == "technicians"
         and item.relation == "nsubj:pass"
         for item in result.arguments
