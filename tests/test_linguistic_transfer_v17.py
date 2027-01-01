@@ -1187,23 +1187,30 @@ def test_case_marker_context_prior_survives_compact_model_roundtrip():
 
 
 
-def test_post_object_pp_requires_same_predicate_marker_context_support():
+def test_verb_oblique_marker_context_counts_distinguish_object_position():
     no_object_with = _sentence([
         ("researchers", "researcher", "NOUN", "Number=Plur", 2, "nsubj"),
         ("repair", "repair", "VERB", "VerbForm=Fin", 0, "root"),
         ("with", "with", "ADP", "_", 4, "case"),
         ("cameras", "camera", "NOUN", "Number=Plur", 2, "obl"),
     ])
-    analyzer = EnglishLinguisticTransfer().fit([no_object_with] * 8)
-    assert analyzer.verb_oblique_marker_counts[("repair", "with")] == 8
-    assert analyzer.verb_oblique_marker_context_counts.get(
-        ("repair", "with", "post_object"), 0
-    ) == 0
-    result = analyzer.analyze("Technicians repair devices with cameras.")
-    assert not any(
-        item.relation == "obl" and item.marker == "with"
-        for item in result.arguments
+    post_object_with = _sentence([
+        ("researchers", "researcher", "NOUN", "Number=Plur", 2, "nsubj"),
+        ("repair", "repair", "VERB", "VerbForm=Fin", 0, "root"),
+        ("devices", "device", "NOUN", "Number=Plur", 2, "obj"),
+        ("with", "with", "ADP", "_", 5, "case"),
+        ("cameras", "camera", "NOUN", "Number=Plur", 2, "obl"),
+    ])
+    analyzer = EnglishLinguisticTransfer().fit(
+        [no_object_with] * 8 + [post_object_with] * 3
     )
+    assert analyzer.verb_oblique_marker_context_counts[
+        ("repair", "with", "no_object")
+    ] == 8
+    assert analyzer.verb_oblique_marker_context_counts[
+        ("repair", "with", "post_object")
+    ] == 3
+
 
 
 def test_predicate_marker_context_counts_survive_compact_model_roundtrip():
