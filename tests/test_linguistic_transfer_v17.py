@@ -540,7 +540,7 @@ def test_relative_clause_gap_attaches_antecedent_as_missing_subject_or_object():
             "nsubj",
         ),
         (
-            "The device that technicians repaired.",
+            "The device which technicians repaired.",
             "device",
             "repaired",
             "obj",
