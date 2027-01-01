@@ -1123,3 +1123,62 @@ def test_object_adjacent_nominal_marker_abstains_when_predicate_share_is_weak():
         item.relation == "obl" and item.marker == "of"
         for item in result.arguments
     )
+
+
+
+def test_case_marker_context_prior_distinguishes_post_object_governors():
+    verb_to = _sentence([
+        ("mechanics", "mechanic", "NOUN", "Number=Plur", 2, "nsubj"),
+        ("repair", "repair", "VERB", "VerbForm=Fin", 0, "root"),
+        ("packages", "package", "NOUN", "Number=Plur", 2, "obj"),
+        ("to", "to", "ADP", "_", 5, "case"),
+        ("clients", "client", "NOUN", "Number=Plur", 2, "obl"),
+    ])
+    noun_with = _sentence([
+        ("mechanics", "mechanic", "NOUN", "Number=Plur", 2, "nsubj"),
+        ("repair", "repair", "VERB", "VerbForm=Fin", 0, "root"),
+        ("devices", "device", "NOUN", "Number=Plur", 2, "obj"),
+        ("with", "with", "ADP", "_", 5, "case"),
+        ("cameras", "camera", "NOUN", "Number=Plur", 3, "nmod"),
+    ])
+    analyzer = EnglishLinguisticTransfer().fit(
+        [verb_to] * 10 + [noun_with] * 10
+        + [verb_to] * 2 + [noun_with] * 2
+    )
+    nominal_adjustment, nominal_source, nominal_support = (
+        analyzer._case_marker_context_attachment_adjustment("with", "post_object")
+    )
+    predicate_adjustment, predicate_source, predicate_support = (
+        analyzer._case_marker_context_attachment_adjustment("to", "post_object")
+    )
+    assert nominal_support == 12
+    assert nominal_adjustment < 0
+    assert nominal_source == "ud_case_marker_context_nominal_bias"
+    assert predicate_support == 12
+    assert predicate_adjustment > 0
+    assert predicate_source == "ud_case_marker_context_predicate_bias"
+
+
+def test_case_marker_context_prior_survives_compact_model_roundtrip():
+    verb_to = _sentence([
+        ("mechanics", "mechanic", "NOUN", "Number=Plur", 2, "nsubj"),
+        ("repair", "repair", "VERB", "VerbForm=Fin", 0, "root"),
+        ("packages", "package", "NOUN", "Number=Plur", 2, "obj"),
+        ("to", "to", "ADP", "_", 5, "case"),
+        ("clients", "client", "NOUN", "Number=Plur", 2, "obl"),
+    ])
+    noun_with = _sentence([
+        ("mechanics", "mechanic", "NOUN", "Number=Plur", 2, "nsubj"),
+        ("repair", "repair", "VERB", "VerbForm=Fin", 0, "root"),
+        ("devices", "device", "NOUN", "Number=Plur", 2, "obj"),
+        ("with", "with", "ADP", "_", 5, "case"),
+        ("cameras", "camera", "NOUN", "Number=Plur", 3, "nmod"),
+    ])
+    analyzer = EnglishLinguisticTransfer().fit([verb_to] * 8 + [noun_with] * 8)
+    restored = EnglishLinguisticTransfer.from_compact_dict(analyzer.to_compact_dict())
+    assert restored.case_marker_context_governor_pos_counts == (
+        analyzer.case_marker_context_governor_pos_counts
+    )
+    assert restored._case_marker_context_attachment_adjustment("with", "post_object") == (
+        analyzer._case_marker_context_attachment_adjustment("with", "post_object")
+    )
