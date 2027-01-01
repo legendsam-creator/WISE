@@ -638,6 +638,9 @@ class EnglishLinguisticTransfer:
             # a generic complement of the preceding matrix predicate.
             is_relative_clause = (
                 is_relative and right is not None and prior_is_nominal
+                # "that" with an overt subject is ambiguous between a relative
+                # clause and a noun-complement clause; preserve abstention.
+                and (surface != "that" or not has_overt_subject)
             )
             if is_relative_clause:
                 antecedent_index = index - 1
