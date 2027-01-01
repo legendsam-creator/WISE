@@ -916,9 +916,13 @@ class EnglishLinguisticTransfer:
                 if subject is not None:
                     confidence = min(0.95, subject[0] + self._verb_frame_adjustment(verb.lemma, "nsubj"))
                     if confidence >= 0.42:
-                        arguments[(verb_index, subject[1].index, "nsubj")] = ArgumentHypothesis(
-                            verb_index, subject[1].index, "nsubj", confidence, subject[2]
-                        )
+                        key = (verb_index, subject[1].index, "nsubj")
+                        existing = arguments.get(key)
+                        if existing is None or confidence > existing.confidence:
+                            arguments[key] = ArgumentHypothesis(
+                                verb_index, subject[1].index, "nsubj",
+                                confidence, subject[2],
+                            )
 
                 object_candidates = []
                 for candidate_index in range(verb_index + 1, right_end):
@@ -939,9 +943,13 @@ class EnglishLinguisticTransfer:
                 if obj is not None:
                     confidence = min(0.95, obj[0] + self._verb_frame_adjustment(verb.lemma, "obj"))
                     if confidence >= 0.42:
-                        arguments[(verb_index, obj[1].index, "obj")] = ArgumentHypothesis(
-                            verb_index, obj[1].index, "obj", confidence, obj[2]
-                        )
+                        key = (verb_index, obj[1].index, "obj")
+                        existing = arguments.get(key)
+                        if existing is None or confidence > existing.confidence:
+                            arguments[key] = ArgumentHypothesis(
+                                verb_index, obj[1].index, "obj",
+                                confidence, obj[2],
+                            )
 
                 for prep_index, target_index in pp_by_marker.items():
                     if prep_index <= verb_index or target_index >= right_end:
