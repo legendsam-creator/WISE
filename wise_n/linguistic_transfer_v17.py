@@ -905,23 +905,39 @@ class EnglishLinguisticTransfer:
                 # Detect a local passive auxiliary chain before selecting
                 # the clause subject. Keep passive syntax distinct from an
                 # active nsubj relation.
+                has_passive_auxiliary = any(
+                    tokens[index].upos == "AUX"
+                    and (
+                        normalize_lemma(tokens[index].lemma) in {"be", "get"}
+                        or tokens[index].surface.casefold() in {
+                            "am", "is", "are", "was", "were", "be", "been",
+                            "being", "get", "gets", "got", "getting",
+                        }
+                    )
+                    for index in range(left_start, verb_index)
+                )
+                has_by_agent_phrase = any(
+                    normalize_lemma(tokens[prep_index].lemma) == "by"
+                    and verb_index < prep_index < right_end
+                    and target_index < right_end
+                    and tokens[target_index].upos in nominal
+                    for prep_index, target_index in pp_by_marker.items()
+                )
+                # A be/get auxiliary also occurs in active progressive
+                # chains ("has been inspecting"). Require participial
+                # morphology for auxiliary-less reduced passives; an
+                # unknown participle is accepted only with an auxiliary.
                 passive = (
-                    # A be/get auxiliary also occurs in active progressive
-                    # chains ("has been inspecting"). Require participial
-                    # morphology on the lexical predicate before assigning
-                    # passive syntax; uncertain forms remain unclassified.
-                    verb.morphology in {"participle", "unspecified"}
-                    and not verb.surface.casefold().endswith("ing")
-                    and any(
-                        tokens[index].upos == "AUX"
-                        and (
-                            normalize_lemma(tokens[index].lemma) in {"be", "get"}
-                            or tokens[index].surface.casefold() in {
-                                "am", "is", "are", "was", "were", "be", "been",
-                                "being", "get", "gets", "got", "getting",
-                            }
+                    not verb.surface.casefold().endswith("ing")
+                    and (
+                        (
+                            verb.morphology in {"participle", "unspecified"}
+                            and has_passive_auxiliary
                         )
-                        for index in range(left_start, verb_index)
+                        or (
+                            verb.morphology == "participle"
+                            and has_by_agent_phrase
+                        )
                     )
                 )
                 subject_relation = "nsubj:pass" if passive else "nsubj"
