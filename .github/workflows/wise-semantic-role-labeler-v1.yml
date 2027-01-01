@@ -103,6 +103,15 @@ jobs:
             --max-training-documents 4 \
             --max-tokens 80 \
             --report results/exact-viterbi-role-subset-exploratory.json
+      - name: Exploratory exact Viterbi role evaluation on eight training documents
+        timeout-minutes: 18
+        run: |
+          python -m benchmarks.evaluate_grammar_discovered_role_spans_v1 \
+            --archive "$RUNNER_TEMP/wise-role/masc-conll.zip" \
+            --parser-mode exact_viterbi \
+            --max-training-documents 8 \
+            --max-tokens 80 \
+            --report results/exact-viterbi-role-8doc-exploratory.json
       - name: Diagnose predicate-sense and role confusion on validation only
         run: |
           python -m benchmarks.diagnose_semantic_role_senses_v1 \
