@@ -102,12 +102,14 @@ def _score_sentence(
     gold_edges = set()
     gold_oblique_markers = {}
     gold_oblique_predicate_markers = {}
+    gold_pp_attachment_by_child = {}
+    gold_pp_marker_attachment = defaultdict(Counter)
     children_by_head = defaultdict(list)
     for token in gold.tokens:
         if token.head:
             children_by_head[token.head].append(token)
     for dep_position, token in enumerate(gold.tokens):
-        if token.deprel not in TARGET_RELATIONS or token.head == 0:
+        if token.head == 0 or token.upos not in {"NOUN", "PROPN", "PRON"}:
             continue
         head_position = next(
             (i for i, candidate in enumerate(gold.tokens)
@@ -116,24 +118,33 @@ def _score_sentence(
         )
         if head_position is None:
             continue
-        if gold.tokens[head_position].upos != "VERB":
+        case_markers = [
+            child.lemma.casefold()
+            for child in children_by_head.get(token.token_id, ())
+            if child.deprel.split(":", 1)[0] == "case"
+        ]
+        if case_markers and token.deprel in {"obl", "obl:agent", "nmod"}:
+            marker = "+".join(sorted(case_markers))
+            governor_pos = gold.tokens[head_position].upos
+            gold_pp_attachment_by_child[dep_position] = {
+                "head": head_position,
+                "relation": token.deprel,
+                "governor_pos": governor_pos,
+                "marker": marker,
+            }
+            gold_pp_marker_attachment[marker][f"{governor_pos}:{token.deprel}"] += 1
+        if token.deprel not in TARGET_RELATIONS:
             continue
-        if token.upos not in {"NOUN", "PROPN", "PRON"}:
+        if gold.tokens[head_position].upos != "VERB":
             continue
         edge = (head_position, dep_position, token.deprel)
         gold_edges.add(edge)
-        if token.deprel in {"obl", "obl:agent"}:
-            case_markers = [
-                child.lemma.casefold()
-                for child in children_by_head.get(token.token_id, ())
-                if child.deprel.split(":", 1)[0] == "case"
-            ]
-            if case_markers:
-                marker = "+".join(sorted(case_markers))
-                gold_oblique_markers[edge] = marker
-                gold_oblique_predicate_markers[edge] = (
-                    f"{gold.tokens[head_position].lemma.casefold()}|{marker}"
-                )
+        if token.deprel in {"obl", "obl:agent"} and case_markers:
+            marker = "+".join(sorted(case_markers))
+            gold_oblique_markers[edge] = marker
+            gold_oblique_predicate_markers[edge] = (
+                f"{gold.tokens[head_position].lemma.casefold()}|{marker}"
+            )
 
     predicted_edges = set()
     predicted_oblique_markers = {}
@@ -157,6 +168,51 @@ def _score_sentence(
             predicted_oblique_predicate_markers[edge] = (
                 f"{gold.tokens[head_position].lemma.casefold()}|{marker}"
             )
+
+    pp_attachment_diagnostics = Counter()
+    pp_marker_attachment_diagnostics: dict[str, Counter] = defaultdict(Counter)
+    gold_verb_obliques = {
+        child: details for child, details in gold_pp_attachment_by_child.items()
+        if details["governor_pos"] == "VERB"
+        and details["relation"] in {"obl", "obl:agent"}
+    }
+    for marker, relation_counts in gold_pp_marker_attachment.items():
+        for relation_name, count in relation_counts.items():
+            pp_marker_attachment_diagnostics[marker][f"gold_{relation_name}"] += count
+    for edge, marker in predicted_oblique_markers.items():
+        head, child, _ = edge
+        pp_attachment_diagnostics["predicted_oblique"] += 1
+        pp_marker_attachment_diagnostics[marker]["predicted_oblique"] += 1
+        gold_attachment = gold_pp_attachment_by_child.get(child)
+        if gold_attachment is None:
+            pp_attachment_diagnostics["predicted_without_gold_case_attachment"] += 1
+            pp_marker_attachment_diagnostics[marker]["predicted_without_gold_case_attachment"] += 1
+        elif gold_attachment["relation"] == "nmod":
+            pp_attachment_diagnostics["predicted_on_gold_nmod"] += 1
+            pp_marker_attachment_diagnostics[marker]["predicted_on_gold_nmod"] += 1
+        elif (
+            gold_attachment["governor_pos"] == "VERB"
+            and gold_attachment["relation"] in {"obl", "obl:agent"}
+        ):
+            if gold_attachment["head"] == head:
+                pp_attachment_diagnostics["correct_verb_attachment"] += 1
+                pp_marker_attachment_diagnostics[marker]["correct_verb_attachment"] += 1
+            else:
+                pp_attachment_diagnostics["wrong_verb_head"] += 1
+                pp_marker_attachment_diagnostics[marker]["wrong_verb_head"] += 1
+        else:
+            pp_attachment_diagnostics["predicted_on_other_gold_relation"] += 1
+            pp_marker_attachment_diagnostics[marker]["predicted_on_other_gold_relation"] += 1
+    for child in gold_verb_obliques:
+        if not any(edge[1] == child for edge in predicted_oblique_markers):
+            pp_attachment_diagnostics["gold_verb_oblique_missed"] += 1
+            marker = gold_verb_obliques[child]["marker"]
+            pp_marker_attachment_diagnostics[marker]["gold_verb_oblique_missed"] += 1
+    for child, details in gold_pp_attachment_by_child.items():
+        if details["relation"] == "nmod":
+            pp_attachment_diagnostics["gold_nominal_modifier"] += 1
+        elif details["governor_pos"] == "VERB" and details["relation"] in {"obl", "obl:agent"}:
+            pp_attachment_diagnostics["gold_verb_oblique"] += 1
 
     true_positive = gold_edges & predicted_edges
     attachment_gold = {(head, child) for head, child, _ in gold_edges}
@@ -197,6 +253,11 @@ def _score_sentence(
         "by_relation": by_relation,
         "by_oblique_marker": by_oblique_marker,
         "by_oblique_predicate_marker": by_oblique_predicate_marker,
+        "pp_attachment_diagnostics": dict(pp_attachment_diagnostics),
+        "pp_marker_attachment_diagnostics": {
+            marker: dict(values)
+            for marker, values in sorted(pp_marker_attachment_diagnostics.items())
+        },
     }
 
 
@@ -236,6 +297,8 @@ def evaluate(train: tuple[ConlluSentence, ...], dev: tuple[ConlluSentence, ...],
     relation_totals: dict[str, Counter] = defaultdict(Counter)
     oblique_marker_totals: dict[str, Counter] = defaultdict(Counter)
     oblique_predicate_marker_totals: dict[str, Counter] = defaultdict(Counter)
+    pp_attachment_totals = Counter()
+    pp_marker_attachment_totals: dict[str, Counter] = defaultdict(Counter)
     confidence_bins = Counter()
     source_counts = Counter()
     aligned = 0
@@ -286,6 +349,9 @@ def evaluate(train: tuple[ConlluSentence, ...], dev: tuple[ConlluSentence, ...],
         for key_name, values in scored["by_oblique_predicate_marker"].items():
             for key, value in values.items():
                 oblique_predicate_marker_totals[key_name][key] += value
+        pp_attachment_totals.update(scored["pp_attachment_diagnostics"])
+        for marker, values in scored["pp_marker_attachment_diagnostics"].items():
+            pp_marker_attachment_totals[marker].update(values)
         for item in result.arguments:
             if item.relation not in TARGET_RELATIONS:
                 continue
@@ -394,6 +460,11 @@ def evaluate(train: tuple[ConlluSentence, ...], dev: tuple[ConlluSentence, ...],
             key_name: _prf(values["true_positive"], values["predicted"], values["gold"])
             for key_name, values in sorted(oblique_predicate_marker_totals.items())
         },
+        "pp_attachment_diagnostics": dict(sorted(pp_attachment_totals.items())),
+        "pp_marker_attachment_diagnostics": {
+            marker: dict(sorted(values.items()))
+            for marker, values in sorted(pp_marker_attachment_totals.items())
+        },
         "predicate_marker_training_support": predicate_marker_training_support,
         "predicate_marker_support_buckets": predicate_marker_support_buckets,
         "case_marker_prior_diagnostics": marker_prior_diagnostics,
@@ -434,6 +505,8 @@ def main() -> None:
         "by_relation": report["by_relation"],
         "by_oblique_marker": report["by_oblique_marker"],
         "by_oblique_predicate_marker": report["by_oblique_predicate_marker"],
+        "pp_attachment_diagnostics": report["pp_attachment_diagnostics"],
+        "pp_marker_attachment_diagnostics": report["pp_marker_attachment_diagnostics"],
         "predicate_marker_training_support": report["predicate_marker_training_support"],
         "predicate_marker_support_buckets": report["predicate_marker_support_buckets"],
         "case_marker_prior_diagnostics": report["case_marker_prior_diagnostics"],
