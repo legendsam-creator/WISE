@@ -101,6 +101,7 @@ def _score_sentence(
         predicted_to_gold = {index: index for index in range(len(predicted.tokens))}
     gold_edges = set()
     gold_oblique_markers = {}
+    gold_oblique_predicate_markers = {}
     children_by_head = defaultdict(list)
     for token in gold.tokens:
         if token.head:
@@ -128,10 +129,15 @@ def _score_sentence(
                 if child.deprel.split(":", 1)[0] == "case"
             ]
             if case_markers:
-                gold_oblique_markers[edge] = "+".join(sorted(case_markers))
+                marker = "+".join(sorted(case_markers))
+                gold_oblique_markers[edge] = marker
+                gold_oblique_predicate_markers[edge] = (
+                    f"{gold.tokens[head_position].lemma.casefold()}|{marker}"
+                )
 
     predicted_edges = set()
     predicted_oblique_markers = {}
+    predicted_oblique_predicate_markers = {}
     for item in predicted.arguments:
         if item.relation not in TARGET_RELATIONS:
             continue
@@ -146,7 +152,11 @@ def _score_sentence(
         edge = (head_position, child_position, item.relation)
         predicted_edges.add(edge)
         if item.relation in {"obl", "obl:agent"} and item.marker:
-            predicted_oblique_markers[edge] = item.marker.casefold()
+            marker = item.marker.casefold()
+            predicted_oblique_markers[edge] = marker
+            predicted_oblique_predicate_markers[edge] = (
+                f"{gold.tokens[head_position].lemma.casefold()}|{marker}"
+            )
 
     true_positive = gold_edges & predicted_edges
     attachment_gold = {(head, child) for head, child, _ in gold_edges}
@@ -166,6 +176,17 @@ def _score_sentence(
         by_oblique_marker[marker] = {
             "gold": len(g), "predicted": len(p), "true_positive": len(g & p)
         }
+    predicate_marker_names = (
+        set(gold_oblique_predicate_markers.values())
+        | set(predicted_oblique_predicate_markers.values())
+    )
+    by_oblique_predicate_marker = {}
+    for key_name in sorted(predicate_marker_names):
+        g = {edge for edge, value in gold_oblique_predicate_markers.items() if value == key_name}
+        p = {edge for edge, value in predicted_oblique_predicate_markers.items() if value == key_name}
+        by_oblique_predicate_marker[key_name] = {
+            "gold": len(g), "predicted": len(p), "true_positive": len(g & p)
+        }
     return {
         "gold": gold_edges,
         "predicted": predicted_edges,
@@ -175,6 +196,7 @@ def _score_sentence(
         "attachment_true_positive": attachment_tp,
         "by_relation": by_relation,
         "by_oblique_marker": by_oblique_marker,
+        "by_oblique_predicate_marker": by_oblique_predicate_marker,
     }
 
 
@@ -200,6 +222,7 @@ def evaluate(train: tuple[ConlluSentence, ...], dev: tuple[ConlluSentence, ...],
     totals = Counter()
     relation_totals: dict[str, Counter] = defaultdict(Counter)
     oblique_marker_totals: dict[str, Counter] = defaultdict(Counter)
+    oblique_predicate_marker_totals: dict[str, Counter] = defaultdict(Counter)
     confidence_bins = Counter()
     source_counts = Counter()
     aligned = 0
@@ -247,6 +270,9 @@ def evaluate(train: tuple[ConlluSentence, ...], dev: tuple[ConlluSentence, ...],
         for marker, values in scored["by_oblique_marker"].items():
             for key, value in values.items():
                 oblique_marker_totals[marker][key] += value
+        for key_name, values in scored["by_oblique_predicate_marker"].items():
+            for key, value in values.items():
+                oblique_predicate_marker_totals[key_name][key] += value
         for item in result.arguments:
             if item.relation not in TARGET_RELATIONS:
                 continue
@@ -331,6 +357,10 @@ def evaluate(train: tuple[ConlluSentence, ...], dev: tuple[ConlluSentence, ...],
         "by_oblique_marker": {
             marker: _prf(values["true_positive"], values["predicted"], values["gold"])
             for marker, values in sorted(oblique_marker_totals.items())
+        },
+        "by_oblique_predicate_marker": {
+            key_name: _prf(values["true_positive"], values["predicted"], values["gold"])
+            for key_name, values in sorted(oblique_predicate_marker_totals.items())
         },
         "case_marker_prior_diagnostics": marker_prior_diagnostics,
         "prediction_sources": dict(sorted(source_counts.items())),
