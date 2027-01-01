@@ -487,7 +487,8 @@ class GrammarChartParser:
                                             target_cell = chart[(start, end)][rule.lhs]
                                             if (
                                                 self.top_k is not None
-                                                and created_item_count < self.max_chart_items
+                                                and (self.max_chart_items is None
+                                                     or created_item_count < self.max_chart_items)
                                                 and len(target_cell) >= self.top_k
                                                 and candidate_score <= target_cell[-1].score
                                             ):
