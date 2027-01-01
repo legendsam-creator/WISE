@@ -57,8 +57,48 @@ def _alignment_failure_kind(gold_forms: list[str], predicted_forms: list[str]) -
     return "punctuation_boundary_difference" if punctuation_only else "surface_token_difference"
 
 
-def _score_sentence(gold: ConlluSentence, predicted) -> dict:
-    """Score exact head/dependent/relation tuples after token alignment."""
+def _token_alignment(gold: ConlluSentence, predicted) -> tuple[dict[int, int], str]:
+    """Map only tokens with identical normalized character spans.
+
+    This supports partial scoring across token-boundary differences without
+    giving WISE gold token boundaries or guessing how a split token attaches.
+    """
+    normalize = lambda value: unicodedata.normalize("NFKC", value).replace("’", "'").casefold()
+    gold_spans = []
+    cursor = 0
+    for index, token in enumerate(gold.tokens):
+        value = normalize(token.form)
+        gold_spans.append((cursor, cursor + len(value), value, index))
+        cursor += len(value)
+    predicted_spans = []
+    cursor = 0
+    for index, token in enumerate(predicted.tokens):
+        value = normalize(token.surface)
+        predicted_spans.append((cursor, cursor + len(value), value, index))
+        cursor += len(value)
+    gold_text = "".join(item[2] for item in gold_spans)
+    predicted_text = "".join(item[2] for item in predicted_spans)
+    if gold_text != predicted_text:
+        return {}, _alignment_failure_kind(
+            [token.form.casefold() for token in gold.tokens],
+            [token.surface.casefold() for token in predicted.tokens],
+        )
+    gold_by_span = {(start, end, value): index for start, end, value, index in gold_spans}
+    mapping = {}
+    for start, end, value, predicted_index in predicted_spans:
+        gold_index = gold_by_span.get((start, end, value))
+        if gold_index is not None:
+            mapping[predicted_index] = gold_index
+    exact = len(mapping) == len(gold.tokens) == len(predicted.tokens)
+    return mapping, "aligned" if exact else "token_boundary_or_segmentation"
+
+
+def _score_sentence(
+    gold: ConlluSentence, predicted, predicted_to_gold: dict[int, int] | None = None
+) -> dict:
+    """Score exact dependency arcs after conservative one-to-one token alignment."""
+    if predicted_to_gold is None:
+        predicted_to_gold = {index: index for index in range(len(predicted.tokens))}
     gold_edges = set()
     for dep_position, token in enumerate(gold.tokens):
         if token.deprel not in TARGET_RELATIONS or token.head == 0:
@@ -76,15 +116,20 @@ def _score_sentence(gold: ConlluSentence, predicted) -> dict:
             continue
         gold_edges.add((head_position, dep_position, token.deprel))
 
-    predicted_edges = {
-        (item.head_index, item.child_index, item.relation)
-        for item in predicted.arguments
-        if item.relation in TARGET_RELATIONS
-        and 0 <= item.head_index < len(predicted.tokens)
-        and 0 <= item.child_index < len(predicted.tokens)
-        and predicted.tokens[item.head_index].upos == "VERB"
-        and predicted.tokens[item.child_index].upos in {"NOUN", "PROPN", "PRON"}
-    }
+    predicted_edges = set()
+    for item in predicted.arguments:
+        if item.relation not in TARGET_RELATIONS:
+            continue
+        if item.head_index not in predicted_to_gold or item.child_index not in predicted_to_gold:
+            continue
+        head_position = predicted_to_gold[item.head_index]
+        child_position = predicted_to_gold[item.child_index]
+        if gold.tokens[head_position].upos != "VERB":
+            continue
+        if gold.tokens[child_position].upos not in {"NOUN", "PROPN", "PRON"}:
+            continue
+        predicted_edges.add((head_position, child_position, item.relation))
+
     true_positive = gold_edges & predicted_edges
     attachment_gold = {(head, child) for head, child, _ in gold_edges}
     attachment_pred = {(head, child) for head, child, _ in predicted_edges}
@@ -130,6 +175,12 @@ def evaluate(train: tuple[ConlluSentence, ...], dev: tuple[ConlluSentence, ...],
     confidence_bins = Counter()
     source_counts = Counter()
     aligned = 0
+    character_aligned = 0
+    scored_sentences = 0
+    mapped_gold_tokens = 0
+    mapped_predicted_tokens = 0
+    gold_token_total = 0
+    predicted_token_total = 0
     token_mismatches = 0
     alignment_kinds = Counter()
     alignment_shapes = Counter()
@@ -140,14 +191,22 @@ def evaluate(train: tuple[ConlluSentence, ...], dev: tuple[ConlluSentence, ...],
         analysis_seconds += perf_counter() - analysis_started
         gold_forms = [token.form.casefold() for token in sentence.tokens]
         predicted_forms = [token.surface.casefold() for token in result.tokens]
-        if gold_forms != predicted_forms:
+        gold_token_total += len(gold_forms)
+        predicted_token_total += len(predicted_forms)
+        mapping, kind = _token_alignment(sentence, result)
+        if kind != "aligned":
             token_mismatches += 1
-            kind = _alignment_failure_kind(gold_forms, predicted_forms)
             alignment_kinds[kind] += 1
             alignment_shapes[f"{kind}:gold={len(gold_forms)}:predicted={len(predicted_forms)}"] += 1
+        else:
+            aligned += 1
+        if not mapping:
             continue
-        aligned += 1
-        scored = _score_sentence(sentence, result)
+        character_aligned += 1
+        scored_sentences += 1
+        mapped_gold_tokens += len(set(mapping.values()))
+        mapped_predicted_tokens += len(mapping)
+        scored = _score_sentence(sentence, result, mapping)
         totals["gold"] += len(scored["gold"])
         totals["predicted"] += len(scored["predicted"])
         totals["tp"] += len(scored["true_positive"])
@@ -164,8 +223,8 @@ def evaluate(train: tuple[ConlluSentence, ...], dev: tuple[ConlluSentence, ...],
             confidence_bins[f"{bucket / 10:.1f}-{(bucket + 1) / 10:.1f}"] += 1
             source_counts[item.source] += 1
 
-    if not aligned:
-        raise ValueError("no development sentences aligned with analyzer tokenization")
+    if not scored_sentences:
+        raise ValueError("no development sentences could be character-aligned")
     return {
         "schema": "WISE.UDCompositionalSyntaxEvaluation.v1",
         "training": {
@@ -174,13 +233,21 @@ def evaluate(train: tuple[ConlluSentence, ...], dev: tuple[ConlluSentence, ...],
         },
         "development": {
             "sentences": len(dev), "aligned_sentences": aligned,
+            "character_aligned_sentences": character_aligned,
+            "scored_sentences": scored_sentences,
             "tokenization_mismatches": token_mismatches,
             "alignment_coverage": aligned / len(dev),
+            "gold_token_alignment_coverage": mapped_gold_tokens / gold_token_total if gold_token_total else 0.0,
+            "predicted_token_alignment_coverage": mapped_predicted_tokens / predicted_token_total if predicted_token_total else 0.0,
             "tokens": sum(len(s.tokens) for s in dev),
             "sha256": dev_sha256,
         },
         "alignment_diagnostics": {
             "failure_kinds": dict(sorted(alignment_kinds.items())),
+            "character_aligned_sentences": character_aligned,
+            "scored_sentences": scored_sentences,
+            "gold_token_alignment_coverage": mapped_gold_tokens / gold_token_total if gold_token_total else 0.0,
+            "predicted_token_alignment_coverage": mapped_predicted_tokens / predicted_token_total if predicted_token_total else 0.0,
             "most_common_shapes": [
                 {"shape": shape, "sentences": count}
                 for shape, count in alignment_shapes.most_common(20)
@@ -199,7 +266,7 @@ def evaluate(train: tuple[ConlluSentence, ...], dev: tuple[ConlluSentence, ...],
             "gold_dependencies_passed_to_analyzer": False,
             "exact_relation_subtypes_preserved": True,
             "target_relations": sorted(TARGET_RELATIONS),
-            "unit": "exact token-indexed head/dependent/relation arc",
+            "unit": "exact token-indexed head/dependent/relation arc after conservative one-to-one character-span alignment",
             "note": "This measures syntactic argument hypotheses, not semantic roles or unrestricted comprehension.",
         },
         "exact_arc": _prf(totals["tp"], totals["predicted"], totals["gold"]),
