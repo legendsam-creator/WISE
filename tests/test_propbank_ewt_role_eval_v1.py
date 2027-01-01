@@ -142,3 +142,7 @@ def test_argument_confidence_sweep_is_above_generator_floor():
         threshold >= ARGUMENT_HYPOTHESIS_GENERATION_FLOOR
         for threshold in ARGUMENT_CONFIDENCE_THRESHOLD_SWEEP
     )
+
+
+def test_role_candidate_limit_sweep_is_bounded_and_development_only():
+    assert ROLE_CANDIDATE_LIMIT_SWEEP == (8, 16, 32)
