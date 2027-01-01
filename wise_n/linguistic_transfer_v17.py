@@ -796,7 +796,6 @@ class EnglishLinguisticTransfer:
         if not spans:
             spans = [(0, len(tokens))]
 
-        pp_diagnostics: Counter[str] = Counter()
         arguments: dict[tuple[int, int, str], ArgumentHypothesis] = {
             (head, child, relation): ArgumentHypothesis(
                 head, child, relation, 0.58, "relative_clause_gap"
@@ -833,7 +832,6 @@ class EnglishLinguisticTransfer:
                     and prep_index + 1 < span_end
                     and tokens[prep_index + 1].upos == "VERB"
                 ):
-                    pp_diagnostics["to_followed_by_verb_skipped"] += 1
                     continue
                 nominal_positions = []
                 for candidate_index in range(prep_index + 1, span_end):
@@ -848,7 +846,6 @@ class EnglishLinguisticTransfer:
                     target_index = nominal_positions[-1]
                     pp_targets.update(nominal_positions)
                     pp_by_marker[prep_index] = target_index
-                    pp_diagnostics[f"pp_found:{normalize_lemma(prep.lemma)}"] += 1
 
             # English copular clauses commonly place the semantic predicate
             # in a noun/adjective ("A is part of B", "A is similar to B"),
@@ -1059,14 +1056,8 @@ class EnglishLinguisticTransfer:
                             )
 
                 for prep_index, target_index in pp_by_marker.items():
-                    prep_marker = normalize_lemma(tokens[prep_index].lemma)
-                    if prep_index <= verb_index:
-                        pp_diagnostics[f"pp_before_predicate:{prep_marker}"] += 1
+                    if prep_index <= verb_index or target_index >= right_end:
                         continue
-                    if target_index >= right_end:
-                        pp_diagnostics[f"pp_outside_clause:{prep_marker}"] += 1
-                        continue
-                    pp_diagnostics[f"pp_considered:{prep_marker}"] += 1
                     prep = tokens[prep_index]
                     target = tokens[target_index]
                     verb_lemma = normalize_lemma(verb.lemma)
@@ -1123,7 +1114,6 @@ class EnglishLinguisticTransfer:
                         )
                     )
                     if strongly_nominal_marker_without_predicate_evidence:
-                        pp_diagnostics[f"pp_skipped_nominal_bias:{marker}"] += 1
                         continue
                     ambiguous_object_adjacent_pp = (
                         obj is not None
@@ -1132,7 +1122,6 @@ class EnglishLinguisticTransfer:
                         and marker != "by"
                     )
                     if ambiguous_object_adjacent_pp:
-                        pp_diagnostics[f"pp_skipped_object_ambiguity:{marker}"] += 1
                         continue
                     confidence = min(
                         0.95, confidence + adjustment + learned + marker_adjustment
@@ -1157,9 +1146,7 @@ class EnglishLinguisticTransfer:
                             "passive_agent_attachment" if relation == "obl:agent" else source,
                             prep.lemma,
                         )
-                        pp_diagnostics[f"pp_emitted:{marker}"] += 1
                     else:
-                        pp_diagnostics[f"pp_below_confidence:{marker}"] += 1
 
         # Coordinated predicates can share an unexpressed subject or object.
         # Inferred arcs remain available as semantic evidence and are tagged so
@@ -1503,7 +1490,6 @@ class EnglishLinguisticTransfer:
                 "nominal_coordination_shared_argument",
             )
 
-        self._last_pp_diagnostics = dict(pp_diagnostics)
         return tuple(sorted(
             arguments.values(),
             key=lambda item: (item.head_index, item.child_index, item.relation),
