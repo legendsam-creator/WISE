@@ -768,3 +768,31 @@ def test_object_control_inheritance_preserves_passive_complement_relation():
         and item.source == "object_control_inheritance"
         for item in result.arguments
     )
+
+
+
+def test_active_progressive_be_auxiliary_is_not_misclassified_as_passive():
+    training = _training_sentences() + [
+        _sentence([
+            ("researchers", "researcher", "NOUN", "Number=Plur", 4, "nsubj"),
+            ("have", "have", "AUX", "VerbForm=Fin", 4, "aux"),
+            ("been", "be", "AUX", "VerbForm=Part", 4, "aux"),
+            ("inspecting", "inspect", "VERB", "VerbForm=Ger", 0, "root"),
+            ("devices", "device", "NOUN", "Number=Plur", 4, "obj"),
+        ]),
+    ]
+    analyzer = EnglishLinguisticTransfer().fit(training)
+    result = analyzer.analyze("Technicians have been inspecting devices.")
+    by_index = {item.index: item.surface.casefold() for item in result.tokens}
+    assert any(
+        by_index[item.head_index] == "inspecting"
+        and by_index[item.child_index] == "technicians"
+        and item.relation == "nsubj"
+        for item in result.arguments
+    )
+    assert not any(
+        by_index[item.head_index] == "inspecting"
+        and by_index[item.child_index] == "technicians"
+        and item.relation == "nsubj:pass"
+        for item in result.arguments
+    )
