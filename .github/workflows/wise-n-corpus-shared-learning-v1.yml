@@ -59,7 +59,8 @@ jobs:
             tests/test_shared_learning_adapters_v1.py \
             tests/test_meaning_learning_adapter_v1.py \
             tests/test_corpus_learning_v1.py \
-            tests/test_corpus_shared_learning_run_v1.py
+            tests/test_corpus_shared_learning_run_v1.py \\
+            tests/test_ud_compositional_syntax_v1.py
 
       - name: Fetch pinned SemCor and verify attribution notices
         run: |
