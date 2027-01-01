@@ -17,6 +17,8 @@ on:
       - "benchmarks/semcor_wsd_v16.py"
       - "benchmarks/gum_document_eval_v1.py"
       - "benchmarks/run_corpus_shared_learning_v1.py"
+      - "benchmarks/ud_compositional_syntax_v1.py"
+      - "tests/test_ud_compositional_syntax_v1.py"
       - "tests/test_corpus_learning_v1.py"
       - "tests/test_corpus_shared_learning_run_v1.py"
   workflow_dispatch:
@@ -181,10 +183,20 @@ jobs:
             --gum-root "$RUNNER_TEMP/gum" \
             --output results/wise_real_corpus_shared_learning_v1.json
 
+      - name: Evaluate compositional syntax on document-held-out UD development
+        run: |
+          set -euo pipefail
+          python -m benchmarks.ud_compositional_syntax_v1 \\
+            --ud-train "$RUNNER_TEMP/ud-ewt/en_ewt-ud-train.conllu" \\
+            --ud-dev "$RUNNER_TEMP/ud-ewt/en_ewt-ud-dev.conllu" \\
+            --output results/wise_ud_compositional_syntax_v1.json
+
       - name: Upload aggregate corpus coverage and development metrics only
         uses: actions/upload-artifact@v4
         with:
           name: wise-real-corpus-shared-learning-v1
-          path: results/wise_real_corpus_shared_learning_v1.json
+          path: |
+            results/wise_real_corpus_shared_learning_v1.json
+            results/wise_ud_compositional_syntax_v1.json
           if-no-files-found: error
           retention-days: 90
