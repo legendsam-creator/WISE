@@ -608,3 +608,32 @@ def test_subject_control_inherits_matrix_subject_into_infinitival_complement():
         and item.source == "subject_control_inheritance"
         for item in result.arguments
     )
+
+def test_object_control_uses_matrix_object_as_infinitival_subject():
+    training = _training_sentences() + [
+        _sentence([
+            ("researchers", "researcher", "NOUN", "Number=Plur", 2, "nsubj"),
+            ("persuaded", "persuade", "VERB", "Tense=Past|VerbForm=Fin", 0, "root"),
+            ("technicians", "technician", "NOUN", "Number=Plur", 2, "obj"),
+            ("to", "to", "ADP", "_", 5, "mark"),
+            ("repair", "repair", "VERB", "VerbForm=Inf", 2, "xcomp"),
+            ("engines", "engine", "NOUN", "Number=Plur", 5, "obj"),
+        ]),
+    ]
+    analyzer = EnglishLinguisticTransfer().fit(training)
+    result = analyzer.analyze("Engineers persuaded mechanics to inspect devices.")
+    by_index = {item.index: item.surface.casefold() for item in result.tokens}
+    complement_subjects = [
+        item for item in result.arguments
+        if by_index[item.head_index] == "inspect" and item.relation == "nsubj"
+    ]
+    assert any(
+        by_index[item.child_index] == "mechanics"
+        and item.source == "object_control_inheritance"
+        for item in complement_subjects
+    )
+    assert not any(
+        by_index[item.child_index] == "engineers"
+        and item.source == "subject_control_inheritance"
+        for item in complement_subjects
+    )
