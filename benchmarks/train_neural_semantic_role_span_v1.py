@@ -11,6 +11,7 @@ import argparse
 import json
 import random
 import sys
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -27,6 +28,7 @@ from wise_n.neural_semantic_role_span_v1 import (
 
 
 def evaluate(model, tokenizer, rows, label_to_id, device, max_span_tokens, max_length):
+    started = time.perf_counter()
     model.eval()
     predicted = set()
     gold = set()
@@ -80,6 +82,7 @@ def evaluate(model, tokenizer, rows, label_to_id, device, max_span_tokens, max_l
         },
         "per_role": per_role,
         "sentences_skipped_for_encoder_length": skipped_long_sentences,
+        "evaluation_seconds": time.perf_counter() - started,
         "candidate_confusion": {f"{a}->{b}": n for (a, b), n in sorted(confusion.items())},
     }
 
@@ -122,6 +125,9 @@ def main():
     label_to_id = {label: i for i, label in enumerate(role_labels)}
     model = PredicateConditionedSpanScorer(encoder, hidden_size, role_labels).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.learning_rate)
+    if device.type == "cuda":
+        torch.cuda.reset_peak_memory_stats(device)
+    training_started = time.perf_counter()
     history = []
     training_length_skips = 0
     for epoch in range(args.epochs):
@@ -177,6 +183,7 @@ def main():
         model, tokenizer, validation, label_to_id, device,
         args.max_span_tokens, args.max_length,
     )
+    training_seconds = time.perf_counter() - training_started
     report = {
         "schema": "WISE.NeuralSemanticRoleSpanEvaluation.v1",
         "device": str(device), "base_model": args.model,
@@ -185,6 +192,12 @@ def main():
         "validation_documents": len(val_docs), "document_overlap": 0,
         "test_used_for_training_or_selection": False, "source_parse_failures": parse_failures,
         "negative_sampling_ratio": args.negative_ratio,
+        "training_seconds": training_seconds,
+        "validation_inference_seconds": final_metrics["evaluation_seconds"],
+        "peak_cuda_memory_bytes": (
+            torch.cuda.max_memory_allocated(device) if device.type == "cuda" else None
+        ),
+        "checkpoint_bytes": output.stat().st_size,
         "training_sentence_length_skips_total_across_epochs": training_length_skips,
         "epochs": history,
         "validation": final_metrics, "predictions_auto_accepted": False,
