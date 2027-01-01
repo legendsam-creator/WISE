@@ -1156,7 +1156,10 @@ class EnglishLinguisticTransfer:
                 for governor_index in range(span_start, span_end - 1):
                     governor = tokens[governor_index]
                     complement = tokens[governor_index + 1]
-                    if governor.upos != "VERB" or complement.upos != "VERB":
+                    if (
+                        governor.upos != "VERB" or complement.upos != "VERB"
+                        or complement.morphology != "infinitive"
+                    ):
                         continue
                     if self.verb_relation_counts.get(
                         (normalize_lemma(governor.lemma), "xcomp"), 0
