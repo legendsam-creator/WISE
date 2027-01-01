@@ -35,7 +35,7 @@ class RoleCandidateCalibrationRow:
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise ValueError(f"{name} must be a positive integer")
-        if self.match_level not in {"exact", "predicate_relation_backoff"}:
+        if self.match_level not in {"exact", "exact_marker", "predicate_relation_backoff"}:
             raise ValueError("unsupported role candidate match level")
         if not isinstance(self.is_correct, bool):
             raise ValueError("is_correct must be boolean")
@@ -127,7 +127,7 @@ class CalibratedPredicateRoleSelectorV1:
         if any(not isinstance(row, RoleCandidateCalibrationRow) for row in rows):
             raise TypeError("fit accepts RoleCandidateCalibrationRow values only")
         top = tuple(self._top_rows(rows))
-        eligible = tuple(row for row in top if row.match_level == "exact")
+        eligible = tuple(row for row in top if row.match_level in {"exact", "exact_marker"})
         thresholds = sorted({row.support_documents for row in eligible})
         choices = []
         for threshold in thresholds:
@@ -184,7 +184,7 @@ class CalibratedPredicateRoleSelectorV1:
         if not evidence_linked:
             return RoleSelectionDecision(candidate_id, False, "missing_evidence_abstention",
                                          self.validation_precision_lower_bound)
-        if match_level != "exact":
+        if match_level not in {"exact", "exact_marker"}:
             return RoleSelectionDecision(candidate_id, False, "backoff_candidate_abstention",
                                          self.validation_precision_lower_bound)
         if not uniquely_top_ranked:
@@ -217,7 +217,7 @@ class CalibratedPredicateRoleSelectorV1:
             "validation_precision_lower_bound": self.validation_precision_lower_bound,
             "confidence_bound_unit": "independent source documents; all selected candidates in a document must be correct",
             "selection_policy": (
-                "top-ranked exact-match candidates only; unique top required; "
+                "top-ranked exact or marker-exact candidates only; unique top required; "
                 "document-support threshold selected on validation; no generic "
                 "ARG-to-thematic-role mapping; fail closed when uncalibrated"
             ),

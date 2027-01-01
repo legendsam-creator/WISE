@@ -973,3 +973,44 @@ def test_shared_semantic_system_connects_semcor_and_role_frame_candidates():
     assert all(item.semantic_role == "unresolved" for event in result.meaning.events
                for item in event.participants)
     assert result.executable is False
+
+
+def test_marker_conditioned_role_frames_take_precedence_and_roundtrip():
+    learner = PredicateRoleFrameLearner(min_support_documents=2)
+    for doc in ("d1", "d2", "d3"):
+        learner.observe(
+            lemma="send", roleset="send.01", role="ARG1",
+            grammatical_relation="obl", participant_upos="NOUN", document_id=doc,
+        )
+    for doc in ("d1", "d2"):
+        learner.observe(
+            lemma="send", roleset="send.01", role="ARG2",
+            grammatical_relation="obl", participant_upos="NOUN", document_id=doc,
+            marker="to",
+        )
+    generic = learner.candidates("send", "obl", "NOUN")
+    marked = learner.candidates("send", "obl", "NOUN", marker="to")
+    assert [item.role for item in generic] == ["ARG1"]
+    assert [item.role for item in marked] == ["ARG2"]
+    assert marked[0].match_level == "exact_marker"
+    assert marked[0].marker == "to"
+    restored = PredicateRoleFrameLearner.from_compact_dict(learner.to_compact_dict())
+    assert restored.candidates("send", "obl", "NOUN", marker="to") == marked
+
+
+def test_fit_gold_sentences_extracts_single_ud_case_marker():
+    from types import SimpleNamespace
+    sentence = SimpleNamespace(
+        document_id="doc-marker",
+        tokens=("Nora", "sent", "parcel", "to", "customer"),
+        pos=("NNP", "VBD", "NN", "IN", "NN"),
+        heads=(1, -1, 1, 4, 1),
+        dependency_relations=("nsubj", "root", "obj", "case", "obl"),
+        predicates=(SimpleNamespace(
+            token_index=1, lemma="send", roleset="send.01",
+            arguments=(SimpleNamespace(start_token=4, end_token=4, grammatical_relation="obl"),),
+        ),),
+    )
+    learner = PredicateRoleFrameLearner(min_support_documents=1)
+    learner.fit_gold_sentences((sentence,))
+    assert learner._marker_counts[("send", "obl", "NOUN", "to")][("send.01", "ARG1")] == 1

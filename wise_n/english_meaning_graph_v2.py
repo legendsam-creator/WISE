@@ -206,6 +206,7 @@ class PredicateRoleCandidate:
     support_evidence_refs: tuple[str, ...] = ()
     match_level: str = "exact"
     support_participant_pos: tuple[str, ...] = ()
+    marker: str | None = None
 
 
 class PredicateRoleFrameLearner:
@@ -225,6 +226,9 @@ class PredicateRoleFrameLearner:
         self.max_candidates = max_candidates
         self._counts: dict[tuple[str, str, str], Counter[tuple[str, str]]] = defaultdict(Counter)
         self._keys_by_predicate_relation: dict[tuple[str, str], set[tuple[str, str, str]]] = defaultdict(set)
+        self._marker_counts: dict[tuple[str, str, str, str], Counter[tuple[str, str]]] = defaultdict(Counter)
+        self._marker_documents: dict[tuple[str, str, str, str], dict[tuple[str, str], set[str]]] = defaultdict(lambda: defaultdict(set))
+        self._marker_evidence_refs: dict[tuple[str, str, str, str], dict[tuple[str, str], set[str]]] = defaultdict(lambda: defaultdict(set))
         self._documents: dict[tuple[str, str, str], dict[tuple[str, str], set[str]]] = defaultdict(
             lambda: defaultdict(set)
         )
@@ -243,6 +247,7 @@ class PredicateRoleFrameLearner:
         grammatical_relation: str,
         participant_upos: str,
         document_id: str,
+        marker: str | None = None,
     ) -> None:
         key = (
             normalize_lemma(lemma),
@@ -265,9 +270,14 @@ class PredicateRoleFrameLearner:
         example_fingerprint = hashlib.sha256(
             example_payload.encode("utf-8")
         ).hexdigest()[:24]
-        self._evidence_refs[key][label].add(
-            f"{document_fingerprint}.{example_fingerprint}"
-        )
+        reference = f"{document_fingerprint}.{example_fingerprint}"
+        self._evidence_refs[key][label].add(reference)
+        normalized_marker = normalize_lemma(marker) if marker else ""
+        if normalized_marker:
+            marker_key = (key[0], key[1], key[2], normalized_marker)
+            self._marker_counts[marker_key][label] += 1
+            self._marker_documents[marker_key][label].add(str(document_id))
+            self._marker_evidence_refs[marker_key][label].add(reference)
         self.training_documents.add(str(document_id))
         self.training_examples += 1
 
@@ -284,6 +294,14 @@ class PredicateRoleFrameLearner:
     def fit_gold_sentences(self, sentences: Iterable[object]) -> "PredicateRoleFrameLearner":
         for sentence in sentences:
             document_id = str(sentence.document_id)
+            case_markers = defaultdict(list)
+            for token_index, relation in enumerate(sentence.dependency_relations):
+                if _base_relation(relation) == "case":
+                    head_index = sentence.heads[token_index]
+                    if 0 <= head_index < len(sentence.tokens):
+                        marker_value = normalize_lemma(sentence.tokens[token_index])
+                        if marker_value:
+                            case_markers[head_index].append(marker_value)
             for predicate in sentence.predicates:
                 for argument in predicate.arguments:
                     head_index = self._argument_head(sentence, argument)
@@ -314,11 +332,13 @@ class PredicateRoleFrameLearner:
                         grammatical_relation=relation,
                         participant_upos=_upos_from_penn(sentence.pos[head_index]),
                         document_id=document_id,
+                        marker=(case_markers[head_index][0] if len(case_markers[head_index]) == 1 else None),
                     )
         return self
 
     def candidates(
-        self, lemma: str, grammatical_relation: str, participant_upos: str
+        self, lemma: str, grammatical_relation: str, participant_upos: str,
+        marker: str | None = None,
     ) -> tuple[PredicateRoleCandidate, ...]:
         key = (
             normalize_lemma(lemma),
@@ -365,6 +385,28 @@ class PredicateRoleFrameLearner:
             ))
             return rows
 
+        normalized_marker = normalize_lemma(marker) if marker else ""
+        if normalized_marker:
+            marker_key = (key[0], key[1], key[2], normalized_marker)
+            marker_rows = []
+            for (roleset, role), count in self._marker_counts.get(marker_key, {}).items():
+                documents = len(self._marker_documents[marker_key][(roleset, role)])
+                if documents < self.min_support_documents:
+                    continue
+                marker_rows.append(PredicateRoleCandidate(
+                    lemma=key[0], roleset=roleset, role=role,
+                    grammatical_relation=key[1], participant_upos=key[2],
+                    support_count=count, support_documents=documents,
+                    support_evidence_refs=tuple(sorted(self._marker_evidence_refs[marker_key][(roleset, role)])),
+                    match_level="exact_marker", support_participant_pos=(key[2],),
+                    marker=normalized_marker,
+                ))
+            marker_rows.sort(key=lambda item: (
+                -item.support_documents, -item.support_count, item.roleset, item.role
+            ))
+            if marker_rows:
+                return tuple(marker_rows[:self.max_candidates])
+
         exact_rows = build_rows((key,), "exact", key[2])
         if exact_rows:
             return tuple(exact_rows[:self.max_candidates])
@@ -406,6 +448,17 @@ class PredicateRoleFrameLearner:
             "training_document_refs": document_refs,
             "training_examples": self.training_examples,
             "frames": frames,
+            "marker_frames": [
+                {
+                    "lemma": key[0], "grammatical_relation": key[1],
+                    "participant_upos": key[2], "marker": key[3],
+                    "roleset": roleset, "role": role, "support_count": count,
+                    "support_documents": len(self._marker_documents[key][(roleset, role)]),
+                    "support_evidence_refs": sorted(self._marker_evidence_refs[key][(roleset, role)]),
+                }
+                for key in sorted(self._marker_counts)
+                for (roleset, role), count in sorted(self._marker_counts[key].items())
+            ],
         }
 
     @classmethod
@@ -484,6 +537,41 @@ class PredicateRoleFrameLearner:
             model._documents[key][label].update(doc_refs)
             model._evidence_refs[key][label].update(refs)
             observed_examples += count
+        marker_frames = payload.get("marker_frames", [])
+        if not isinstance(marker_frames, list) or len(marker_frames) > 500_000:
+            raise ValueError("invalid or oversized marker-conditioned role-frame inventory")
+        for frame in marker_frames:
+            if not isinstance(frame, dict):
+                raise ValueError("invalid marker-conditioned role-frame entry")
+            lemma = normalize_lemma(frame.get("lemma", ""))
+            relation = _base_relation(frame.get("grammatical_relation", ""))
+            upos = str(frame.get("participant_upos", "")).upper()
+            marker = normalize_lemma(frame.get("marker", ""))
+            roleset, role = str(frame.get("roleset", "")), str(frame.get("role", ""))
+            count = frame.get("support_count")
+            docs = frame.get("support_documents")
+            refs = frame.get("support_evidence_refs")
+            if not all((lemma, relation, upos, marker, roleset, role)):
+                raise ValueError("marker-conditioned role-frame entry has an empty key")
+            if (isinstance(count, bool) or not isinstance(count, int) or count < 1
+                or isinstance(docs, bool) or not isinstance(docs, int) or docs < 1 or docs > count):
+                raise ValueError("invalid marker-conditioned role-frame support counts")
+            if not isinstance(refs, list):
+                raise ValueError("invalid marker-conditioned role-frame evidence references")
+            doc_refs = set()
+            for reference in refs:
+                parts = reference.split(".") if isinstance(reference, str) else ()
+                if len(parts) != 2 or not all(valid_hash(part) for part in parts):
+                    raise ValueError("marker-conditioned role-frame evidence reference is not opaque")
+                doc_refs.add(parts[0])
+            if len(doc_refs) != docs or not doc_refs.issubset(training_docs):
+                raise ValueError("marker-conditioned evidence does not match document support")
+            key, label = (lemma, relation, upos, marker), (roleset, role)
+            if label in model._marker_counts[key]:
+                raise ValueError("duplicate marker-conditioned role-frame entry")
+            model._marker_counts[key][label] = count
+            model._marker_documents[key][label].update(doc_refs)
+            model._marker_evidence_refs[key][label].update(refs)
         if observed_examples != examples:
             raise ValueError("predicate role-frame example total does not match entries")
         model.training_documents.update(training_docs)
@@ -1393,7 +1481,7 @@ def build_utterance_meaning_v2(
                         argument.relation == "nsubj"
                         and _is_passive_predicate(predicate_token, tokens)
                     ) else argument.relation,
-                    child.upos
+                    child.upos, marker=argument.marker,
                 )[:max_role_candidates_per_argument]:
                     mention_id = mention_by_token[argument.child_index]
                     role_evidence_id = add_evidence(
@@ -1403,7 +1491,8 @@ def build_utterance_meaning_v2(
                         f"support_documents={candidate.support_documents};"
                         f"participant_pos_match={candidate.match_level};"
                         f"participant_pos_support={','.join(candidate.support_participant_pos)};"
-                        f"grammatical_relation={candidate.grammatical_relation}",
+                        f"grammatical_relation={candidate.grammatical_relation};"
+                        f"marker={candidate.marker or 'unspecified'}",
                         "MASC-CONLL/CoNLL-2008 training split",
                         token=child,
                         source_ref=f"predicate={predicate_token.lemma};training_documents={candidate.support_documents}",

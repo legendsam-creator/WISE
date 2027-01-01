@@ -115,3 +115,27 @@ def test_selector_counts_independent_documents_not_candidate_rows():
     selector.fit(rows)
     assert selector.calibrated is False
     assert selector.summary()["validation_documents_at_operating_point"] == 5
+
+
+def test_marker_exact_candidates_are_eligible_but_backoff_remains_ineligible():
+    rows = [
+        RoleCandidateCalibrationRow(
+            document_id=f"doc-{i}", group_id=f"g{i}", candidate_id=f"c{i}",
+            roleset="send.01", role="ARG2", support_documents=12, support_count=20,
+            match_level="exact_marker", rank=1, is_correct=True,
+        ) for i in range(1, 21)
+    ]
+    selector = CalibratedPredicateRoleSelectorV1(
+        target_precision=0.95, minimum_calibration_examples=20, minimum_calibration_documents=10
+    ).fit(rows)
+    assert selector.calibrated is True
+    decision = selector.decide(
+        candidate_id="marker", support_documents=12,
+        match_level="exact_marker", uniquely_top_ranked=True, evidence_linked=True,
+    )
+    assert decision.selected is True
+    backoff = selector.decide(
+        candidate_id="backoff", support_documents=12,
+        match_level="predicate_relation_backoff", uniquely_top_ranked=True, evidence_linked=True,
+    )
+    assert backoff.selected is False

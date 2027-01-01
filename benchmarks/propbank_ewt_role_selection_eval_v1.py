@@ -298,7 +298,7 @@ def _wilson_lower_bound(successes: int, total: int, z: float = 1.96) -> float:
 def _calibration_diagnostics(rows):
     eligible = [
         row for row, unique in _top_role_candidates(rows)
-        if unique and row.match_level == "exact"
+        if unique and row.match_level in {"exact", "exact_marker"}
     ]
     thresholds = sorted({row.support_documents for row in eligible})
     sweep = []
