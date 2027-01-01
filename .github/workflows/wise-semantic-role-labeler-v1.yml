@@ -94,6 +94,15 @@ jobs:
             --max-chart-items 20000 \
             --max-tokens 80 \
             --report results/grammar-discovered-semantic-role-spans-validation.json
+      - name: Exploratory exact Viterbi role evaluation on four training documents
+        timeout-minutes: 12
+        run: |
+          python -m benchmarks.evaluate_grammar_discovered_role_spans_v1 \
+            --archive "$RUNNER_TEMP/wise-role/masc-conll.zip" \
+            --parser-mode exact_viterbi \
+            --max-training-documents 4 \
+            --max-tokens 80 \
+            --report results/exact-viterbi-role-subset-exploratory.json
       - name: Diagnose predicate-sense and role confusion on validation only
         run: |
           python -m benchmarks.diagnose_semantic_role_senses_v1 \
