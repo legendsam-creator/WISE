@@ -1284,6 +1284,7 @@ def evaluate(sentences, analyzer, *, include_test: bool = True, extended_diagnos
         "indirect_object_candidate_experiment": indirect_object_candidate_experiment,
         "role_candidate_limit_sweep": role_candidate_limit_sweep,
         "adverbial_candidate_experiment": adverbial_candidate_experiment,
+        "bare_xcomp_clause_attachment_experiment": bare_xcomp_attachment_experiment,
         "calibration": {
             **selector.summary(),
             "candidate_rows": len(validation_rows),
