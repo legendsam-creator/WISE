@@ -2,6 +2,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 import pytest
 from benchmarks.propbank_ewt_role_selection_eval_v1 import (
+    ARGUMENT_CONFIDENCE_THRESHOLD_SWEEP, ARGUMENT_HYPOTHESIS_GENERATION_FLOOR,
     UDRecord, _candidate_generation_diagnostics, _document_key_from_list,
     _document_key_from_ud, _parse_gold_skel_rows,
 )
@@ -131,3 +132,13 @@ def test_candidate_generation_diagnostics_separates_attachment_and_role_proposal
     assert result["correct_attachment_pairs"] == 2
     assert result["attachment_precision"] == 1.0
     assert result["attachment_pair_recall"] == 1.0
+
+
+
+def test_argument_confidence_sweep_is_above_generator_floor():
+    assert ARGUMENT_CONFIDENCE_THRESHOLD_SWEEP[0] == ARGUMENT_HYPOTHESIS_GENERATION_FLOOR
+    assert ARGUMENT_CONFIDENCE_THRESHOLD_SWEEP == (0.42, 0.50, 0.60, 0.70)
+    assert all(
+        threshold >= ARGUMENT_HYPOTHESIS_GENERATION_FLOOR
+        for threshold in ARGUMENT_CONFIDENCE_THRESHOLD_SWEEP
+    )

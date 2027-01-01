@@ -438,10 +438,16 @@ def _candidate_generation_diagnostics(sentence, meaning, rows):
         },
     }
 
+# The analyzer's _arguments() generator already discards hypotheses below 0.42.
+# Sweep at and above that floor; lower values cannot test the graph-level filter.
+ARGUMENT_CONFIDENCE_THRESHOLD_SWEEP = (0.42, 0.50, 0.60, 0.70)
+ARGUMENT_HYPOTHESIS_GENERATION_FLOOR = 0.42
+
+
 def _argument_confidence_threshold_sweep(validation, analyzer, role_frames):
     """Measure attachment/role proposal trade-offs on development only."""
     results = []
-    for threshold in (0.0, 0.38):
+    for threshold in ARGUMENT_CONFIDENCE_THRESHOLD_SWEEP:
         totals = Counter()
         predicted_pairs = gold_pairs = correct_pairs = 0
         for sentence in validation:
@@ -486,6 +492,7 @@ def _argument_confidence_threshold_sweep(validation, analyzer, role_frames):
         "split": "official PropBank EWT development",
         "test_split_used_for_diagnostics": False,
         "thresholds_are_diagnostic_only": True,
+        "argument_hypothesis_generation_floor": ARGUMENT_HYPOTHESIS_GENERATION_FLOOR,
         "thresholds": results,
     }
 
