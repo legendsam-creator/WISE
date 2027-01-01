@@ -1155,19 +1155,34 @@ class EnglishLinguisticTransfer:
             for span_start, span_end in spans:
                 for governor_index in range(span_start, span_end - 1):
                     governor = tokens[governor_index]
-                    complement = tokens[governor_index + 1]
-                    if (
-                        governor.upos != "VERB" or complement.upos != "VERB"
-                        or complement.morphology != "infinitive"
+                    if governor.upos != "VERB":
+                        continue
+                    for complement_index in range(
+                        governor_index + 1, min(span_end, governor_index + 3)
                     ):
-                        continue
-                    if self.verb_relation_counts.get(
-                        (normalize_lemma(governor.lemma), "xcomp"), 0
-                    ) < 2:
-                        continue
-                    add_clause_edge(
-                        governor_index, governor_index + 1, "xcomp", None, "right"
-                    )
+                        complement = tokens[complement_index]
+                        between = tokens[governor_index + 1:complement_index]
+                        if (
+                            complement.upos != "VERB"
+                            or complement.morphology != "infinitive"
+                            or len(between) > 1
+                            or any(token.upos not in nominal for token in between)
+                        ):
+                            continue
+                        if self.verb_relation_counts.get(
+                            (normalize_lemma(governor.lemma), "xcomp"), 0
+                        ) < 2:
+                            continue
+                        if between and not any(
+                            item.head_index == governor_index
+                            and item.child_index == between[0].index
+                            and item.relation == "obj"
+                            for item in arguments.values()
+                        ):
+                            continue
+                        add_clause_edge(
+                            governor_index, complement_index, "xcomp", None, "right"
+                        )
 
         # A coordinated nominal subject may contain two separate
         # participant mentions even when the lightweight clause segmenter
