@@ -152,3 +152,40 @@ def test_role_candidate_limit_sweep_is_bounded_and_development_only():
 def test_adverbial_candidate_experiment_is_development_only():
     from benchmarks.propbank_ewt_role_selection_eval_v1 import _adverbial_candidate_experiment
     assert callable(_adverbial_candidate_experiment)
+
+
+def test_evaluate_skips_repeated_experiments_by_default(monkeypatch):
+    import benchmarks.propbank_ewt_role_selection_eval_v1 as benchmark
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("extended diagnostic must not run by default")
+
+    monkeypatch.setattr(benchmark, "_argument_confidence_threshold_sweep", unexpected)
+    monkeypatch.setattr(benchmark, "_argument_candidate_expansion_sweep", unexpected)
+    monkeypatch.setattr(benchmark, "_indirect_object_candidate_experiment", unexpected)
+    monkeypatch.setattr(benchmark, "_role_candidate_limit_sweep", unexpected)
+    monkeypatch.setattr(benchmark, "_adverbial_candidate_experiment", unexpected)
+    report = benchmark.evaluate([], analyzer=object(), include_test=False)
+    assert report["evaluation_mode"] == "development_only_test_not_loaded"
+    assert report["research_profile"]["extended_diagnostics_enabled"] is False
+    assert report["argument_confidence_threshold_sweep"]["status"] == "not_run"
+    assert report["argument_candidate_expansion_sweep"]["status"] == "not_run"
+    assert report["indirect_object_candidate_experiment"]["status"] == "not_run"
+    assert report["role_candidate_limit_sweep"]["status"] == "not_run"
+    assert report["adverbial_candidate_experiment"]["status"] == "not_run"
+
+
+def test_evaluate_extended_diagnostics_is_explicit(monkeypatch):
+    import benchmarks.propbank_ewt_role_selection_eval_v1 as benchmark
+    calls = []
+    for name in (
+        "_argument_confidence_threshold_sweep",
+        "_argument_candidate_expansion_sweep",
+        "_indirect_object_candidate_experiment",
+        "_role_candidate_limit_sweep",
+        "_adverbial_candidate_experiment",
+    ):
+        monkeypatch.setattr(benchmark, name, lambda *args, _name=name, **kwargs: calls.append(_name) or {"status": "ran"})
+    report = benchmark.evaluate([], analyzer=object(), include_test=False, extended_diagnostics=True)
+    assert len(calls) == 5
+    assert report["research_profile"]["extended_diagnostics_enabled"] is True

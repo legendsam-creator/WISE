@@ -751,7 +751,7 @@ def _adverbial_candidate_experiment(validation, analyzer, role_frames):
     }
 
 
-def evaluate(sentences, analyzer, *, include_test: bool = True):
+def evaluate(sentences, analyzer, *, include_test: bool = True, extended_diagnostics: bool = False):
     train = tuple(x for x in sentences if x.split == "train")
     validation = tuple(x for x in sentences if x.split == "dev")
     test = tuple(x for x in sentences if x.split == "test") if include_test else ()
@@ -760,7 +760,11 @@ def evaluate(sentences, analyzer, *, include_test: bool = True):
     test_docs = {x.document_id for x in test}
     if train_docs & validation_docs or train_docs & test_docs or validation_docs & test_docs:
         raise ValueError("document leakage across PropBank EWT partitions")
+    stage_timings = {}
+    stage_started = time.perf_counter()
     role_frames = PredicateRoleFrameLearner(min_support_documents=2, max_candidates=8).fit_gold_sentences(train)
+    stage_timings["role_frame_training_seconds"] = round(time.perf_counter() - stage_started, 3)
+    stage_started = time.perf_counter()
     validation_rows = []
     validation_stage_totals = Counter()
     validation_stage_roles = defaultdict(Counter)
@@ -804,20 +808,43 @@ def evaluate(sentences, analyzer, *, include_test: bool = True):
         "split": "official PropBank EWT development",
         "test_split_used_for_diagnostics": False,
     }
-    argument_confidence_threshold_sweep = _argument_confidence_threshold_sweep(
-        validation, analyzer, role_frames
-    )
-    argument_candidate_expansion_sweep = _argument_candidate_expansion_sweep(
-        validation, analyzer, role_frames
-    )
-    adverbial_candidate_experiment = _adverbial_candidate_experiment(
-        validation, analyzer, role_frames
-    )
+    stage_timings["baseline_validation_seconds"] = round(time.perf_counter() - stage_started, 3)
+    stage_started = time.perf_counter()
+    if extended_diagnostics:
+        argument_confidence_threshold_sweep = _argument_confidence_threshold_sweep(
+            validation, analyzer, role_frames
+        )
+        argument_candidate_expansion_sweep = _argument_candidate_expansion_sweep(
+            validation, analyzer, role_frames
+        )
+        indirect_object_candidate_experiment = _indirect_object_candidate_experiment(
+            validation, analyzer, role_frames
+        )
+        role_candidate_limit_sweep = _role_candidate_limit_sweep(
+            validation, analyzer, role_frames
+        )
+        adverbial_candidate_experiment = _adverbial_candidate_experiment(
+            validation, analyzer, role_frames
+        )
+    else:
+        skipped = {
+            "status": "not_run",
+            "reason": "Pass --extended-diagnostics to run repeated development-only experiments",
+            "test_split_used_for_diagnostics": False,
+        }
+        argument_confidence_threshold_sweep = skipped
+        argument_candidate_expansion_sweep = skipped
+        indirect_object_candidate_experiment = skipped
+        role_candidate_limit_sweep = skipped
+        adverbial_candidate_experiment = skipped
+    stage_timings["extended_diagnostics_seconds"] = round(time.perf_counter() - stage_started, 3)
+    stage_started = time.perf_counter()
     selector = CalibratedPredicateRoleSelectorV1(
         target_precision=0.95, confidence_z=1.96,
         minimum_calibration_examples=20, minimum_calibration_documents=10,
     ).fit(validation_rows)
     calibration_diagnostics = _calibration_diagnostics(validation_rows)
+    stage_timings["calibration_seconds"] = round(time.perf_counter() - stage_started, 3)
     if calibration_diagnostics["precision_gate_met_at_any_threshold"] != selector.calibrated:
         raise RuntimeError("selector and diagnostic threshold sweep disagree")
     candidate_groups = candidate_rows = gold_roles = selected = selected_correct = 0
@@ -888,8 +915,8 @@ def evaluate(sentences, analyzer, *, include_test: bool = True):
         "development_candidate_generation": development_candidate_generation,
         "argument_confidence_threshold_sweep": argument_confidence_threshold_sweep,
         "argument_candidate_expansion_sweep": argument_candidate_expansion_sweep,
-        "indirect_object_candidate_experiment": _indirect_object_candidate_experiment(validation, analyzer, role_frames),
-        "role_candidate_limit_sweep": _role_candidate_limit_sweep(validation, analyzer, role_frames),
+        "indirect_object_candidate_experiment": indirect_object_candidate_experiment,
+        "role_candidate_limit_sweep": role_candidate_limit_sweep,
         "adverbial_candidate_experiment": adverbial_candidate_experiment,
         "calibration": {
             **selector.summary(),
@@ -918,6 +945,10 @@ def evaluate(sentences, analyzer, *, include_test: bool = True):
             "test_labels_used_for_selection_or_calibration": False,
         } if include_test else None),
         "evaluation_mode": "full_locked_test" if include_test else "development_only_test_not_loaded",
+        "research_profile": {
+            "extended_diagnostics_enabled": extended_diagnostics,
+            "stage_seconds": stage_timings,
+        },
         "contract": {
             "target_precision": 0.95,
             "minimum_calibration_examples": 20,
@@ -940,6 +971,7 @@ def main():
     parser.add_argument("--ud-dev", type=Path, required=True)
     parser.add_argument("--ud-test", type=Path)
     parser.add_argument("--development-only", action="store_true", help="Do not load, inspect, or evaluate held-out test documents")
+    parser.add_argument("--extended-diagnostics", action="store_true", help="Run repeated development-only threshold and candidate-generation experiments")
     parser.add_argument("--wordnet", type=Path, required=True)
     parser.add_argument("--report", type=Path, required=True)
     args = parser.parse_args()
@@ -959,7 +991,11 @@ def main():
         raise ValueError("Open English WordNet failed graph integrity validation")
     analyzer = EnglishLinguisticTransfer(graph=graph).fit(ud_train)
     report = {
-        **evaluate(sentences, analyzer, include_test=not args.development_only),
+        **evaluate(
+            sentences, analyzer,
+            include_test=not args.development_only,
+            extended_diagnostics=args.extended_diagnostics,
+        ),
         "alignment": alignment,
         "runtime": {
             "elapsed_seconds": round(time.perf_counter() - started, 2),

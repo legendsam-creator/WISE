@@ -18,6 +18,11 @@ on:
         required: true
         type: boolean
         default: false
+      run_extended_diagnostics:
+        description: "Run repeated development-only diagnostic sweeps (slower)"
+        required: true
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -111,6 +116,9 @@ jobs:
             ARGS+=(--ud-test /tmp/wise-ud/test.conllu)
           else
             ARGS+=(--development-only)
+          fi
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ inputs.run_extended_diagnostics }}" == "true" ]]; then
+            ARGS+=(--extended-diagnostics)
           fi
           python -m benchmarks.propbank_ewt_role_selection_eval_v1 "${ARGS[@]}"
       - name: Upload aggregate evaluation report only
