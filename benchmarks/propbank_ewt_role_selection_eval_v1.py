@@ -788,6 +788,13 @@ def _bare_xcomp_clause_experiment(validation, analyzer):
             "by_source": defaultdict(Counter),
         }
     )
+    frame_supported_clause_diagnostics = defaultdict(
+        lambda: {
+            "gold": 0, "predicted": 0, "correct": 0,
+            "by_marker": defaultdict(Counter),
+            "by_source": defaultdict(Counter),
+        }
+    )
     for sentence in validation:
         gold_by_relation = {
             relation: {
@@ -803,6 +810,9 @@ def _bare_xcomp_clause_experiment(validation, analyzer):
         baseline = analyzer.analyze(sentence.text)
         experimental = analyzer.analyze(
             sentence.text, generate_bare_xcomp_candidates=True
+        )
+        frame_supported = analyzer.analyze(
+            sentence.text, require_clause_frame_support=True
         )
         baseline_pairs = {
             (item.head_index, item.child_index)
@@ -829,6 +839,20 @@ def _bare_xcomp_clause_experiment(validation, analyzer):
                 diagnostic["by_marker"][marker]["correct"] += int(correct)
                 diagnostic["by_source"][item.source]["predicted"] += 1
                 diagnostic["by_source"][item.source]["correct"] += int(correct)
+            gated = frame_supported_clause_diagnostics[relation]
+            gated_candidates = [
+                item for item in frame_supported.arguments if item.relation == relation
+            ]
+            gated["gold"] += len(relation_gold)
+            gated["predicted"] += len(gated_candidates)
+            for item in gated_candidates:
+                correct = (item.head_index, item.child_index) in relation_gold
+                gated["correct"] += int(correct)
+                marker = item.marker or "<none>"
+                gated["by_marker"][marker]["predicted"] += 1
+                gated["by_marker"][marker]["correct"] += int(correct)
+                gated["by_source"][item.source]["predicted"] += 1
+                gated["by_source"][item.source]["correct"] += int(correct)
         baseline_predicted += len(baseline_pairs)
         experimental_predicted += len(experimental_pairs)
         baseline_correct += len(baseline_pairs & gold_pairs)
@@ -876,6 +900,24 @@ def _bare_xcomp_clause_experiment(validation, analyzer):
                 },
             }
             for relation, values in sorted(other_clause_diagnostics.items())
+        },
+        "frame_supported_clause_relations": {
+            relation: {
+                "gold": values["gold"],
+                "predicted": values["predicted"],
+                "correct": values["correct"],
+                "precision": values["correct"] / values["predicted"] if values["predicted"] else 0.0,
+                "recall": values["correct"] / values["gold"] if values["gold"] else 0.0,
+                "by_marker": {
+                    marker: dict(counts)
+                    for marker, counts in sorted(values["by_marker"].items())
+                },
+                "by_source": {
+                    source: dict(counts)
+                    for source, counts in sorted(values["by_source"].items())
+                },
+            }
+            for relation, values in sorted(frame_supported_clause_diagnostics.items())
         },
     }
 
