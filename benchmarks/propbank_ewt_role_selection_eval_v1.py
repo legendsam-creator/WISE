@@ -406,8 +406,6 @@ def _candidate_generation_diagnostics(sentence, meaning, rows):
                 0 <= head < len(sentence.heads)
                 and sentence.heads[head] == predicate.token_index
             )
-            if direct_ud:
-                direct_ud_pairs.add((predicate.token_index, head))
             totals["gold_roles_with_direct_ud_attachment"] += int(direct_ud)
             totals["direct_ud_attachment_found_by_analyzer"] += int(direct_ud and attached)
             totals["gold_roles_without_direct_ud_attachment"] += int(not direct_ud)
