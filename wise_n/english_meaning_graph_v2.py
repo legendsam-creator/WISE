@@ -680,6 +680,7 @@ def build_utterance_meaning_v2(
     sense_disambiguator: object | None = None,
     sense_model_parameters: dict | None = None,
     diagnostics: dict | None = None,
+    expand_argument_candidates: bool = False,
 ) -> UtteranceMeaning:
     """Build a provisional meaning graph from an ordinary English sentence.
 
@@ -715,7 +716,12 @@ def build_utterance_meaning_v2(
         unknown_parameters = set(sense_model_parameters) - allowed_parameters
         if unknown_parameters:
             raise ValueError(f"unsupported sense model parameters: {sorted(unknown_parameters)}")
-    analysis: LinguisticTransferAnalysis = analyzer.analyze(text)
+    if not isinstance(expand_argument_candidates, bool):
+        raise TypeError("expand_argument_candidates must be a boolean")
+    analysis: LinguisticTransferAnalysis = (
+        analyzer.analyze(text, expand_argument_candidates=True)
+        if expand_argument_candidates else analyzer.analyze(text)
+    )
     tokens = analysis.tokens
     token_by_index = {item.index: item for item in tokens}
     graph = analyzer.graph

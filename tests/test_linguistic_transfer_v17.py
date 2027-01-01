@@ -501,3 +501,49 @@ def test_role_matching_uses_three_hypernym_hops_and_disambiguates_a_verb_sense()
     diagnostics = analyzer.summary()["semantic_role_matching_diagnostics"]
     assert diagnostics["role_matches_depth_3"] >= 1
     assert diagnostics["arguments_with_role_relation_disambiguation"] >= 1
+
+
+
+def test_bounded_multi_candidate_generation_preserves_default_and_recovers_alternatives():
+    analyzer = EnglishLinguisticTransfer().fit(_training_sentences())
+    sentence = "Mechanics technicians repair engines devices."
+    default = analyzer.analyze(sentence)
+    expanded = analyzer.analyze(sentence, expand_argument_candidates=True)
+
+    default_arguments = {
+        (item.head_index, item.child_index, item.relation)
+        for item in default.arguments
+    }
+    expanded_arguments = {
+        (item.head_index, item.child_index, item.relation)
+        for item in expanded.arguments
+    }
+    verb_index = next(
+        token.index for token in expanded.tokens if token.lemma == "repair"
+    )
+    subject_indices = {
+        token.index for token in expanded.tokens
+        if token.surface.casefold() in {"mechanics", "technicians"}
+    }
+    object_indices = {
+        token.index for token in expanded.tokens
+        if token.surface.casefold() in {"engines", "devices"}
+    }
+
+    assert sum(
+        (verb_index, index, "nsubj") in default_arguments
+        for index in subject_indices
+    ) == 1
+    assert sum(
+        (verb_index, index, "obj") in default_arguments
+        for index in object_indices
+    ) == 1
+    assert all(
+        (verb_index, index, "nsubj") in expanded_arguments
+        for index in subject_indices
+    )
+    assert all(
+        (verb_index, index, "obj") in expanded_arguments
+        for index in object_indices
+    )
+    assert len(expanded_arguments) <= len(default_arguments) + 6

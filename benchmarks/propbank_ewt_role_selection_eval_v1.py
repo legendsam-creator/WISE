@@ -497,6 +497,62 @@ def _argument_confidence_threshold_sweep(validation, analyzer, role_frames):
     }
 
 
+def _argument_candidate_expansion_sweep(validation, analyzer, role_frames):
+    """Compare bounded multi-candidate generation against the default on development only."""
+    results = []
+    for expanded in (False, True):
+        totals = Counter()
+        relation_totals = defaultdict(Counter)
+        predicted_pairs = gold_pairs = correct_pairs = 0
+        for sentence in validation:
+            if not sentence.predicates:
+                continue
+            meaning = build_utterance_meaning_v2(
+                sentence.text, analyzer, role_frames=role_frames,
+                utterance_id=sentence.sentence_id,
+                expand_argument_candidates=expanded,
+            )
+            rows = _role_candidate_calibration_rows(sentence, meaning)
+            stage = _candidate_generation_diagnostics(sentence, meaning, rows)
+            totals.update(stage["totals"])
+            predicted_pairs += stage["predicted_attachment_pairs"]
+            gold_pairs += stage["gold_attachment_pairs"]
+            correct_pairs += stage["correct_attachment_pairs"]
+            for relation, values in stage["by_dependency_relation"].items():
+                relation_totals[relation].update(values)
+        gold_count = totals["gold_role_instances"]
+        attached = totals["gold_roles_with_discovered_attachment"]
+        exact_candidates = totals["gold_roles_with_exact_role_candidate"]
+        results.append({
+            "mode": "bounded_multi_candidate" if expanded else "single_best_candidate",
+            "expand_argument_candidates": expanded,
+            "max_candidates_per_predicate_relation": 4 if expanded else 1,
+            "gold_role_instances": gold_count,
+            "gold_roles_with_discovered_attachment": attached,
+            "gold_roles_with_exact_role_candidate": exact_candidates,
+            "attachment_precision": correct_pairs / predicted_pairs if predicted_pairs else 0.0,
+            "attachment_pair_recall": correct_pairs / gold_pairs if gold_pairs else 0.0,
+            "exact_role_candidate_recall": exact_candidates / gold_count if gold_count else 0.0,
+            "exact_role_candidate_recall_given_attachment": (
+                exact_candidates / attached if attached else 0.0
+            ),
+            "predicted_attachment_pairs": predicted_pairs,
+            "gold_attachment_pairs": gold_pairs,
+            "correct_attachment_pairs": correct_pairs,
+            "by_dependency_relation": {
+                key: dict(sorted(value.items()))
+                for key, value in sorted(relation_totals.items())
+            },
+        })
+    return {
+        "split": "official PropBank EWT development",
+        "test_split_used_for_diagnostics": False,
+        "thresholds_are_diagnostic_only": True,
+        "candidate_generation_change_is_experimental": True,
+        "results": results,
+    }
+
+
 def evaluate(sentences, analyzer):
     train = tuple(x for x in sentences if x.split == "train")
     validation = tuple(x for x in sentences if x.split == "dev")
@@ -551,6 +607,9 @@ def evaluate(sentences, analyzer):
         "test_split_used_for_diagnostics": False,
     }
     argument_confidence_threshold_sweep = _argument_confidence_threshold_sweep(
+        validation, analyzer, role_frames
+    )
+    argument_candidate_expansion_sweep = _argument_candidate_expansion_sweep(
         validation, analyzer, role_frames
     )
     selector = CalibratedPredicateRoleSelectorV1(
@@ -627,6 +686,7 @@ def evaluate(sentences, analyzer):
         },
         "development_candidate_generation": development_candidate_generation,
         "argument_confidence_threshold_sweep": argument_confidence_threshold_sweep,
+        "argument_candidate_expansion_sweep": argument_candidate_expansion_sweep,
         "calibration": {
             **selector.summary(),
             "candidate_rows": len(validation_rows),

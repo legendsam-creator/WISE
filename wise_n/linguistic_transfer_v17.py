@@ -530,7 +530,10 @@ class EnglishLinguisticTransfer:
         return min(0.20, adjustment), source if adjustment else "bounded_order_heuristic"
 
     def _arguments(
-        self, tokens: Sequence[TransferToken]
+        self,
+        tokens: Sequence[TransferToken],
+        *,
+        expand_candidate_arguments: bool = False,
     ) -> tuple[ArgumentHypothesis, ...]:
         """Infer arguments within bounded clause spans, not a flat token window.
 
@@ -851,12 +854,20 @@ class EnglishLinguisticTransfer:
                         subject_candidates.append((
                             base + learned, candidate, learned_source if learned else base_source
                         ))
-                subject = max(subject_candidates, key=lambda item: (item[0], item[1].index), default=None)
-                if subject is not None:
-                    confidence = min(0.95, subject[0] + self._verb_frame_adjustment(verb.lemma, "nsubj"))
+                subject_candidates.sort(key=lambda item: (-item[0], item[1].index))
+                selected_subjects = (
+                    subject_candidates[:4] if expand_candidate_arguments
+                    else subject_candidates[:1]
+                )
+                for subject_score, subject_token, subject_source in selected_subjects:
+                    confidence = min(
+                        0.95,
+                        subject_score + self._verb_frame_adjustment(verb.lemma, "nsubj"),
+                    )
                     if confidence >= 0.42:
-                        arguments[(verb_index, subject[1].index, "nsubj")] = ArgumentHypothesis(
-                            verb_index, subject[1].index, "nsubj", confidence, subject[2]
+                        arguments[(verb_index, subject_token.index, "nsubj")] = ArgumentHypothesis(
+                            verb_index, subject_token.index, "nsubj",
+                            confidence, subject_source,
                         )
 
                 object_candidates = []
@@ -874,12 +885,20 @@ class EnglishLinguisticTransfer:
                         object_candidates.append((
                             base + learned, candidate, learned_source if learned else base_source
                         ))
-                obj = max(object_candidates, key=lambda item: (item[0], -item[1].index), default=None)
-                if obj is not None:
-                    confidence = min(0.95, obj[0] + self._verb_frame_adjustment(verb.lemma, "obj"))
+                object_candidates.sort(key=lambda item: (-item[0], item[1].index))
+                selected_objects = (
+                    object_candidates[:4] if expand_candidate_arguments
+                    else object_candidates[:1]
+                )
+                for object_score, object_token, object_source in selected_objects:
+                    confidence = min(
+                        0.95,
+                        object_score + self._verb_frame_adjustment(verb.lemma, "obj"),
+                    )
                     if confidence >= 0.42:
-                        arguments[(verb_index, obj[1].index, "obj")] = ArgumentHypothesis(
-                            verb_index, obj[1].index, "obj", confidence, obj[2]
+                        arguments[(verb_index, object_token.index, "obj")] = ArgumentHypothesis(
+                            verb_index, object_token.index, "obj",
+                            confidence, object_source,
                         )
 
                 for prep_index, target_index in pp_by_marker.items():
@@ -1772,7 +1791,12 @@ class EnglishLinguisticTransfer:
 
 
 
-    def analyze(self, text: str) -> LinguisticTransferAnalysis:
+    def analyze(
+        self,
+        text: str,
+        *,
+        expand_argument_candidates: bool = False,
+    ) -> LinguisticTransferAnalysis:
         if not isinstance(text, str):
             raise TypeError("text must be a string")
         raw_tokens = list(_TOKEN_RE.finditer(text))
@@ -1805,7 +1829,9 @@ class EnglishLinguisticTransfer:
                 morphology, lemma_confidence, pos_confidence,
             ))
 
-        arguments = self._arguments(tokens)
+        arguments = self._arguments(
+            tokens, expand_candidate_arguments=expand_argument_candidates
+        )
         features: set[str] = set()
         word_tokens = [token for token in tokens if token.upos != "PUNCT"]
         for token in word_tokens:
