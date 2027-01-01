@@ -2,9 +2,9 @@ from dataclasses import dataclass
 
 import pytest
 
-from wise_n.semantic_role_span_candidates_v1 import (
+from benchmarks.evaluate_grammar_discovered_role_spans_v1 import select_training_documents\nfrom wise_n.semantic_role_span_candidates_v1 import (
     DiscoveredSpanRoleLabeler, GrammarSpanRoleLabeler, grammar_span_candidates,
-    predicate_candidates, select_training_documents, span_candidates,
+    predicate_candidates, span_candidates,
 )
 
 
@@ -160,7 +160,7 @@ def test_training_document_subset_is_stable_and_keeps_whole_documents():
     assert first_docs == second_docs
     assert len(first_docs) == 2
     assert {row.document_id for row in first} == set(first_docs)
-    assert len(first) == len(second) == 3
+    assert len(first) == sum(row.document_id in set(first_docs) for row in rows)\n    assert len(second) == len(first)
 
 
 def test_training_document_subset_rejects_nonpositive_limit():
