@@ -501,3 +501,29 @@ def test_role_matching_uses_three_hypernym_hops_and_disambiguates_a_verb_sense()
     diagnostics = analyzer.summary()["semantic_role_matching_diagnostics"]
     assert diagnostics["role_matches_depth_3"] >= 1
     assert diagnostics["arguments_with_role_relation_disambiguation"] >= 1
+
+
+def test_unseen_combinations_infer_arguments_from_order_not_sentence_lookup():
+    """Recombine known words in novel sentences and infer roles compositionally."""
+    analyzer = EnglishLinguisticTransfer().fit(_training_sentences())
+    cases = (
+        ("Devices repair mechanics.", "devices", "mechanics"),
+        ("Engines inspect technicians.", "engines", "technicians"),
+        ("Technicians repair devices.", "technicians", "devices"),
+    )
+
+    for sentence, expected_subject, expected_object in cases:
+        result = analyzer.analyze(sentence)
+        tokens = result.tokens
+        predicate = next(
+            token for token in tokens
+            if token.upos == "VERB"
+        )
+        by_index = {token.index: token.surface.casefold() for token in tokens}
+        roles = {
+            (by_index[item.child_index], item.relation)
+            for item in result.arguments
+            if item.head_index == predicate.index
+        }
+        assert (expected_subject, "nsubj") in roles, (sentence, roles)
+        assert (expected_object, "obj") in roles, (sentence, roles)
