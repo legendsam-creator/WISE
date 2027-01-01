@@ -588,6 +588,34 @@ def test_argument_candidate_limit_rejects_invalid_values():
         raise AssertionError(f"invalid candidate limit was accepted: {invalid!r}")
 
 
+def test_adverbial_candidates_require_opt_in_and_ud_advmod_pattern():
+    analyzer = EnglishLinguisticTransfer().fit(_training_sentences())
+    analyzer.form_pos["quickly"]["ADV"] += 10
+    analyzer.edge_counts[("VERB", "ADV", "right", "advmod")] = 10
+    analyzer.edge_totals[("VERB", "ADV", "right")] = 10
+    sentence = "Technicians repair engines quickly."
+    default = analyzer.analyze(sentence)
+    experimental = analyzer.analyze(sentence, generate_adverbial_candidates=True)
+    verb_index = next(token.index for token in experimental.tokens if token.lemma == "repair")
+    adverb_index = next(token.index for token in experimental.tokens if token.surface.casefold() == "quickly")
+    assert not any(item.relation == "advmod" for item in default.arguments)
+    assert any(
+        item.head_index == verb_index and item.child_index == adverb_index
+        and item.relation == "advmod" and item.source == "ud_pattern_plus_order"
+        for item in experimental.arguments
+    )
+
+
+def test_adverbial_candidate_option_rejects_non_boolean_values():
+    analyzer = EnglishLinguisticTransfer().fit(_training_sentences())
+    for invalid in (0, 1, "yes"):
+        try:
+            analyzer.analyze("Technicians repair engines.", generate_adverbial_candidates=invalid)
+        except TypeError:
+            continue
+        raise AssertionError(f"invalid adverbial candidate option was accepted: {invalid!r}")
+
+
 def test_indirect_object_candidates_require_opt_in_and_predicate_frame_support():
     analyzer = EnglishLinguisticTransfer().fit(_training_sentences())
     analyzer.form_pos["mechanics"]["NOUN"] += 1

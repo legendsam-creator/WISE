@@ -536,6 +536,7 @@ class EnglishLinguisticTransfer:
         expand_candidate_arguments: bool = False,
         max_candidates_per_relation: int | None = None,
         generate_indirect_object_candidates: bool = False,
+        generate_adverbial_candidates: bool = False,
     ) -> tuple[ArgumentHypothesis, ...]:
         """Infer arguments within bounded clause spans, not a flat token window.
 
@@ -547,6 +548,8 @@ class EnglishLinguisticTransfer:
             raise TypeError("expand_candidate_arguments must be a boolean")
         if not isinstance(generate_indirect_object_candidates, bool):
             raise TypeError("generate_indirect_object_candidates must be a boolean")
+        if not isinstance(generate_adverbial_candidates, bool):
+            raise TypeError("generate_adverbial_candidates must be a boolean")
         if max_candidates_per_relation is not None and (
             isinstance(max_candidates_per_relation, bool)
             or not isinstance(max_candidates_per_relation, int)
@@ -934,6 +937,46 @@ class EnglishLinguisticTransfer:
                             verb_index, object_token.index, "obj",
                             confidence, object_source,
                         )
+
+                if generate_adverbial_candidates:
+                    degree_or_polarity = {
+                        "almost", "barely", "enough", "extremely", "hardly",
+                        "just", "less", "least", "more", "most", "nearly",
+                        "never", "not", "quite", "rather", "so", "too", "very",
+                    }
+                    for candidate_index in range(left_start, right_end):
+                        candidate = tokens[candidate_index]
+                        if (
+                            candidate.upos != "ADV"
+                            or candidate_index in pp_targets
+                            or candidate.surface.casefold() in degree_or_polarity
+                        ):
+                            continue
+                        if (
+                            candidate_index + 1 < right_end
+                            and tokens[candidate_index + 1].upos == "ADJ"
+                        ) or (
+                            candidate_index > left_start
+                            and tokens[candidate_index - 1].upos == "ADJ"
+                        ):
+                            continue
+                        nearest = min(
+                            (abs(candidate_index - other) for other in predicates),
+                            default=None,
+                        )
+                        own_distance = abs(candidate_index - verb_index)
+                        if nearest is None or own_distance != nearest:
+                            continue
+                        if sum(abs(candidate_index - other) == nearest for other in predicates) != 1:
+                            continue
+                        direction = "left" if candidate_index < verb_index else "right"
+                        confidence, source = self._edge_confidence(
+                            verb.upos, candidate.upos, "advmod", direction, 0.28
+                        )
+                        if confidence >= 0.42:
+                            arguments[(verb_index, candidate_index, "advmod")] = ArgumentHypothesis(
+                                verb_index, candidate_index, "advmod", confidence, source,
+                            )
 
                 for prep_index, target_index in pp_by_marker.items():
                     if prep_index <= verb_index or target_index >= right_end:
@@ -1832,6 +1875,7 @@ class EnglishLinguisticTransfer:
         expand_argument_candidates: bool = False,
         max_argument_candidates_per_relation: int | None = None,
         generate_indirect_object_candidates: bool = False,
+        generate_adverbial_candidates: bool = False,
     ) -> LinguisticTransferAnalysis:
         if not isinstance(text, str):
             raise TypeError("text must be a string")
@@ -1870,6 +1914,7 @@ class EnglishLinguisticTransfer:
             expand_candidate_arguments=expand_argument_candidates,
             max_candidates_per_relation=max_argument_candidates_per_relation,
             generate_indirect_object_candidates=generate_indirect_object_candidates,
+            generate_adverbial_candidates=generate_adverbial_candidates,
         )
         features: set[str] = set()
         word_tokens = [token for token in tokens if token.upos != "PUNCT"]

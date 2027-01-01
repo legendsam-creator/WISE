@@ -688,6 +688,63 @@ def _role_candidate_limit_sweep(validation, analyzer, role_frames):
     }
 
 
+def _adverbial_candidate_experiment(validation, analyzer, role_frames):
+    """Measure opt-in, UD-pattern-supported advmod candidates on development only."""
+    totals = Counter()
+    relation_totals = defaultdict(Counter)
+    predicted_pairs = gold_pairs = correct_pairs = 0
+    predicted_relations = gold_relations = correct_relations = 0
+    candidate_rows = 0
+    for sentence in validation:
+        if not sentence.predicates:
+            continue
+        meaning = build_utterance_meaning_v2(
+            sentence.text, analyzer, role_frames=role_frames,
+            utterance_id=sentence.sentence_id,
+            generate_adverbial_candidates=True,
+        )
+        rows = _role_candidate_calibration_rows(sentence, meaning)
+        candidate_rows += len(rows)
+        stage = _candidate_generation_diagnostics(sentence, meaning, rows)
+        totals.update(stage["totals"])
+        predicted_pairs += stage["predicted_attachment_pairs"]
+        gold_pairs += stage["gold_attachment_pairs"]
+        correct_pairs += stage["correct_attachment_pairs"]
+        predicted_relations += stage["predicted_attachment_relations"]
+        gold_relations += stage["gold_attachment_relations"]
+        correct_relations += stage["correct_attachment_relations"]
+        for relation, values in stage["by_dependency_relation"].items():
+            relation_totals[relation].update(values)
+    gold_count = totals["gold_role_instances"]
+    attached = totals["gold_roles_with_discovered_attachment"]
+    exact = totals["gold_roles_with_exact_role_candidate"]
+    advmod = relation_totals.get("advmod", Counter())
+    return {
+        "split": "official PropBank EWT development",
+        "test_split_used_for_diagnostics": False,
+        "selection_or_calibration_performed": False,
+        "generation": "opt-in; ADV candidates require a learned VERB-to-ADV advmod pattern, unique nearest predicate, and confidence >= 0.42",
+        "candidate_rows": candidate_rows,
+        "gold_role_instances": gold_count,
+        "gold_roles_with_discovered_attachment": attached,
+        "gold_roles_with_exact_role_candidate": exact,
+        "advmod_gold": advmod.get("gold", 0),
+        "advmod_attachments_found": advmod.get("attachment_found", 0),
+        "advmod_exact_candidates_found": advmod.get("exact_candidate_found", 0),
+        "attachment_precision": correct_pairs / predicted_pairs if predicted_pairs else 0.0,
+        "attachment_pair_recall": correct_pairs / gold_pairs if gold_pairs else 0.0,
+        "exact_role_candidate_recall": exact / gold_count if gold_count else 0.0,
+        "exact_role_candidate_recall_given_attachment": exact / attached if attached else 0.0,
+        "predicted_attachment_pairs": predicted_pairs,
+        "gold_attachment_pairs": gold_pairs,
+        "correct_attachment_pairs": correct_pairs,
+        "by_dependency_relation": {
+            key: dict(sorted(value.items()))
+            for key, value in sorted(relation_totals.items())
+        },
+    }
+
+
 def evaluate(sentences, analyzer):
     train = tuple(x for x in sentences if x.split == "train")
     validation = tuple(x for x in sentences if x.split == "dev")
@@ -745,6 +802,9 @@ def evaluate(sentences, analyzer):
         validation, analyzer, role_frames
     )
     argument_candidate_expansion_sweep = _argument_candidate_expansion_sweep(
+        validation, analyzer, role_frames
+    )
+    adverbial_candidate_experiment = _adverbial_candidate_experiment(
         validation, analyzer, role_frames
     )
     selector = CalibratedPredicateRoleSelectorV1(
@@ -824,6 +884,7 @@ def evaluate(sentences, analyzer):
         "argument_candidate_expansion_sweep": argument_candidate_expansion_sweep,
         "indirect_object_candidate_experiment": _indirect_object_candidate_experiment(validation, analyzer, role_frames),
         "role_candidate_limit_sweep": _role_candidate_limit_sweep(validation, analyzer, role_frames),
+        "adverbial_candidate_experiment": adverbial_candidate_experiment,
         "calibration": {
             **selector.summary(),
             "candidate_rows": len(validation_rows),

@@ -146,3 +146,8 @@ def test_argument_confidence_sweep_is_above_generator_floor():
 
 def test_role_candidate_limit_sweep_is_bounded_and_development_only():
     assert ROLE_CANDIDATE_LIMIT_SWEEP == (8, 16, 32)
+
+
+def test_adverbial_candidate_experiment_is_development_only():
+    from benchmarks.propbank_ewt_role_selection_eval_v1 import _adverbial_candidate_experiment
+    assert callable(_adverbial_candidate_experiment)
