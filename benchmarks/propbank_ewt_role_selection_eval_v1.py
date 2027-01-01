@@ -278,6 +278,7 @@ def load_propbank_ewt(archive_path: Path, ud_paths: dict[str, Path], *, include_
 def _gold_role_keys(sentence):
     from benchmarks.english_meaning_graph_eval_v1 import _gold_argument_head
     result = set()
+    direct_ud_pairs = set()
     for predicate in sentence.predicates:
         for argument in predicate.arguments:
             head = _gold_argument_head(sentence, argument)
@@ -401,6 +402,16 @@ def _candidate_generation_diagnostics(sentence, meaning, rows):
                 pred_index == predicate.token_index and participant_index == head
                 for pred_index, participant_index, _relation in predicted_attachments
             )
+            direct_ud = (
+                0 <= head < len(sentence.heads)
+                and sentence.heads[head] == predicate.token_index
+            )
+            if direct_ud:
+                direct_ud_pairs.add((predicate.token_index, head))
+            totals["gold_roles_with_direct_ud_attachment"] += int(direct_ud)
+            totals["direct_ud_attachment_found_by_analyzer"] += int(direct_ud and attached)
+            totals["gold_roles_without_direct_ud_attachment"] += int(not direct_ud)
+            totals["non_direct_ud_attachment_found_by_analyzer"] += int(not direct_ud and attached)
             proposed = (
                 predicate.token_index, head, predicate.roleset, role
             ) in candidate_keys
@@ -415,6 +426,8 @@ def _candidate_generation_diagnostics(sentence, meaning, rows):
                 (predicate.token_index, head, relation) in predicted_attachment_relations
             )
             by_relation[relation]["exact_candidate_found"] += int(proposed)
+            by_relation[relation]["gold_direct_ud_attachment"] += int(direct_ud)
+            by_relation[relation]["direct_ud_attachment_found_by_analyzer"] += int(direct_ud and attached)
 
     for row in rows:
         by_role[row.role]["candidate_rows"] += 1
@@ -422,6 +435,8 @@ def _candidate_generation_diagnostics(sentence, meaning, rows):
     gold_count = totals["gold_role_instances"]
     attached_count = totals["gold_roles_with_discovered_attachment"]
     candidate_count = totals["gold_roles_with_exact_role_candidate"]
+    direct_ud_count = totals["gold_roles_with_direct_ud_attachment"]
+    non_direct_ud_count = totals["gold_roles_without_direct_ud_attachment"]
     correct_attachment_pairs = gold_attachment_pairs & predicted_attachment_pairs
     correct_attachment_relations = gold_attachment_relations & predicted_attachment_relations
     return {
@@ -449,6 +464,15 @@ def _candidate_generation_diagnostics(sentence, meaning, rows):
             if gold_attachment_pairs else 0.0
         ),
         "attachment_recall": attached_count / gold_count if gold_count else 0.0,
+        "direct_ud_attachment_coverage": direct_ud_count / gold_count if gold_count else 0.0,
+        "current_attachment_recall_given_direct_ud_attachment": (
+            totals["direct_ud_attachment_found_by_analyzer"] / direct_ud_count
+            if direct_ud_count else None
+        ),
+        "current_attachment_recall_without_direct_ud_attachment": (
+            totals["non_direct_ud_attachment_found_by_analyzer"] / non_direct_ud_count
+            if non_direct_ud_count else None
+        ),
         "exact_role_candidate_recall": candidate_count / gold_count if gold_count else 0.0,
         "exact_role_candidate_recall_given_attachment": (
             candidate_count / attached_count if attached_count else 0.0

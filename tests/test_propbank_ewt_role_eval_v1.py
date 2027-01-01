@@ -133,6 +133,9 @@ def test_candidate_generation_diagnostics_separates_attachment_and_role_proposal
     assert result["correct_attachment_pairs"] == 2
     assert result["attachment_precision"] == 1.0
     assert result["attachment_pair_recall"] == 1.0
+    assert result["direct_ud_attachment_coverage"] == 1.0
+    assert result["current_attachment_recall_given_direct_ud_attachment"] == 1.0
+    assert result["current_attachment_recall_without_direct_ud_attachment"] is None
 
 
 
