@@ -22,6 +22,7 @@ _FEATURE_FAMILIES = (
     ("Number=Plur", "plural"),
     ("Degree=Cmp", "comparative"),
     ("Degree=Sup", "superlative"),
+    ("VerbForm=Inf", "infinitive"),
     ("VerbForm=Ger", "gerund"),
     ("VerbForm=Part", "participle"),
     ("Tense=Past", "past"),
