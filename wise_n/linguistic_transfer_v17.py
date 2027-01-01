@@ -171,6 +171,9 @@ class EnglishLinguisticTransfer:
         self.verb_relation_child_pos_counts: Counter[tuple[str, str, str]] = Counter()
         self.verb_oblique_marker_counts: Counter[tuple[str, str]] = Counter()
         self.verb_oblique_marker_totals: Counter[str] = Counter()
+        # Global case-marker attachment preferences learned from UD training:
+        # marker -> POS of the governor of the marked nominal.
+        self.case_marker_governor_pos_counts: Counter[tuple[str, str]] = Counter()
 
     def to_compact_dict(self) -> dict:
         """Export the fitted, graph-free transfer model without corpus sentences."""
@@ -224,6 +227,9 @@ class EnglishLinguisticTransfer:
             ),
             "verb_oblique_marker_totals": counter_rows(
                 self.verb_oblique_marker_totals
+            ),
+            "case_marker_governor_pos_counts": counter_rows(
+                self.case_marker_governor_pos_counts
             ),
         }
 
@@ -364,6 +370,11 @@ class EnglishLinguisticTransfer:
         analyzer.verb_oblique_marker_totals = read_counter_rows(
             "verb_oblique_marker_totals", 1
         )
+        # Backward-compatible: older compact exports predate marker priors.
+        analyzer.case_marker_governor_pos_counts = (
+            read_counter_rows("case_marker_governor_pos_counts", 2)
+            if "case_marker_governor_pos_counts" in payload else Counter()
+        )
         for name in ("training_sentences", "training_tokens"):
             value = payload.get(name)
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
@@ -406,6 +417,18 @@ class EnglishLinguisticTransfer:
                                 self.verb_oblique_marker_counts[
                                     (verb_lemma, normalize_lemma(marker.lemma))
                                 ] += 1
+            for marker in sentence.tokens:
+                if marker.deprel.split(":", 1)[0] != "case" or not marker.head:
+                    continue
+                marked_nominal = by_id.get(marker.head)
+                governor = (
+                    by_id.get(marked_nominal.head)
+                    if marked_nominal is not None and marked_nominal.head else None
+                )
+                if marked_nominal is not None and governor is not None:
+                    self.case_marker_governor_pos_counts[
+                        (normalize_lemma(marker.lemma), governor.upos)
+                    ] += 1
             for token in sentence.tokens:
                 form = token.form.casefold()
                 lemma = normalize_lemma(token.lemma)
@@ -528,6 +551,30 @@ class EnglishLinguisticTransfer:
                 adjustment += min(0.10, 0.10 * marker_reliability)
                 source = "ud_verb_frame_plus_order"
         return min(0.20, adjustment), source if adjustment else "bounded_order_heuristic"
+
+    def _case_marker_attachment_adjustment(self, marker: str) -> tuple[float, str, int]:
+        """Estimate whether a case marker tends to introduce predicate arguments.
+
+        The prior is inactive for sparse markers. It is a small corpus-derived
+        bias, not a hard lexical rule or a substitute for local attachment evidence.
+        """
+        normalized = normalize_lemma(marker)
+        counts = {
+            pos: count
+            for (observed_marker, pos), count in self.case_marker_governor_pos_counts.items()
+            if observed_marker == normalized
+        }
+        total = sum(counts.values())
+        if total < 8:
+            return 0.0, "bounded_order_heuristic", total
+        verb_share = counts.get("VERB", 0) / total
+        if verb_share <= 0.20:
+            penalty = min(0.12, 0.04 + 0.08 * (0.20 - verb_share) / 0.20)
+            return -penalty, "ud_case_marker_nominal_bias", total
+        if verb_share >= 0.55:
+            boost = min(0.08, 0.08 * (verb_share - 0.55) / 0.45)
+            return boost, "ud_case_marker_predicate_bias", total
+        return 0.0, "bounded_order_heuristic", total
 
     def _arguments(
         self, tokens: Sequence[TransferToken]
@@ -1012,6 +1059,9 @@ class EnglishLinguisticTransfer:
                     marker_support = self.verb_oblique_marker_counts.get(
                         (verb_lemma, marker), 0
                     )
+                    marker_adjustment, marker_source, marker_observations = (
+                        self._case_marker_attachment_adjustment(marker)
+                    )
                     confidence, source = self._edge_confidence(
                         verb.upos, target.upos, "obl", "right", 0.28
                     )
@@ -1028,14 +1078,24 @@ class EnglishLinguisticTransfer:
                     # force an oblique attachment for an unseen verb-marker
                     # pair. Predicate-specific marker evidence can license it;
                     # passive by-agents remain handled separately below.
+                    has_corpus_predicate_marker_preference = (
+                        marker_observations >= 8 and marker_adjustment > 0
+                    )
                     ambiguous_object_adjacent_pp = (
-                        obj is not None and marker_support < 2 and marker != "by"
+                        obj is not None
+                        and marker_support < 2
+                        and not has_corpus_predicate_marker_preference
+                        and marker != "by"
                     )
                     if ambiguous_object_adjacent_pp:
                         continue
-                    confidence = min(0.95, confidence + adjustment + learned)
+                    confidence = min(
+                        0.95, confidence + adjustment + learned + marker_adjustment
+                    )
                     if learned:
                         source = learned_source
+                    elif marker_adjustment:
+                        source = marker_source
                     elif adjustment:
                         source = "ud_verb_frame_plus_order"
                     relation = (
