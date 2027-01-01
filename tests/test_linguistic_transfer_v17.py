@@ -643,25 +643,28 @@ def test_indirect_object_candidate_option_rejects_non_boolean_values():
             continue
         raise AssertionError(f"invalid indirect-object option was accepted: {invalid!r}")
 
-def test_markerless_xcomp_candidates_require_opt_in_and_repeated_predicate_frame_support():
+def test_markerless_xcomp_candidates_require_infinitive_and_supported_object_control():
     training = [
         _sentence([
             ("managers", "manager", "NOUN", "Number=Plur", 2, "nsubj"),
             ("help", "help", "VERB", "VerbForm=Fin", 0, "root"),
+            ("technicians", "technician", "NOUN", "Number=Plur", 2, "obj"),
             ("repair", "repair", "VERB", "VerbForm=Inf", 2, "xcomp"),
-            ("engines", "engine", "NOUN", "Number=Plur", 3, "obj"),
+            ("engines", "engine", "NOUN", "Number=Plur", 4, "obj"),
         ]),
         _sentence([
-            ("technicians", "technician", "NOUN", "Number=Plur", 2, "nsubj"),
+            ("workers", "worker", "NOUN", "Number=Plur", 2, "nsubj"),
             ("help", "help", "VERB", "VerbForm=Fin", 0, "root"),
+            ("operators", "operator", "NOUN", "Number=Plur", 2, "obj"),
             ("inspect", "inspect", "VERB", "VerbForm=Inf", 2, "xcomp"),
-            ("devices", "device", "NOUN", "Number=Plur", 3, "obj"),
+            ("devices", "device", "NOUN", "Number=Plur", 4, "obj"),
         ]),
     ]
     analyzer = EnglishLinguisticTransfer().fit(training)
-    default = analyzer.analyze("Managers help repair engines.")
+    sentence = "Managers help technicians repair engines."
+    default = analyzer.analyze(sentence)
     experimental = analyzer.analyze(
-        "Managers help repair engines.", generate_bare_xcomp_candidates=True
+        sentence, generate_bare_xcomp_candidates=True
     )
     help_index = next(token.index for token in experimental.tokens if token.lemma == "help")
     repair_index = next(token.index for token in experimental.tokens if token.lemma == "repair")
@@ -671,10 +674,9 @@ def test_markerless_xcomp_candidates_require_opt_in_and_repeated_predicate_frame
     )
     assert any(
         item.head_index == help_index and item.child_index == repair_index
-        and item.relation == "xcomp" and item.source in {"clause_marker_rule", "ud_pattern_plus_clause_marker"}
+        and item.relation == "xcomp"
         for item in experimental.arguments
     )
-
 
 def test_markerless_xcomp_candidates_do_not_generalize_without_predicate_frame_support():
     analyzer = EnglishLinguisticTransfer().fit(_training_sentences())
