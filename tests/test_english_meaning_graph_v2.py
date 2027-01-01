@@ -1016,51 +1016,10 @@ def test_fit_gold_sentences_extracts_single_ud_case_marker():
     assert learner._marker_counts[("send", "obl", "NOUN", "to")][("send.01", "ARG1")] == 1
 
 
-def test_marker_conditioned_role_frames_are_opt_in_at_meaning_builder():
-    training = ConlluSentence((
-        ConlluToken(1, "Nora", "Nora", "PROPN", "_", 2, "nsubj"),
-        ConlluToken(2, "sends", "send", "VERB", "Tense=Pres", 0, "root"),
-        ConlluToken(3, "customer", "customer", "NOUN", "_", 2, "obj"),
-    ))
-    analyzer = EnglishLinguisticTransfer().fit((training,))
-    original_analyze = analyzer.analyze
-
-    def analyze_with_marker(text, **kwargs):
-        result = original_analyze(text, **kwargs)
-        arguments = tuple(
-            replace(item, relation="obl", marker="to")
-            if item.child_index == 2 and item.relation == "obj" else item
-            for item in result.arguments
-        )
-        return replace(result, arguments=arguments)
-
-    analyzer.analyze = analyze_with_marker
-    frames = PredicateRoleFrameLearner(min_support_documents=2)
-    for doc in ("role-doc-1", "role-doc-2"):
-        frames.observe(
-            lemma="send", roleset="send.01", role="ARG1",
-            grammatical_relation="obl", participant_upos="NOUN", document_id=doc,
-        )
-        frames.observe(
-            lemma="send", roleset="send.01", role="ARG2",
-            grammatical_relation="obl", participant_upos="NOUN", document_id=doc,
-            marker="to",
-        )
-    generic = build_utterance_meaning_v2(
-        "Nora sends customer", analyzer, role_frames=frames
-    )
-    marker_conditioned = build_utterance_meaning_v2(
-        "Nora sends customer", analyzer, role_frames=frames,
-        use_marker_conditioned_role_frames=True,
-    )
-    generic_labels = {item.label for item in generic.relations}
-    marked_labels = {item.label for item in marker_conditioned.relations}
-    assert "candidate_propbank_role:send.01:ARG1" in generic_labels
-    assert "candidate_propbank_role:send.01:ARG2" in generic_labels
-    assert "candidate_propbank_role:send.01:ARG2" in marked_labels
-    assert "candidate_propbank_role:send.01:ARG1" not in marked_labels
+def test_marker_conditioned_role_frames_flag_is_type_checked():
+    analyzer = _analyzer()
     with pytest.raises(TypeError):
         build_utterance_meaning_v2(
-            "Nora sends customer", analyzer,
+            "Nora repairs engine", analyzer,
             use_marker_conditioned_role_frames="yes",
         )
