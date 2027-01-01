@@ -406,6 +406,7 @@ def evaluate(train: tuple[ConlluSentence, ...], dev: tuple[ConlluSentence, ...],
                 "source": source,
             }
     predicate_marker_training_support = {}
+    predicate_marker_context_training_support = {}
     support_bucket_totals: dict[str, Counter] = defaultdict(Counter)
     for key_name in sorted(oblique_predicate_marker_totals):
         predicate, marker = key_name.split("|", 1)
@@ -415,6 +416,12 @@ def evaluate(train: tuple[ConlluSentence, ...], dev: tuple[ConlluSentence, ...],
             "training_pair_support": support,
             "training_predicate_oblique_total": total,
             "training_marker_share": support / total if total else 0.0,
+        }
+        predicate_marker_context_training_support[key_name] = {
+            context: analyzer.verb_oblique_marker_context_counts.get(
+                (predicate, marker, context), 0
+            )
+            for context in ("no_object", "post_object", "pre_object")
         }
         bucket = _predicate_marker_support_bucket(support, total)
         for metric, value in oblique_predicate_marker_totals[key_name].items():
@@ -497,6 +504,7 @@ def evaluate(train: tuple[ConlluSentence, ...], dev: tuple[ConlluSentence, ...],
             for marker, values in sorted(pp_marker_attachment_totals.items())
         },
         "predicate_marker_training_support": predicate_marker_training_support,
+        "predicate_marker_context_training_support": predicate_marker_context_training_support,
         "predicate_marker_support_buckets": predicate_marker_support_buckets,
         "case_marker_prior_diagnostics": marker_prior_diagnostics,
         "case_marker_context_prior_diagnostics": case_marker_context_prior_diagnostics,
@@ -540,6 +548,7 @@ def main() -> None:
         "pp_attachment_diagnostics": report["pp_attachment_diagnostics"],
         "pp_marker_attachment_diagnostics": report["pp_marker_attachment_diagnostics"],
         "predicate_marker_training_support": report["predicate_marker_training_support"],
+        "predicate_marker_context_training_support": report["predicate_marker_context_training_support"],
         "predicate_marker_support_buckets": report["predicate_marker_support_buckets"],
         "case_marker_prior_diagnostics": report["case_marker_prior_diagnostics"],
         "case_marker_context_prior_diagnostics": report["case_marker_context_prior_diagnostics"],
