@@ -4,7 +4,7 @@ import pytest
 
 from wise_n.semantic_role_span_candidates_v1 import (
     DiscoveredSpanRoleLabeler, GrammarSpanRoleLabeler, grammar_span_candidates,
-    predicate_candidates, span_candidates,
+    predicate_candidates, select_training_documents, span_candidates,
 )
 
 
@@ -145,3 +145,24 @@ def test_viterbi_adapter_uses_exact_best_derivation_parser():
     assert adapter.summary()["evaluation_parse_mode"] == (
         "exact_viterbi_best_derivations"
     )
+
+
+
+def test_training_document_subset_is_stable_and_keeps_whole_documents():
+    rows = [
+        _sentence("doc-c", "train", []),
+        _sentence("doc-a", "train", []),
+        _sentence("doc-b", "train", []),
+        _sentence("doc-a", "train", []),
+    ]
+    first, first_docs = select_training_documents(rows, 2)
+    second, second_docs = select_training_documents(list(reversed(rows)), 2)
+    assert first_docs == second_docs
+    assert len(first_docs) == 2
+    assert {row.document_id for row in first} == set(first_docs)
+    assert len(first) == len(second) == 3
+
+
+def test_training_document_subset_rejects_nonpositive_limit():
+    with pytest.raises(ValueError, match="must be positive"):
+        select_training_documents([_sentence("doc-a", "train", [])], 0)
