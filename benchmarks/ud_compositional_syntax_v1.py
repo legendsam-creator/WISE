@@ -300,6 +300,16 @@ def evaluate(train: tuple[ConlluSentence, ...], dev: tuple[ConlluSentence, ...],
             "adjustment": adjustment,
             "source": source,
         }
+    predicate_marker_training_support = {}
+    for key_name in sorted(oblique_predicate_marker_totals):
+        predicate, marker = key_name.split("|", 1)
+        support = analyzer.verb_oblique_marker_counts.get((predicate, marker), 0)
+        total = analyzer.verb_oblique_marker_totals.get(predicate, 0)
+        predicate_marker_training_support[key_name] = {
+            "training_pair_support": support,
+            "training_predicate_oblique_total": total,
+            "training_marker_share": support / total if total else 0.0,
+        }
     return {
         "schema": "WISE.UDCompositionalSyntaxEvaluation.v1",
         "training": {
@@ -362,6 +372,7 @@ def evaluate(train: tuple[ConlluSentence, ...], dev: tuple[ConlluSentence, ...],
             key_name: _prf(values["true_positive"], values["predicted"], values["gold"])
             for key_name, values in sorted(oblique_predicate_marker_totals.items())
         },
+        "predicate_marker_training_support": predicate_marker_training_support,
         "case_marker_prior_diagnostics": marker_prior_diagnostics,
         "prediction_sources": dict(sorted(source_counts.items())),
         "confidence_prediction_counts": dict(sorted(confidence_bins.items())),
@@ -400,6 +411,7 @@ def main() -> None:
         "by_relation": report["by_relation"],
         "by_oblique_marker": report["by_oblique_marker"],
         "by_oblique_predicate_marker": report["by_oblique_predicate_marker"],
+        "predicate_marker_training_support": report["predicate_marker_training_support"],
         "case_marker_prior_diagnostics": report["case_marker_prior_diagnostics"],
         "performance": report["performance"],
         "final_test_opened": False,
