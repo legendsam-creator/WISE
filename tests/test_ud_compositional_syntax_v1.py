@@ -128,3 +128,27 @@ def test_oblique_scoring_reports_case_marker_separately_from_arc_attachment():
     assert scored["by_oblique_marker"]["to"] == {
         "gold": 1, "predicted": 1, "true_positive": 1
     }
+
+
+
+def test_oblique_scoring_reports_predicate_marker_pair():
+    gold = ConlluSentence((
+        ConlluToken(1, "Mechanics", "mechanic", "NOUN", "_", 2, "nsubj"),
+        ConlluToken(2, "deliver", "deliver", "VERB", "_", 0, "root"),
+        ConlluToken(3, "packages", "package", "NOUN", "_", 2, "obj"),
+        ConlluToken(4, "to", "to", "ADP", "_", 5, "case"),
+        ConlluToken(5, "clients", "client", "NOUN", "_", 2, "obl"),
+    ))
+    predicted = type("Prediction", (), {
+        "tokens": tuple(type("Token", (), {"upos": pos})() for pos in
+                        ("NOUN", "VERB", "NOUN", "ADP", "NOUN")),
+        "arguments": (
+            type("Arc", (), {"head_index": 1, "child_index": 4,
+                             "relation": "obl", "marker": "to",
+                             "confidence": 0.8, "source": "test"})(),
+        ),
+    })()
+    scored = _score_sentence(gold, predicted)
+    assert scored["by_oblique_predicate_marker"]["deliver|to"] == {
+        "gold": 1, "predicted": 1, "true_positive": 1
+    }
