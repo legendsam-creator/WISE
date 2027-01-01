@@ -13,6 +13,7 @@ on:
       - "wise_n/linguistic_transfer_v17.py"
       - "wise_n/predicate_sense_v1.py"
       - "tests/test_predicate_sense_v1.py"
+      - "tests/test_linguistic_transfer_v17.py"
       - "tests/test_english_meaning_graph_v2.py"
   workflow_dispatch:
     inputs:
@@ -38,6 +39,11 @@ on:
         default: false
       run_adverbial_attachment_experiment:
         description: "Run one development-only adverbial attachment experiment"
+        required: true
+        type: boolean
+        default: false
+      run_bare_xcomp_attachment_experiment:
+        description: "Run development-only markerless xcomp attachment comparison"
         required: true
         type: boolean
         default: false
@@ -156,6 +162,12 @@ jobs:
           fi
           if [[ "${{ github.event_name }}" == "push" ]]; then
             ARGS+=(--adverbial-attachment-experiment)
+          fi
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ inputs.run_bare_xcomp_attachment_experiment }}" == "true" ]]; then
+            ARGS+=(--bare-xcomp-attachment-experiment)
+          fi
+          if [[ "${{ github.event_name }}" == "push" ]]; then
+            ARGS+=(--bare-xcomp-attachment-experiment)
           fi
           python -m benchmarks.propbank_ewt_role_selection_eval_v1 "${ARGS[@]}"
       - name: Upload aggregate evaluation report only
