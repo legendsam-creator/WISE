@@ -519,7 +519,7 @@ def _argument_confidence_threshold_sweep(validation, analyzer, role_frames):
 def _argument_candidate_expansion_sweep(validation, analyzer, role_frames):
     """Compare bounded multi-candidate generation against the default on development only."""
     results = []
-    for expanded in (False, True):
+    for candidate_limit in (1, 2, 3, 4, 6, 8):
         totals = Counter()
         relation_totals = defaultdict(Counter)
         predicted_pairs = gold_pairs = correct_pairs = 0
@@ -530,7 +530,7 @@ def _argument_candidate_expansion_sweep(validation, analyzer, role_frames):
             meaning = build_utterance_meaning_v2(
                 sentence.text, analyzer, role_frames=role_frames,
                 utterance_id=sentence.sentence_id,
-                expand_argument_candidates=expanded,
+                max_argument_candidates_per_relation=candidate_limit,
             )
             rows = _role_candidate_calibration_rows(sentence, meaning)
             stage = _candidate_generation_diagnostics(sentence, meaning, rows)
@@ -547,9 +547,8 @@ def _argument_candidate_expansion_sweep(validation, analyzer, role_frames):
         attached = totals["gold_roles_with_discovered_attachment"]
         exact_candidates = totals["gold_roles_with_exact_role_candidate"]
         results.append({
-            "mode": "bounded_multi_candidate" if expanded else "single_best_candidate",
-            "expand_argument_candidates": expanded,
-            "max_candidates_per_predicate_relation": 4 if expanded else 1,
+            "mode": "single_best_candidate" if candidate_limit == 1 else "bounded_multi_candidate",
+            "max_candidates_per_predicate_relation": candidate_limit,
             "gold_role_instances": gold_count,
             "gold_roles_with_discovered_attachment": attached,
             "gold_roles_with_exact_role_candidate": exact_candidates,

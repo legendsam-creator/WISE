@@ -534,6 +534,7 @@ class EnglishLinguisticTransfer:
         tokens: Sequence[TransferToken],
         *,
         expand_candidate_arguments: bool = False,
+        max_candidates_per_relation: int | None = None,
     ) -> tuple[ArgumentHypothesis, ...]:
         """Infer arguments within bounded clause spans, not a flat token window.
 
@@ -541,6 +542,18 @@ class EnglishLinguisticTransfer:
         markers and coordinated predicates. Shared arguments in coordination are
         explicit inferred hypotheses, distinct from direct basic-UD attachments.
         """
+        if not isinstance(expand_candidate_arguments, bool):
+            raise TypeError("expand_candidate_arguments must be a boolean")
+        if max_candidates_per_relation is not None and (
+            isinstance(max_candidates_per_relation, bool)
+            or not isinstance(max_candidates_per_relation, int)
+            or not 1 <= max_candidates_per_relation <= 8
+        ):
+            raise ValueError("max_candidates_per_relation must be an integer from 1 to 8")
+        candidate_limit = (
+            max_candidates_per_relation if max_candidates_per_relation is not None
+            else 4 if expand_candidate_arguments else 1
+        )
         if not tokens:
             return ()
 
@@ -856,8 +869,7 @@ class EnglishLinguisticTransfer:
                         ))
                 subject_candidates.sort(key=lambda item: (-item[0], -item[1].index))
                 selected_subjects = (
-                    subject_candidates[:4] if expand_candidate_arguments
-                    else subject_candidates[:1]
+                    subject_candidates[:candidate_limit]
                 )
                 for subject_score, subject_token, subject_source in selected_subjects:
                     confidence = min(
@@ -887,8 +899,7 @@ class EnglishLinguisticTransfer:
                         ))
                 object_candidates.sort(key=lambda item: (-item[0], item[1].index))
                 selected_objects = (
-                    object_candidates[:4] if expand_candidate_arguments
-                    else object_candidates[:1]
+                    object_candidates[:candidate_limit]
                 )
                 for object_score, object_token, object_source in selected_objects:
                     confidence = min(
@@ -1796,6 +1807,7 @@ class EnglishLinguisticTransfer:
         text: str,
         *,
         expand_argument_candidates: bool = False,
+        max_argument_candidates_per_relation: int | None = None,
     ) -> LinguisticTransferAnalysis:
         if not isinstance(text, str):
             raise TypeError("text must be a string")
@@ -1830,7 +1842,9 @@ class EnglishLinguisticTransfer:
             ))
 
         arguments = self._arguments(
-            tokens, expand_candidate_arguments=expand_argument_candidates
+            tokens,
+            expand_candidate_arguments=expand_argument_candidates,
+            max_candidates_per_relation=max_argument_candidates_per_relation,
         )
         features: set[str] = set()
         word_tokens = [token for token in tokens if token.upos != "PUNCT"]

@@ -547,3 +547,39 @@ def test_bounded_multi_candidate_generation_preserves_default_and_recovers_alter
         for index in object_indices
     )
     assert len(expanded_arguments) <= len(default_arguments) + 6
+
+
+
+def test_argument_candidate_limit_is_bounded_and_monotonic():
+    analyzer = EnglishLinguisticTransfer().fit(_training_sentences())
+    sentence = "Mechanics technicians repair engines devices."
+    verb_index = next(
+        token.index for token in analyzer.analyze(sentence).tokens
+        if token.lemma == "repair"
+    )
+    for limit in (1, 2, 3, 4, 6, 8):
+        result = analyzer.analyze(
+            sentence, max_argument_candidates_per_relation=limit
+        )
+        subjects = [
+            item for item in result.arguments
+            if item.head_index == verb_index and item.relation == "nsubj"
+        ]
+        objects = [
+            item for item in result.arguments
+            if item.head_index == verb_index and item.relation == "obj"
+        ]
+        assert len(subjects) <= limit
+        assert len(objects) <= limit
+        assert len(subjects) == min(limit, 2)
+        assert len(objects) == min(limit, 2)
+
+
+def test_argument_candidate_limit_rejects_invalid_values():
+    analyzer = EnglishLinguisticTransfer().fit(_training_sentences())
+    for invalid in (0, 9, -1, True, 1.5, "2"):
+        with pytest.raises((TypeError, ValueError)):
+            analyzer.analyze(
+                "Technicians repair engines.",
+                max_argument_candidates_per_relation=invalid,
+            )
