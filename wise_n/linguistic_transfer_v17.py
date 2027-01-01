@@ -641,13 +641,24 @@ class EnglishLinguisticTransfer:
             # A relative clause can follow a nominal antecedent before any
             # matrix verb (The device that failed...). Keep its pronoun inside
             # the subordinate clause and do not require a left-side predicate.
-            prior_is_nominal = (
-                index > sentence_start
-                and tokens[index - 1].upos in {"NOUN", "PROPN", "PRON"}
-                # Do not attach a relative clause to a PP object when the
-                # nominal is immediately preceded by its adposition.
-                and not (index >= 2 and tokens[index - 2].upos == "ADP")
-            )
+            relative_antecedent = None
+            for candidate_index in range(
+                index - 1, max(sentence_start - 1, index - 4), -1
+            ):
+                candidate = tokens[candidate_index]
+                if candidate.upos in nominal:
+                    relative_antecedent = candidate_index
+                    break
+                if (
+                    candidate.upos == "ADP"
+                    or (
+                        candidate.upos == "PUNCT"
+                        and candidate.surface == ","
+                    )
+                ):
+                    continue
+                break
+            prior_is_nominal = relative_antecedent is not None
             has_overt_subject = (
                 right is not None
                 and any(
@@ -660,7 +671,7 @@ class EnglishLinguisticTransfer:
                 and (surface != "that" or not has_overt_subject)
             )
             if is_relative_clause:
-                separators.append((index, index, "relative_clause", left, right))
+                separators.append((index, index, "relative_clause", relative_antecedent, right))
                 continue
 
             if left is None and token.upos == "SCONJ" and right is not None:
@@ -1114,7 +1125,7 @@ class EnglishLinguisticTransfer:
         for marker_index, _right_start, kind, left_verb, right_verb in separators:
             marker = tokens[marker_index].surface.casefold() if marker_index < len(tokens) else None
             if kind == "relative_clause":
-                antecedent_index = marker_index - 1
+                antecedent_index = left_verb
                 if (
                     right_verb is not None
                     and antecedent_index >= 0
