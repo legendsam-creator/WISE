@@ -22,6 +22,7 @@ on:
       - "tests/test_shared_learning_v1.py"
       - "tests/test_shared_learning_adapters_v1.py"
       - "tests/test_meaning_learning_adapter_v1.py"
+      - "tests/test_linguistic_transfer_v17.py"
   pull_request:
     branches:
       - development
@@ -42,6 +43,7 @@ on:
       - "tests/test_shared_learning_v1.py"
       - "tests/test_shared_learning_adapters_v1.py"
       - "tests/test_meaning_learning_adapter_v1.py"
+      - "tests/test_linguistic_transfer_v17.py"
       - "tests/test_grammar_chart_parser_v1.py"
       - "tests/test_document_meaning_v1.py"
       - "tests/test_mrs_drs_v1.py"
@@ -97,6 +99,7 @@ jobs:
             tests/test_document_meaning_v1.py \
             tests/test_mrs_drs_v1.py \
             tests/test_english_meaning_graph_v2.py
+            tests/test_linguistic_transfer_v17.py
       - name: Run complete repository regression suite
         run: |
           ulimit -v 2097152
