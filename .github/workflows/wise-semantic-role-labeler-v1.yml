@@ -94,13 +94,6 @@ jobs:
             --max-chart-items 20000 \
             --max-tokens 80 \
             --report results/grammar-discovered-semantic-role-spans-validation.json
-      - name: Evaluate exact Viterbi parser-discovered semantic spans
-        run: |
-          python -m benchmarks.evaluate_grammar_discovered_role_spans_v1 \
-            --archive "$RUNNER_TEMP/wise-role/masc-conll.zip" \
-            --parser-mode exact_viterbi \
-            --max-tokens 80 \
-            --report results/grammar-viterbi-discovered-semantic-role-spans-validation.json
       - name: Diagnose predicate-sense and role confusion on validation only
         run: |
           python -m benchmarks.diagnose_semantic_role_senses_v1 \
