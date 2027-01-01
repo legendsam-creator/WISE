@@ -1107,9 +1107,11 @@ def test_object_adjacent_nominal_marker_abstains_when_predicate_share_is_weak():
         ("clients", "client", "NOUN", "Number=Plur", 2, "obl"),
     ])
     noun_of = _sentence([
-        ("covers", "cover", "NOUN", "Number=Plur", 0, "root"),
-        ("of", "of", "ADP", "_", 3, "case"),
-        ("manuals", "manual", "NOUN", "Number=Plur", 1, "nmod"),
+        ("researchers", "researcher", "NOUN", "Number=Plur", 2, "nsubj"),
+        ("repair", "repair", "VERB", "VerbForm=Fin", 0, "root"),
+        ("devices", "device", "NOUN", "Number=Plur", 2, "obj"),
+        ("of", "of", "ADP", "_", 5, "case"),
+        ("mechanics", "mechanic", "NOUN", "Number=Plur", 3, "nmod"),
     ])
     analyzer = EnglishLinguisticTransfer().fit(
         _training_sentences() + [take_of] * 28 + [take_to] * 161 + [noun_of] * 200
