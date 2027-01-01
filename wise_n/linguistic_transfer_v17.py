@@ -922,7 +922,7 @@ class EnglishLinguisticTransfer:
                         adjustment += min(
                             0.08, 0.02 + log(1.0 + marker_support) / 60.0
                         )
-                    elif obj is not None:
+                    elif selected_objects:
                         confidence -= 0.05
                     confidence = min(0.95, confidence + adjustment + learned)
                     if learned:
