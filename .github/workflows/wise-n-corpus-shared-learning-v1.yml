@@ -184,12 +184,7 @@ jobs:
             --output results/wise_real_corpus_shared_learning_v1.json
 
       - name: Evaluate compositional syntax on document-held-out UD development
-        run: |
-          set -euo pipefail
-          python -m benchmarks.ud_compositional_syntax_v1 \\
-            --ud-train "$RUNNER_TEMP/ud-ewt/en_ewt-ud-train.conllu" \\
-            --ud-dev "$RUNNER_TEMP/ud-ewt/en_ewt-ud-dev.conllu" \\
-            --output results/wise_ud_compositional_syntax_v1.json
+        run: python -m benchmarks.ud_compositional_syntax_v1 --ud-train "$RUNNER_TEMP/ud-ewt/en_ewt-ud-train.conllu" --ud-dev "$RUNNER_TEMP/ud-ewt/en_ewt-ud-dev.conllu" --output results/wise_ud_compositional_syntax_v1.json
 
       - name: Upload aggregate corpus coverage and development metrics only
         uses: actions/upload-artifact@v4
