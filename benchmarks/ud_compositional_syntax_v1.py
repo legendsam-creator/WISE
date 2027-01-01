@@ -307,9 +307,14 @@ def main() -> None:
     print(json.dumps({
         "training_sentences": report["training"]["sentences"],
         "development_sentences": report["development"]["sentences"],
-        "alignment_coverage": report["development"]["alignment_coverage"],
+        "exact_token_alignment_coverage": report["development"]["exact_token_alignment_coverage"],
+        "character_aligned_sentences": report["development"]["character_aligned_sentences"],
+        "gold_token_alignment_coverage": report["development"]["gold_token_alignment_coverage"],
+        "predicted_token_alignment_coverage": report["development"]["predicted_token_alignment_coverage"],
         "exact_arc": report["exact_arc"],
         "attachment_only": report["attachment_only"],
+        "by_relation": report["by_relation"],
+        "performance": report["performance"],
         "final_test_opened": False,
         "output": str(args.output),
     }, sort_keys=True))
