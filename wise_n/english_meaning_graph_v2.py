@@ -782,6 +782,7 @@ def build_utterance_meaning_v2(
     max_argument_candidates_per_relation: int | None = None,
     generate_indirect_object_candidates: bool = False,
     generate_adverbial_candidates: bool = False,
+    generate_bare_xcomp_candidates: bool = False,
     use_marker_conditioned_role_frames: bool = False,
     predicate_rolesets: dict[int, str] | None = None,
 ) -> UtteranceMeaning:
@@ -825,6 +826,8 @@ def build_utterance_meaning_v2(
         raise TypeError("generate_indirect_object_candidates must be a boolean")
     if not isinstance(generate_adverbial_candidates, bool):
         raise TypeError("generate_adverbial_candidates must be a boolean")
+    if not isinstance(generate_bare_xcomp_candidates, bool):
+        raise TypeError("generate_bare_xcomp_candidates must be a boolean")
     if not isinstance(use_marker_conditioned_role_frames, bool):
         raise TypeError("use_marker_conditioned_role_frames must be a boolean")
     if predicate_rolesets is not None:
@@ -843,17 +846,20 @@ def build_utterance_meaning_v2(
             max_argument_candidates_per_relation=max_argument_candidates_per_relation,
             generate_indirect_object_candidates=generate_indirect_object_candidates,
             generate_adverbial_candidates=generate_adverbial_candidates,
+            generate_bare_xcomp_candidates=generate_bare_xcomp_candidates,
         )
     elif expand_argument_candidates:
         analysis = analyzer.analyze(
             text, expand_argument_candidates=True,
             generate_indirect_object_candidates=generate_indirect_object_candidates,
             generate_adverbial_candidates=generate_adverbial_candidates,
+            generate_bare_xcomp_candidates=generate_bare_xcomp_candidates,
         )
     else:
         analysis = analyzer.analyze(
             text, generate_indirect_object_candidates=generate_indirect_object_candidates,
             generate_adverbial_candidates=generate_adverbial_candidates,
+            generate_bare_xcomp_candidates=generate_bare_xcomp_candidates,
         )
     tokens = analysis.tokens
     token_by_index = {item.index: item for item in tokens}
