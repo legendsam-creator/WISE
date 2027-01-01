@@ -99,7 +99,7 @@ def test_candidate_generation_diagnostics_separates_attachment_and_role_proposal
     mentions = (
         SimpleNamespace(mention_id="maya", start=0, end=4),
         SimpleNamespace(mention_id="verb", start=5, end=14),
-        SimpleNamespace(mention_id="parcels", start=15, end=21),
+        SimpleNamespace(mention_id="parcels", start=15, end=22),
     )
     meaning = SimpleNamespace(
         mentions=mentions,
