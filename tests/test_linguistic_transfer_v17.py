@@ -866,3 +866,52 @@ def test_unseen_object_adjacent_preposition_attachment_abstains():
         and item.relation == "obj"
         for item in result.arguments
     )
+
+
+
+def test_case_marker_attachment_prior_learns_predicate_vs_nominal_governors():
+    verb_governed = _sentence([
+        ("deliver", "deliver", "VERB", "VerbForm=Fin", 0, "root"),
+        ("packages", "package", "NOUN", "Number=Plur", 1, "obj"),
+        ("to", "to", "ADP", "_", 4, "case"),
+        ("clients", "client", "NOUN", "Number=Plur", 1, "obl"),
+    ])
+    noun_governed = _sentence([
+        ("covers", "cover", "NOUN", "Number=Plur", 0, "root"),
+        ("of", "of", "ADP", "_", 3, "case"),
+        ("manuals", "manual", "NOUN", "Number=Plur", 1, "nmod"),
+    ])
+    analyzer = EnglishLinguisticTransfer().fit(
+        [verb_governed] * 8 + [noun_governed] * 8
+    )
+
+    to_adjustment, to_source, to_support = (
+        analyzer._case_marker_attachment_adjustment("to")
+    )
+    of_adjustment, of_source, of_support = (
+        analyzer._case_marker_attachment_adjustment("of")
+    )
+    assert to_support == 8
+    assert to_adjustment > 0
+    assert to_source == "ud_case_marker_predicate_bias"
+    assert of_support == 8
+    assert of_adjustment < 0
+    assert of_source == "ud_case_marker_nominal_bias"
+
+
+def test_case_marker_attachment_priors_survive_compact_model_roundtrip():
+    verb_governed = _sentence([
+        ("deliver", "deliver", "VERB", "VerbForm=Fin", 0, "root"),
+        ("packages", "package", "NOUN", "Number=Plur", 1, "obj"),
+        ("to", "to", "ADP", "_", 4, "case"),
+        ("clients", "client", "NOUN", "Number=Plur", 1, "obl"),
+    ])
+    analyzer = EnglishLinguisticTransfer().fit([verb_governed] * 8)
+    payload = analyzer.to_compact_dict()
+    restored = EnglishLinguisticTransfer.from_compact_dict(payload)
+    assert restored.case_marker_governor_pos_counts == (
+        analyzer.case_marker_governor_pos_counts
+    )
+    assert restored._case_marker_attachment_adjustment("to") == (
+        analyzer._case_marker_attachment_adjustment("to")
+    )
