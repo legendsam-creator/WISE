@@ -93,6 +93,8 @@ class PredicateRolesetDisambiguatorV1:
         self.calibration_documents = 0
         self.calibration_correct_documents = 0
         self.calibration_precision_lower_bound = 0.0
+        self.calibration_sweep: list[dict] = []
+        self.best_calibration_candidate: dict | None = None
 
     def fit_gold_sentences(self, sentences: Iterable[object]) -> "PredicateRolesetDisambiguatorV1":
         for sentence in sentences:
@@ -193,9 +195,28 @@ class PredicateRolesetDisambiguatorV1:
                 continue
             correct_documents = sum(all(values) for values in by_document.values())
             lower = _wilson_lower_bound(correct_documents, len(by_document), confidence_z)
+            self.calibration_sweep.append({
+                "confidence_threshold": threshold,
+                "selected_examples": len(selected),
+                "validation_documents": len(by_document),
+                "correct_documents": correct_documents,
+                "example_precision": sum(row[2] for row in selected) / len(selected),
+                "document_precision_lower_bound": lower,
+                "meets_target_precision": lower >= target_precision,
+            })
             if lower >= target_precision:
                 choices.append((len(selected), threshold, len(by_document),
                                 correct_documents, lower))
+        self.calibration_sweep.sort(
+            key=lambda item: (
+                -item["document_precision_lower_bound"],
+                -item["selected_examples"],
+                -item["confidence_threshold"],
+            )
+        )
+        self.best_calibration_candidate = (
+            dict(self.calibration_sweep[0]) if self.calibration_sweep else None
+        )
         if not choices:
             by_document: dict[str, list[bool]] = defaultdict(list)
             for document_id, _confidence, correct in rows:
@@ -249,6 +270,8 @@ class PredicateRolesetDisambiguatorV1:
             "calibration_documents": self.calibration_documents,
             "calibration_correct_documents": self.calibration_correct_documents,
             "document_level_precision_lower_bound": self.calibration_precision_lower_bound,
+            "best_sample_eligible_threshold": self.best_calibration_candidate,
+            "sample_eligible_thresholds": self.calibration_sweep[:10],
             "training_examples": self.training_examples,
             "training_documents": len(self.training_documents),
             "target_precision": 0.95,

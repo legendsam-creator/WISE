@@ -786,15 +786,18 @@ def _selected_roleset_map(sentence, model):
     return selected
 
 
-def _collect_role_rows(sentences, analyzer, role_frames, sense_model=None):
+def _collect_role_rows(sentences, analyzer, role_frames, sense_model=None, use_gold_rolesets=False):
     rows = []
     prediction_stats = Counter()
     for sentence in sentences:
         if not sentence.predicates:
             continue
         predicate_rolesets = (
-            _selected_roleset_map(sentence, sense_model)
-            if sense_model is not None else None
+            {predicate.token_index: predicate.roleset for predicate in sentence.predicates}
+            if use_gold_rolesets else (
+                _selected_roleset_map(sentence, sense_model)
+                if sense_model is not None else None
+            )
         )
         if sense_model is not None:
             for predicate in sentence.predicates:
@@ -818,7 +821,7 @@ def _collect_role_rows(sentences, analyzer, role_frames, sense_model=None):
     return rows, prediction_stats
 
 
-def _evaluate_role_rows(sentences, analyzer, role_frames, selector, sense_model=None):
+def _evaluate_role_rows(sentences, analyzer, role_frames, selector, sense_model=None, use_gold_rolesets=False):
     totals = Counter()
     by_relation = defaultdict(Counter)
     abstentions = Counter()
@@ -826,8 +829,11 @@ def _evaluate_role_rows(sentences, analyzer, role_frames, selector, sense_model=
         if not sentence.predicates:
             continue
         predicate_rolesets = (
-            _selected_roleset_map(sentence, sense_model)
-            if sense_model is not None else None
+            {predicate.token_index: predicate.roleset for predicate in sentence.predicates}
+            if use_gold_rolesets else (
+                _selected_roleset_map(sentence, sense_model)
+                if sense_model is not None else None
+            )
         )
         meaning = build_utterance_meaning_v2(
             sentence.text, analyzer, role_frames=role_frames,
@@ -902,6 +908,13 @@ def _predicate_sense_conditioning_experiment(train, validation, analyzer, role_f
         target_precision=0.95, confidence_z=1.96,
         minimum_calibration_examples=20, minimum_calibration_documents=10,
     ).fit(conditioned_calibration_rows)
+    oracle_calibration_rows, _ = _collect_role_rows(
+        role_calibration, analyzer, role_frames, use_gold_rolesets=True
+    )
+    oracle_selector = CalibratedPredicateRoleSelectorV1(
+        target_precision=0.95, confidence_z=1.96,
+        minimum_calibration_examples=20, minimum_calibration_documents=10,
+    ).fit(oracle_calibration_rows)
 
     baseline = _evaluate_role_rows(
         development_evaluation, analyzer, role_frames, baseline_selector
@@ -909,6 +922,10 @@ def _predicate_sense_conditioning_experiment(train, validation, analyzer, role_f
     conditioned = _evaluate_role_rows(
         development_evaluation, analyzer, role_frames,
         conditioned_selector, sense_model,
+    )
+    oracle = _evaluate_role_rows(
+        development_evaluation, analyzer, role_frames, oracle_selector,
+        use_gold_rolesets=True,
     )
     _sense_rows, sense_stats = _collect_role_rows(
         development_evaluation, analyzer, role_frames, sense_model
@@ -946,6 +963,11 @@ def _predicate_sense_conditioning_experiment(train, validation, analyzer, role_f
         "predicate_sense_conditioned_role_candidates": {
             **conditioned,
             "selector_calibration": conditioned_selector.summary(),
+        },
+        "oracle_gold_roleset_upper_bound_not_deployable": {
+            **oracle,
+            "selector_calibration": oracle_selector.summary(),
+            "warning": "Uses gold predicate rolesets on development evaluation; diagnostic ceiling only, never a deployable prediction.",
         },
         "test_split_loaded": False,
         "runtime_semantic_roles_promoted": False,
