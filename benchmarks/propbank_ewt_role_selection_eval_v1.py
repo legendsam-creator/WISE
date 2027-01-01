@@ -584,6 +584,54 @@ def _argument_candidate_expansion_sweep(validation, analyzer, role_frames):
     }
 
 
+
+
+def _indirect_object_candidate_experiment(validation, analyzer, role_frames):
+    """Measure opt-in, UD-frame-supported iobj hypotheses on development only."""
+    totals = Counter()
+    relation_totals = defaultdict(Counter)
+    predicted_pairs = gold_pairs = correct_pairs = 0
+    predicted_relations = gold_relations = correct_relations = 0
+    for sentence in validation:
+        if not sentence.predicates:
+            continue
+        meaning = build_utterance_meaning_v2(
+            sentence.text, analyzer, role_frames=role_frames,
+            utterance_id=sentence.sentence_id,
+            max_argument_candidates_per_relation=3,
+            generate_indirect_object_candidates=True,
+        )
+        rows = _role_candidate_calibration_rows(sentence, meaning)
+        stage = _candidate_generation_diagnostics(sentence, meaning, rows)
+        totals.update(stage["totals"])
+        predicted_pairs += stage["predicted_attachment_pairs"]
+        gold_pairs += stage["gold_attachment_pairs"]
+        correct_pairs += stage["correct_attachment_pairs"]
+        predicted_relations += stage["predicted_attachment_relations"]
+        gold_relations += stage["gold_attachment_relations"]
+        correct_relations += stage["correct_attachment_relations"]
+        for relation, values in stage["by_dependency_relation"].items():
+            relation_totals[relation].update(values)
+    gold_count = totals["gold_role_instances"]
+    return {
+        "split": "official PropBank EWT development",
+        "test_split_used_for_diagnostics": False,
+        "candidate_limit": 3,
+        "indirect_object_generation": "opt-in; requires at least two predicate-specific UD iobj observations",
+        "gold_role_instances": gold_count,
+        "predicted_attachment_pairs": predicted_pairs,
+        "correct_attachment_pairs": correct_pairs,
+        "attachment_precision": correct_pairs / predicted_pairs if predicted_pairs else 0.0,
+        "attachment_pair_recall": correct_pairs / gold_pairs if gold_pairs else 0.0,
+        "predicted_attachment_relations": predicted_relations,
+        "correct_attachment_relations": correct_relations,
+        "attachment_relation_precision": correct_relations / predicted_relations if predicted_relations else 0.0,
+        "attachment_relation_recall": correct_relations / gold_relations if gold_relations else 0.0,
+        "exact_role_candidate_recall": totals["gold_roles_with_exact_role_candidate"] / gold_count if gold_count else 0.0,
+        "by_dependency_relation": {key: dict(sorted(value.items())) for key, value in sorted(relation_totals.items())},
+    }
+
+
 def evaluate(sentences, analyzer):
     train = tuple(x for x in sentences if x.split == "train")
     validation = tuple(x for x in sentences if x.split == "dev")
@@ -718,6 +766,7 @@ def evaluate(sentences, analyzer):
         "development_candidate_generation": development_candidate_generation,
         "argument_confidence_threshold_sweep": argument_confidence_threshold_sweep,
         "argument_candidate_expansion_sweep": argument_candidate_expansion_sweep,
+        "indirect_object_candidate_experiment": _indirect_object_candidate_experiment(validation, analyzer, role_frames),
         "calibration": {
             **selector.summary(),
             "candidate_rows": len(validation_rows),
