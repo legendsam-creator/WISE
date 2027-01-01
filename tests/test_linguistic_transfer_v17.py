@@ -314,8 +314,7 @@ def test_argument_reasoning_learns_predicate_specific_preposition_attachment():
         item for item in negative.arguments
         if item.relation == "obl" and item.marker == "in"
     ]
-    assert unsupported
-    assert learned[0].confidence > unsupported[0].confidence
+    assert not unsupported
     assert analyzer.summary()["learned_verb_oblique_marker_observations"] >= 4
 
 
@@ -847,5 +846,23 @@ def test_finite_active_verb_with_by_instrument_phrase_is_not_passive():
         by_index[item.head_index] == "travelled"
         and by_index[item.child_index] == "technicians"
         and item.relation == "nsubj:pass"
+        for item in result.arguments
+    )
+
+
+
+def test_unseen_object_adjacent_preposition_attachment_abstains():
+    analyzer = EnglishLinguisticTransfer().fit(_training_sentences())
+    result = analyzer.analyze("Technicians inspected devices with cameras.")
+    assert not any(
+        item.relation == "obl" and item.marker == "with"
+        for item in result.arguments
+    )
+    # The direct object remains recoverable; PP uncertainty must not erase it.
+    by_index = {item.index: item.surface.casefold() for item in result.tokens}
+    assert any(
+        by_index[item.head_index] == "inspected"
+        and by_index[item.child_index] == "devices"
+        and item.relation == "obj"
         for item in result.arguments
     )
