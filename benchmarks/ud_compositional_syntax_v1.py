@@ -237,6 +237,7 @@ def evaluate(train: tuple[ConlluSentence, ...], dev: tuple[ConlluSentence, ...],
             "scored_sentences": scored_sentences,
             "tokenization_mismatches": token_mismatches,
             "alignment_coverage": aligned / len(dev),
+            "exact_token_alignment_coverage": aligned / len(dev),
             "gold_token_alignment_coverage": mapped_gold_tokens / gold_token_total if gold_token_total else 0.0,
             "predicted_token_alignment_coverage": mapped_predicted_tokens / predicted_token_total if predicted_token_total else 0.0,
             "tokens": sum(len(s.tokens) for s in dev),
@@ -252,7 +253,7 @@ def evaluate(train: tuple[ConlluSentence, ...], dev: tuple[ConlluSentence, ...],
                 {"shape": shape, "sentences": count}
                 for shape, count in alignment_shapes.most_common(20)
             ],
-            "policy": "diagnostic only; mismatched sentences remain unscored and are never silently repaired",
+            "policy": "conservative character-span alignment; only exact one-to-one token spans are mapped, while split or merged tokens remain unscored",
         },
         "performance": {
             "fit_seconds": round(fit_seconds, 6),
