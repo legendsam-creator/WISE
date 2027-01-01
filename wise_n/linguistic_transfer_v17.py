@@ -1061,6 +1061,20 @@ class EnglishLinguisticTransfer:
                     "clause_coordination_inheritance",
                 )
 
+        def infinitival_subject_relation(marker_index: int, verb_index: int) -> str:
+            passive_auxiliaries = {
+                "am", "is", "are", "was", "were", "be", "been", "being",
+            }
+            has_passive_auxiliary = any(
+                tokens[index].upos == "AUX"
+                and (
+                    normalize_lemma(tokens[index].lemma) == "be"
+                    or tokens[index].surface.casefold() in passive_auxiliaries
+                )
+                for index in range(marker_index + 1, verb_index)
+            )
+            return "nsubj:pass" if has_passive_auxiliary else "nsubj"
+
         # Subject-control predicates can share their matrix subject with
         # an infinitival xcomp when no overt object intervenes. Keep this
         # narrower than a general xcomp rule: object-control and ambiguous
@@ -1090,12 +1104,13 @@ class EnglishLinguisticTransfer:
             source = max(matrix_subjects, key=lambda item: item.confidence)
             if source.confidence < 0.50:
                 continue
-            key = (right_verb, source.child_index, "nsubj")
+            relation = infinitival_subject_relation(marker_index, right_verb)
+            key = (right_verb, source.child_index, relation)
             confidence = max(0.42, source.confidence * 0.88)
             existing = arguments.get(key)
             if existing is None or confidence > existing.confidence:
                 arguments[key] = ArgumentHypothesis(
-                    right_verb, source.child_index, "nsubj",
+                    right_verb, source.child_index, relation,
                     confidence, "subject_control_inheritance",
                 )
 
@@ -1127,12 +1142,13 @@ class EnglishLinguisticTransfer:
             source = max(matrix_subjects, key=lambda item: item.confidence)
             if source.confidence < 0.50:
                 continue
-            key = (right_verb, source.child_index, "nsubj")
+            relation = infinitival_subject_relation(marker_index, right_verb)
+            key = (right_verb, source.child_index, relation)
             confidence = max(0.42, source.confidence * 0.84)
             existing = arguments.get(key)
             if existing is None or confidence > existing.confidence:
                 arguments[key] = ArgumentHypothesis(
-                    right_verb, source.child_index, "nsubj",
+                    right_verb, source.child_index, relation,
                     confidence, "raising_subject_inheritance",
                 )
 
@@ -1162,12 +1178,13 @@ class EnglishLinguisticTransfer:
             source = max(matrix_objects, key=lambda item: item.confidence)
             if source.confidence < 0.50:
                 continue
-            key = (right_verb, source.child_index, "nsubj")
+            relation = infinitival_subject_relation(marker_index, right_verb)
+            key = (right_verb, source.child_index, relation)
             confidence = max(0.42, source.confidence * 0.88)
             existing = arguments.get(key)
             if existing is None or confidence > existing.confidence:
                 arguments[key] = ArgumentHypothesis(
-                    right_verb, source.child_index, "nsubj",
+                    right_verb, source.child_index, relation,
                     confidence, "object_control_inheritance",
                 )
 
