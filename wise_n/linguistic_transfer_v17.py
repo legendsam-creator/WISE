@@ -612,11 +612,16 @@ class EnglishLinguisticTransfer:
     ) -> tuple[float, str, int]:
         """Estimate PP governor preference for a local object/PP configuration."""
         normalized = normalize_lemma(marker)
+        upos_values = (
+            "ADJ", "ADP", "ADV", "AUX", "CCONJ", "DET", "INTJ",
+            "NOUN", "NUM", "PART", "PRON", "PROPN", "PUNCT",
+            "SCONJ", "SYM", "VERB", "X",
+        )
         counts = {
-            pos: count
-            for (observed_marker, observed_context, pos), count
-            in self.case_marker_context_governor_pos_counts.items()
-            if observed_marker == normalized and observed_context == context
+            pos: self.case_marker_context_governor_pos_counts.get(
+                (normalized, context, pos), 0
+            )
+            for pos in upos_values
         }
         total = sum(counts.values())
         if total < 8:
