@@ -1,0 +1,46 @@
+from __future__ import annotations
+
+from wise_n.linguistic_analysis_v15 import ConlluSentence, ConlluToken
+from benchmarks.ud_compositional_syntax_v1 import _prf, _score_sentence
+
+
+def _sentence():
+    return ConlluSentence((
+        ConlluToken(1, "Mechanics", "mechanic", "NOUN", "_", 2, "nsubj"),
+        ConlluToken(2, "repair", "repair", "VERB", "_", 0, "root"),
+        ConlluToken(3, "engines", "engine", "NOUN", "_", 2, "obj"),
+        ConlluToken(4, ".", ".", "PUNCT", "_", 2, "punct"),
+    ))
+
+
+class _Prediction:
+    def __init__(self):
+        self.tokens = (
+            type("Token", (), {"upos": "NOUN"})(),
+            type("Token", (), {"upos": "VERB"})(),
+            type("Token", (), {"upos": "NOUN"})(),
+            type("Token", (), {"upos": "PUNCT"})(),
+        )
+        self.arguments = (
+            type("Arc", (), {"head_index": 1, "child_index": 0, "relation": "nsubj",
+                             "confidence": 0.8, "source": "test"})(),
+            type("Arc", (), {"head_index": 1, "child_index": 2, "relation": "obj",
+                             "confidence": 0.8, "source": "test"})(),
+            type("Arc", (), {"head_index": 1, "child_index": 3, "relation": "obj",
+                             "confidence": 0.8, "source": "test"})(),
+        )
+
+
+def test_exact_arc_scoring_preserves_relation_and_token_indices():
+    result = _score_sentence(_sentence(), _Prediction())
+    assert len(result["gold"]) == 2
+    assert len(result["predicted"]) == 2
+    assert len(result["true_positive"]) == 2
+    assert len(result["attachment_true_positive"]) == 2
+
+
+def test_prf_reports_zero_denominators_without_division_errors():
+    assert _prf(0, 0, 0) == {
+        "precision": 0.0, "recall": 0.0, "f1": 0.0,
+        "true_positive": 0, "predicted": 0, "gold": 0,
+    }
