@@ -1024,7 +1024,14 @@ def test_marker_conditioned_role_frames_are_opt_in_at_meaning_builder():
         ConlluToken(4, "to", "to", "ADP", "_", 5, "case"),
         ConlluToken(5, "customer", "customer", "NOUN", "_", 2, "obl"),
     ))
-    analyzer = EnglishLinguisticTransfer().fit((training,))
+    training2 = ConlluSentence((
+        ConlluToken(1, "Maya", "Maya", "PROPN", "_", 2, "nsubj"),
+        ConlluToken(2, "sends", "send", "VERB", "Tense=Pres", 0, "root"),
+        ConlluToken(3, "package", "package", "NOUN", "_", 2, "obj"),
+        ConlluToken(4, "to", "to", "ADP", "_", 5, "case"),
+        ConlluToken(5, "buyer", "buyer", "NOUN", "_", 2, "obl"),
+    ))
+    analyzer = EnglishLinguisticTransfer().fit((training, training2))
     analysis = analyzer.analyze("Nora sends parcel to customer")
     assert any(item.relation == "obl" and item.marker == "to" for item in analysis.arguments)
     frames = PredicateRoleFrameLearner(min_support_documents=2)
