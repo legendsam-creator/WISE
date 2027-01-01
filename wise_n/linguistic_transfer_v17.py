@@ -1107,10 +1107,7 @@ class EnglishLinguisticTransfer:
                     )
                     has_strong_predicate_marker_evidence = (
                         marker_support >= 2
-                        and (
-                            marker_support >= 8
-                            or predicate_marker_share >= 0.10
-                        )
+                        and predicate_marker_share >= 0.10
                     )
                     strongly_nominal_marker_without_predicate_evidence = (
                         marker_total >= 8
@@ -1121,7 +1118,14 @@ class EnglishLinguisticTransfer:
                         continue
                     ambiguous_object_adjacent_pp = (
                         obj is not None
-                        and marker_support < 2
+                        and (
+                            marker_support < 2
+                            or (
+                                marker_total >= 8
+                                and marker_verb_share <= 0.15
+                                and predicate_marker_share < 0.20
+                            )
+                        )
                         and not has_corpus_predicate_marker_preference
                         and marker != "by"
                     )
