@@ -701,3 +701,70 @@ def test_passive_clause_preserves_passive_subject_and_agent_relations():
         and item.relation == "nsubj"
         for item in result.arguments
     )
+
+def test_raising_subject_inheritance_preserves_passive_complement_relation():
+    training = _training_sentences() + [
+        _sentence([
+            ("researchers", "researcher", "NOUN", "Number=Plur", 2, "nsubj"),
+            ("seemed", "seem", "VERB", "Tense=Past|VerbForm=Fin", 0, "root"),
+            ("to", "to", "ADP", "_", 5, "mark"),
+            ("be", "be", "AUX", "VerbForm=Inf", 5, "aux:pass"),
+            ("inspected", "inspect", "VERB", "VerbForm=Part", 2, "xcomp"),
+            ("carefully", "carefully", "ADV", "_", 5, "advmod"),
+        ]),
+    ]
+    analyzer = EnglishLinguisticTransfer().fit(training)
+    result = analyzer.analyze("Devices seem to be inspected.")
+    by_index = {item.index: item.surface.casefold() for item in result.tokens}
+    assert any(
+        by_index[item.head_index] == "inspected"
+        and by_index[item.child_index] == "devices"
+        and item.relation == "nsubj:pass"
+        and item.source == "raising_subject_inheritance"
+        for item in result.arguments
+    )
+
+
+def test_subject_control_inheritance_preserves_passive_complement_relation():
+    training = _training_sentences() + [
+        _sentence([
+            ("technicians", "technician", "NOUN", "Number=Plur", 2, "nsubj"),
+            ("planned", "plan", "VERB", "Tense=Past|VerbForm=Fin", 0, "root"),
+            ("to", "to", "ADP", "_", 5, "mark"),
+            ("be", "be", "AUX", "VerbForm=Inf", 5, "aux:pass"),
+            ("inspected", "inspect", "VERB", "VerbForm=Part", 2, "xcomp"),
+        ]),
+    ]
+    analyzer = EnglishLinguisticTransfer().fit(training)
+    result = analyzer.analyze("Technicians planned to be inspected.")
+    by_index = {item.index: item.surface.casefold() for item in result.tokens}
+    assert any(
+        by_index[item.head_index] == "inspected"
+        and by_index[item.child_index] == "technicians"
+        and item.relation == "nsubj:pass"
+        and item.source == "subject_control_inheritance"
+        for item in result.arguments
+    )
+
+
+def test_object_control_inheritance_preserves_passive_complement_relation():
+    training = _training_sentences() + [
+        _sentence([
+            ("researchers", "researcher", "NOUN", "Number=Plur", 2, "nsubj"),
+            ("persuaded", "persuade", "VERB", "Tense=Past|VerbForm=Fin", 0, "root"),
+            ("technicians", "technician", "NOUN", "Number=Plur", 2, "obj"),
+            ("to", "to", "ADP", "_", 5, "mark"),
+            ("be", "be", "AUX", "VerbForm=Inf", 5, "aux:pass"),
+            ("inspected", "inspect", "VERB", "VerbForm=Part", 2, "xcomp"),
+        ]),
+    ]
+    analyzer = EnglishLinguisticTransfer().fit(training)
+    result = analyzer.analyze("Engineers persuaded mechanics to be inspected.")
+    by_index = {item.index: item.surface.casefold() for item in result.tokens}
+    assert any(
+        by_index[item.head_index] == "inspected"
+        and by_index[item.child_index] == "mechanics"
+        and item.relation == "nsubj:pass"
+        and item.source == "object_control_inheritance"
+        for item in result.arguments
+    )
