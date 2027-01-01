@@ -583,6 +583,7 @@ class PredicateRoleFrameLearner:
             "training_documents": len(self.training_documents),
             "training_examples": self.training_examples,
             "predicate_relation_patterns": len(self._counts),
+            "marker_conditioned_patterns": len(self._marker_counts),
             "minimum_support_documents": self.min_support_documents,
             "pos_backoff_minimum_support_documents": max(3, self.min_support_documents),
             "pos_backoff_minimum_distinct_participant_upos": 2,

@@ -890,7 +890,26 @@ def evaluate(sentences, analyzer, *, include_test: bool = True, extended_diagnos
             else:
                 abstentions[decision.status] += 1
     precision = selected_correct / selected if selected else None
-    compact_frames = role_frames.to_compact_dict()["frames"]
+    compact_role_model = role_frames.to_compact_dict()
+    compact_frames = compact_role_model["frames"]
+    marker_frame_count = len(compact_role_model.get("marker_frames", ()))
+    marker_rows = [row for row in validation_rows if row.match_level == "exact_marker"]
+    marker_top_rows = [
+        row for row, unique in _top_role_candidates(validation_rows)
+        if unique and row.match_level == "exact_marker"
+    ]
+    marker_conditioned_candidate_generation = {
+        "candidate_rows": len(marker_rows),
+        "candidate_groups": len({row.group_id for row in marker_rows}),
+        "uniquely_ranked_top_groups": len(marker_top_rows),
+        "correct_top_groups": sum(row.is_correct for row in marker_top_rows),
+        "top_precision": (
+            sum(row.is_correct for row in marker_top_rows) / len(marker_top_rows)
+            if marker_top_rows else None
+        ),
+        "split": "official PropBank EWT development",
+        "test_split_used_for_diagnostics": False,
+    }
     return {
         "schema": SCHEMA,
         "source": {
@@ -909,10 +928,12 @@ def evaluate(sentences, analyzer, *, include_test: bool = True, extended_diagnos
             "documents": len(train_docs), "sentences": len(train),
             "role_frame_examples": role_frames.training_examples,
             "role_frame_frames": len(compact_frames),
+            "marker_conditioned_role_frames": marker_frame_count,
             "test_documents_used_for_training": 0,
             "validation_documents_used_for_training": 0,
         },
         "development_candidate_generation": development_candidate_generation,
+        "marker_conditioned_candidate_generation": marker_conditioned_candidate_generation,
         "argument_confidence_threshold_sweep": argument_confidence_threshold_sweep,
         "argument_candidate_expansion_sweep": argument_candidate_expansion_sweep,
         "indirect_object_candidate_experiment": indirect_object_candidate_experiment,
