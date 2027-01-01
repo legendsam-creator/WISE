@@ -64,6 +64,8 @@ def test_viterbi_best_parse_matches_exhaustive_chart_best_parse():
         viterbi_by_id[viterbi.roots[0]].score
     )
     assert not viterbi.truncated
+    for left_symbol, right_symbol in parser.binary:
+        assert left_symbol in parser.binary_by_right[right_symbol]
 
 
 def test_viterbi_retains_each_licensed_root_category_candidate():

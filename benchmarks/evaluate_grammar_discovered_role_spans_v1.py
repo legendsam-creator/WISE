@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -61,10 +62,12 @@ def evaluate(model, parser, rows):
     gold_argument_count = 0
     generated_candidate_count = 0
     missed_predicate_arguments = 0
+    parse_durations = []
 
     for sentence in rows:
         parse_counts["sentences"] += 1
         gold_by_index = {pred.token_index: pred for pred in sentence.predicates}
+        parse_started = time.perf_counter()
         try:
             forest = parser.parse(sentence.tokens)
         except ValueError as exc:
@@ -81,6 +84,19 @@ def evaluate(model, parser, rows):
                         argument.start_token, argument.end_token,
                     ))
             continue
+        parse_elapsed = time.perf_counter() - parse_started
+        parse_durations.append(parse_elapsed)
+        if parse_counts["sentences"] % 10 == 0:
+            print(
+                "[parser-progress] "
+                f"sentences={parse_counts['sentences']} "
+                f"parsed={len(parse_durations)} "
+                f"elapsed={sum(parse_durations):.1f}s "
+                f"mean={sum(parse_durations) / len(parse_durations):.2f}s "
+                f"max={max(parse_durations):.2f}s",
+                file=sys.stderr,
+                flush=True,
+            )
         parse_counts["complete"] += int(forest.complete)
         parse_counts["truncated"] += int(forest.truncated)
         parse_counts["budget_exhausted"] += int(forest.budget_exhausted)
@@ -157,7 +173,23 @@ def evaluate(model, parser, rows):
         predicate_counts["correct"], predicate_counts["predicted"],
         predicate_counts["gold"],
     )
+    ordered_durations = sorted(parse_durations)
+    p95_index = min(
+        len(ordered_durations) - 1,
+        int(0.95 * len(ordered_durations)),
+    ) if ordered_durations else 0
     return {
+        "parser_runtime": {
+            "parsed_sentence_count": len(parse_durations),
+            "total_seconds": round(sum(parse_durations), 3),
+            "mean_seconds": round(
+                sum(parse_durations) / len(parse_durations), 3
+            ) if parse_durations else 0.0,
+            "p95_seconds": round(ordered_durations[p95_index], 3)
+            if ordered_durations else 0.0,
+            "max_seconds": round(max(parse_durations), 3)
+            if parse_durations else 0.0,
+        },
         "predicate_detection": predicate_metric,
         "chart_candidate_generation": {
             "sentences_parsed": parse_counts["sentences"],

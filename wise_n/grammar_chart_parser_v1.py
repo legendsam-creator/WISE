@@ -6,7 +6,7 @@ contiguous dependency-subtree projections, not independent constituency gold.
 from __future__ import annotations
 import hashlib
 import math
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field
 from typing import Iterable, Sequence
 
@@ -193,6 +193,7 @@ class GrammarChartParser:
         self.rules = ()
         self.binary = {}
         self.binary_by_left = {}
+        self.binary_by_right = {}
         self.unary = {}
         self.start_counts = Counter()
         self.start_total = 0
@@ -378,11 +379,17 @@ class GrammarChartParser:
             for key, values in unary.items()
         }
         binary_by_left = defaultdict(set)
+        binary_by_right = defaultdict(set)
         for left_symbol, right_symbol in self.binary:
             binary_by_left[left_symbol].add(right_symbol)
+            binary_by_right[right_symbol].add(left_symbol)
         self.binary_by_left = {
             symbol: tuple(sorted(right_symbols))
             for symbol, right_symbols in binary_by_left.items()
+        }
+        self.binary_by_right = {
+            symbol: tuple(sorted(left_symbols))
+            for symbol, left_symbols in binary_by_right.items()
         }
         self.fitted = bool(self.rules) and bool(self.start_rules) and bool(self.reachable_rule_ids)
         return self
@@ -670,26 +677,48 @@ class GrammarChartParser:
             cell[head_state] = item
             return True
 
+        def add_derived(symbol, start, end, score, rule_id, head,
+                        left=None, right=None, split=None):
+            """Insert only a genuinely better state, avoiding losing-node allocations."""
+            cell = chart[(start, end)][symbol]
+            head_state = (head.head_index, head.pos_tag)
+            current = cell.get(head_state)
+            if current is not None and score <= current.score:
+                return False
+            item = Alternative(
+                new_id(), symbol, start, end, score, rule_id, split,
+                left_id=left.alternative_id if left is not None else None,
+                right_id=right.alternative_id if right is not None else None,
+                pos_tag=head.pos_tag, left=left, right=right,
+                head_index=head.head_index,
+            )
+            cell[head_state] = item
+            return True
+
         def unary_close(start, end):
-            changed = True
-            while changed:
-                changed = False
-                snapshot = [
-                    (symbol, tuple(values.values()))
-                    for symbol, values in chart[(start, end)].items()
-                ]
-                for child_symbol, values in snapshot:
-                    for rule in self.unary.get(child_symbol, ()):
-                        for child in values:
-                            item = Alternative(
-                                new_id(), rule.lhs, start, end,
-                                child.score + self.grammar_weight
-                                * math.log(max(rule.probability, 1e-12)),
-                                rule.rule_id, left_id=child.alternative_id,
-                                pos_tag=child.pos_tag,
-                                left=child, head_index=child.head_index,
-                            )
-                            changed = add_best(item) or changed
+            """Propagate only newly improved states through unary productions."""
+            cell = chart[(start, end)]
+            pending = deque(cell)
+            queued = set(cell)
+            while pending:
+                child_symbol = pending.popleft()
+                queued.discard(child_symbol)
+                values = tuple(cell.get(child_symbol, {}).values())
+                if not values:
+                    continue
+                for rule in self.unary.get(child_symbol, ()):
+                    rule_score = self.grammar_weight * math.log(
+                        max(rule.probability, 1e-12)
+                    )
+                    improved = False
+                    for child in values:
+                        improved = add_derived(
+                            rule.lhs, start, end, child.score + rule_score,
+                            rule.rule_id, head=child, left=child,
+                        ) or improved
+                    if improved and rule.lhs not in queued:
+                        pending.append(rule.lhs)
+                        queued.add(rule.lhs)
 
         for index, word in enumerate(words):
             candidates = (
@@ -717,45 +746,83 @@ class GrammarChartParser:
                     right_cell = chart[(split, end)]
                     if not left_cell or not right_cell:
                         continue
-                    for left_symbol, left_states in tuple(left_cell.items()):
-                        for right_symbol in self.binary_by_left.get(left_symbol, ()):
-                            right_states = right_cell.get(right_symbol)
-                            if not right_states:
-                                continue
-                            rules = self.binary.get((left_symbol, right_symbol), ())
-                            if not rules:
-                                continue
-                            left_values = tuple(left_states.values())
-                            right_values = tuple(right_states.values())
-                            best_left = max(left_values, key=lambda item: item.score)
-                            best_right = max(right_values, key=lambda item: item.score)
-                            for rule in rules:
-                                grammar_score = self.grammar_weight * math.log(
-                                    max(rule.probability, 1e-12)
-                                )
-                                if rule.head_side == "right":
-                                    pairs = ((best_left, right) for right in right_values)
-                                else:
-                                    pairs = ((left, best_right) for left in left_values)
-                                for left, right in pairs:
-                                    item = Alternative(
-                                        new_id(), rule.lhs, start, end,
-                                        left.score + right.score + grammar_score,
-                                        rule.rule_id, split,
-                                        left.alternative_id, right.alternative_id,
-                                        left=left, right=right,
-                                        pos_tag=(
-                                            right.pos_tag
-                                            if rule.head_side == "right"
-                                            else left.pos_tag
-                                        ),
-                                        head_index=(
-                                            right.head_index
-                                            if rule.head_side == "right"
-                                            else left.head_index
-                                        ),
+                    left_cache = {}
+                    right_cache = {}
+
+                    def cached_states(cell, cache, symbol):
+                        result = cache.get(symbol)
+                        if result is None:
+                            values = tuple(cell[symbol].values())
+                            result = (
+                                values,
+                                max(values, key=lambda item: item.score),
+                            )
+                            cache[symbol] = result
+                        return result
+
+                    def combine_pair(left_symbol, right_symbol):
+                        left_states = left_cell.get(left_symbol)
+                        right_states = right_cell.get(right_symbol)
+                        if not left_states or not right_states:
+                            return
+                        rules = self.binary.get((left_symbol, right_symbol), ())
+                        if not rules:
+                            return
+                        left_values, best_left = cached_states(
+                            left_cell, left_cache, left_symbol
+                        )
+                        right_values, best_right = cached_states(
+                            right_cell, right_cache, right_symbol
+                        )
+                        for rule in rules:
+                            grammar_score = self.grammar_weight * math.log(
+                                max(rule.probability, 1e-12)
+                            )
+                            if rule.head_side == "right":
+                                for right in right_values:
+                                    add_derived(
+                                        rule.lhs, start, end,
+                                        best_left.score + right.score + grammar_score,
+                                        rule.rule_id, head=right,
+                                        left=best_left, right=right, split=split,
                                     )
-                                    add_best(item)
+                            else:
+                                for left in left_values:
+                                    add_derived(
+                                        rule.lhs, start, end,
+                                        left.score + best_right.score + grammar_score,
+                                        rule.rule_id, head=left,
+                                        left=left, right=best_right, split=split,
+                                    )
+
+                    # The grammar is sparse but has thousands of distinct
+                    # relation-marked symbols. Traverse whichever index scans
+                    # fewer edges; fall back to active-cell intersection when
+                    # that is cheaper than either adjacency list.
+                    left_scan_cost = sum(
+                        len(self.binary_by_left.get(symbol, ()))
+                        for symbol in left_cell
+                    )
+                    right_scan_cost = sum(
+                        len(self.binary_by_right.get(symbol, ()))
+                        for symbol in right_cell
+                    )
+                    active_pair_cost = len(left_cell) * len(right_cell)
+                    if left_scan_cost <= right_scan_cost and left_scan_cost <= active_pair_cost:
+                        for left_symbol in left_cell:
+                            for right_symbol in self.binary_by_left.get(left_symbol, ()):
+                                if right_symbol in right_cell:
+                                    combine_pair(left_symbol, right_symbol)
+                    elif right_scan_cost <= active_pair_cost:
+                        for right_symbol in right_cell:
+                            for left_symbol in self.binary_by_right.get(right_symbol, ()):
+                                if left_symbol in left_cell:
+                                    combine_pair(left_symbol, right_symbol)
+                    else:
+                        for left_symbol in left_cell:
+                            for right_symbol in right_cell:
+                                if (left_symbol, right_symbol) in self.binary:
+                                    combine_pair(left_symbol, right_symbol)
                 unary_close(start, end)
 
         root_items = []
