@@ -123,7 +123,7 @@ def test_marker_exact_candidates_are_eligible_but_backoff_remains_ineligible():
             document_id=f"doc-{i}", group_id=f"g{i}", candidate_id=f"c{i}",
             roleset="send.01", role="ARG2", support_documents=12, support_count=20,
             match_level="exact_marker", rank=1, is_correct=True,
-        ) for i in range(1, 21)
+        ) for i in range(1, 401)
     ]
     selector = CalibratedPredicateRoleSelectorV1(
         target_precision=0.95, minimum_calibration_examples=20, minimum_calibration_documents=10
