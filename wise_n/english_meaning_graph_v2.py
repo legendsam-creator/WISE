@@ -783,6 +783,7 @@ def build_utterance_meaning_v2(
     generate_indirect_object_candidates: bool = False,
     generate_adverbial_candidates: bool = False,
     generate_bare_xcomp_candidates: bool = False,
+    require_clause_frame_support: bool = False,
     use_marker_conditioned_role_frames: bool = False,
     predicate_rolesets: dict[int, str] | None = None,
 ) -> UtteranceMeaning:
@@ -828,6 +829,8 @@ def build_utterance_meaning_v2(
         raise TypeError("generate_adverbial_candidates must be a boolean")
     if not isinstance(generate_bare_xcomp_candidates, bool):
         raise TypeError("generate_bare_xcomp_candidates must be a boolean")
+    if not isinstance(require_clause_frame_support, bool):
+        raise TypeError("require_clause_frame_support must be a boolean")
     if not isinstance(use_marker_conditioned_role_frames, bool):
         raise TypeError("use_marker_conditioned_role_frames must be a boolean")
     if predicate_rolesets is not None:
@@ -847,6 +850,7 @@ def build_utterance_meaning_v2(
             generate_indirect_object_candidates=generate_indirect_object_candidates,
             generate_adverbial_candidates=generate_adverbial_candidates,
             generate_bare_xcomp_candidates=generate_bare_xcomp_candidates,
+            require_clause_frame_support=require_clause_frame_support,
         )
     elif expand_argument_candidates:
         analysis = analyzer.analyze(
@@ -854,12 +858,14 @@ def build_utterance_meaning_v2(
             generate_indirect_object_candidates=generate_indirect_object_candidates,
             generate_adverbial_candidates=generate_adverbial_candidates,
             generate_bare_xcomp_candidates=generate_bare_xcomp_candidates,
+            require_clause_frame_support=require_clause_frame_support,
         )
     else:
         analysis = analyzer.analyze(
             text, generate_indirect_object_candidates=generate_indirect_object_candidates,
             generate_adverbial_candidates=generate_adverbial_candidates,
             generate_bare_xcomp_candidates=generate_bare_xcomp_candidates,
+            require_clause_frame_support=require_clause_frame_support,
         )
     tokens = analysis.tokens
     token_by_index = {item.index: item for item in tokens}
