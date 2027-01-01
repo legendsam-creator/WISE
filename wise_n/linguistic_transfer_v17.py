@@ -393,7 +393,7 @@ class EnglishLinguisticTransfer:
                 self.verb_occurrences[verb_lemma] += 1
                 for child in children_by_head.get(head.token_id, ()):
                     relation = child.deprel.split(":", 1)[0]
-                    if relation not in {"nsubj", "obj", "obl"}:
+                    if relation not in {"nsubj", "obj", "iobj", "obl"}:
                         continue
                     self.verb_relation_counts[(verb_lemma, relation)] += 1
                     self.verb_relation_child_pos_counts[
@@ -535,6 +535,7 @@ class EnglishLinguisticTransfer:
         *,
         expand_candidate_arguments: bool = False,
         max_candidates_per_relation: int | None = None,
+        generate_indirect_object_candidates: bool = False,
     ) -> tuple[ArgumentHypothesis, ...]:
         """Infer arguments within bounded clause spans, not a flat token window.
 
@@ -544,6 +545,8 @@ class EnglishLinguisticTransfer:
         """
         if not isinstance(expand_candidate_arguments, bool):
             raise TypeError("expand_candidate_arguments must be a boolean")
+        if not isinstance(generate_indirect_object_candidates, bool):
+            raise TypeError("generate_indirect_object_candidates must be a boolean")
         if max_candidates_per_relation is not None and (
             isinstance(max_candidates_per_relation, bool)
             or not isinstance(max_candidates_per_relation, int)
@@ -901,6 +904,26 @@ class EnglishLinguisticTransfer:
                 selected_objects = (
                     object_candidates[:candidate_limit]
                 )
+                if generate_indirect_object_candidates and len(object_candidates) >= 2:
+                    # Keep a recipient-like first nominal only when UD training
+                    # independently supports this predicate's iobj frame.
+                    iobj_support = self.verb_relation_counts.get(
+                        (normalize_lemma(verb.lemma), "iobj"), 0
+                    )
+                    if iobj_support >= 2:
+                        first_object = min(object_candidates, key=lambda item: item[1].index)
+                        iobj_score, iobj_source = self._ud_argument_adjustment(
+                            verb.lemma, "iobj", first_object[1].upos
+                        )
+                        confidence = min(
+                            0.95, first_object[0] + iobj_score
+                            + self._verb_frame_adjustment(verb.lemma, "iobj"),
+                        )
+                        if confidence >= 0.42:
+                            arguments[(verb_index, first_object[1].index, "iobj")] = ArgumentHypothesis(
+                                verb_index, first_object[1].index, "iobj", confidence,
+                                iobj_source if iobj_score else "ud_double_object_frame",
+                            )
                 for object_score, object_token, object_source in selected_objects:
                     confidence = min(
                         0.95,
@@ -1808,6 +1831,7 @@ class EnglishLinguisticTransfer:
         *,
         expand_argument_candidates: bool = False,
         max_argument_candidates_per_relation: int | None = None,
+        generate_indirect_object_candidates: bool = False,
     ) -> LinguisticTransferAnalysis:
         if not isinstance(text, str):
             raise TypeError("text must be a string")
@@ -1845,6 +1869,7 @@ class EnglishLinguisticTransfer:
             tokens,
             expand_candidate_arguments=expand_argument_candidates,
             max_candidates_per_relation=max_argument_candidates_per_relation,
+            generate_indirect_object_candidates=generate_indirect_object_candidates,
         )
         features: set[str] = set()
         word_tokens = [token for token in tokens if token.upos != "PUNCT"]
