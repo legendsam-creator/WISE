@@ -171,6 +171,7 @@ class EnglishLinguisticTransfer:
         self.verb_relation_child_pos_counts: Counter[tuple[str, str, str]] = Counter()
         self.verb_oblique_marker_counts: Counter[tuple[str, str]] = Counter()
         self.verb_oblique_marker_totals: Counter[str] = Counter()
+        self.verb_oblique_marker_context_counts: Counter[tuple[str, str, str]] = Counter()
         # Global case-marker attachment preferences learned from UD training:
         # marker -> POS of the governor of the marked nominal.
         self.case_marker_governor_pos_counts: Counter[tuple[str, str]] = Counter()
@@ -229,6 +230,9 @@ class EnglishLinguisticTransfer:
             ),
             "verb_oblique_marker_totals": counter_rows(
                 self.verb_oblique_marker_totals
+            ),
+            "verb_oblique_marker_context_counts": counter_rows(
+                self.verb_oblique_marker_context_counts
             ),
             "case_marker_governor_pos_counts": counter_rows(
                 self.case_marker_governor_pos_counts
@@ -375,6 +379,10 @@ class EnglishLinguisticTransfer:
         analyzer.verb_oblique_marker_totals = read_counter_rows(
             "verb_oblique_marker_totals", 1
         )
+        analyzer.verb_oblique_marker_context_counts = (
+            read_counter_rows("verb_oblique_marker_context_counts", 3)
+            if "verb_oblique_marker_context_counts" in payload else Counter()
+        )
         # Backward-compatible: older compact exports predate marker priors.
         analyzer.case_marker_governor_pos_counts = (
             read_counter_rows("case_marker_governor_pos_counts", 2)
@@ -421,10 +429,23 @@ class EnglishLinguisticTransfer:
                     ] += 1
                     if relation == "obl":
                         self.verb_oblique_marker_totals[verb_lemma] += 1
+                        direct_objects = [
+                            candidate for candidate in children_by_head.get(head.token_id, ())
+                            if candidate.deprel.split(":", 1)[0] == "obj"
+                        ]
+                        pp_context = (
+                            "post_object"
+                            if any(candidate.token_id < child.token_id for candidate in direct_objects)
+                            else "pre_object" if direct_objects else "no_object"
+                        )
                         for marker in children_by_head.get(child.token_id, ()):
                             if marker.deprel.split(":", 1)[0] == "case":
+                                normalized_marker = normalize_lemma(marker.lemma)
                                 self.verb_oblique_marker_counts[
-                                    (verb_lemma, normalize_lemma(marker.lemma))
+                                    (verb_lemma, normalized_marker)
+                                ] += 1
+                                self.verb_oblique_marker_context_counts[
+                                    (verb_lemma, normalized_marker, pp_context)
                                 ] += 1
             for marker in sentence.tokens:
                 if marker.deprel.split(":", 1)[0] != "case" or not marker.head:
@@ -1137,6 +1158,11 @@ class EnglishLinguisticTransfer:
                             marker, pp_context
                         )
                     )
+                    context_marker_support = (
+                        self.verb_oblique_marker_context_counts.get(
+                            (verb_lemma, marker, pp_context), 0
+                        )
+                    )
                     has_contextual_nominal_marker_bias = (
                         context_observations >= 8 and context_adjustment < 0
                     )
@@ -1195,7 +1221,7 @@ class EnglishLinguisticTransfer:
                     ambiguous_object_adjacent_pp = (
                         obj is not None
                         and (
-                            marker_support < 2
+                            context_marker_support < 2
                             or (
                                 has_contextual_nominal_marker_bias
                                 and predicate_marker_share < 0.20
