@@ -245,7 +245,8 @@ def main():
     cli.add_argument("--report", required=True)
     cli.add_argument("--top-k", type=int, default=4)
     cli.add_argument("--max-chart-items", type=int, default=20000)
-    cli.add_argument("--max-tokens", type=int, default=80)\n    cli.add_argument("--max-training-documents", type=int, default=None,\n                     help="stable hash-selected document subset; exploratory only")
+    cli.add_argument("--max-tokens", type=int, default=80)
+    cli.add_argument("--max-training-documents", type=int, default=None,\n                     help="stable hash-selected document subset; exploratory only")
     cli.add_argument(
         "--parser-mode", choices=("bounded_forest", "exact_viterbi"),
         default="bounded_forest",
