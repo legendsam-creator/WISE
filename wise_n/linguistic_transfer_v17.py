@@ -1132,6 +1132,9 @@ class EnglishLinguisticTransfer:
                             marker, pp_context
                         )
                     )
+                    has_contextual_nominal_marker_bias = (
+                        context_observations >= 8 and context_adjustment < 0
+                    )
                     if context_observations >= 8:
                         marker_adjustment = context_adjustment
                         marker_source = context_source
@@ -1188,6 +1191,10 @@ class EnglishLinguisticTransfer:
                         obj is not None
                         and (
                             marker_support < 2
+                            or (
+                                has_contextual_nominal_marker_bias
+                                and predicate_marker_share < 0.20
+                            )
                             or (
                                 marker_total >= 8
                                 and marker_verb_share <= 0.15
