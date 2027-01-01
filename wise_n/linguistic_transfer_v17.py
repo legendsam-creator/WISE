@@ -595,11 +595,21 @@ class EnglishLinguisticTransfer:
 
             is_connector = token.upos in {"CCONJ", "SCONJ"}
             is_relative = surface in {"who", "whom", "whose", "which", "that"}
+            # Infinitival markers may be followed by an auxiliary chain
+            # ("to be inspected", "to have been repaired") before the lexical
+            # predicate. Accept only AUX/ADV material between "to" and the
+            # first lexical verb; do not jump across a nominal or conjunction.
             is_infinitive = (
                 token.upos == "ADP"
                 and surface == "to"
-                and index + 1 < len(tokens)
-                and tokens[index + 1].upos == "VERB"
+                and any(
+                    tokens[candidate].upos == "VERB"
+                    and all(
+                        tokens[between].upos in {"AUX", "ADV"}
+                        for between in range(index + 1, candidate)
+                    )
+                    for candidate in range(index + 1, min(len(tokens), index + 6))
+                )
             )
             if not (is_connector or is_relative or is_infinitive):
                 continue
