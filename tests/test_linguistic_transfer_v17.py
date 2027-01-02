@@ -1304,3 +1304,21 @@ def test_nominal_marker_pattern_transfers_from_non_object_noun_head():
         item.relation == "obl" and item.marker == "with"
         for item in result.arguments
     )
+
+
+
+def test_consecutive_adpositions_form_a_composite_case_marker():
+    multiword_oblique = _sentence([
+        ("researchers", "researcher", "NOUN", "Number=Plur", 2, "nsubj"),
+        ("moved", "move", "VERB", "VerbForm=Fin", 0, "root"),
+        ("out", "out", "ADP", "_", 5, "case"),
+        ("of", "of", "ADP", "_", 5, "case"),
+        ("cities", "city", "NOUN", "Number=Plur", 2, "obl"),
+    ])
+    analyzer = EnglishLinguisticTransfer().fit([multiword_oblique] * 8)
+    assert analyzer.verb_oblique_marker_counts[("move", "of+out")] == 8
+    result = analyzer.analyze("Technicians moved out of towns.")
+    assert any(
+        item.relation == "obl" and item.marker == "of+out"
+        for item in result.arguments
+    )
