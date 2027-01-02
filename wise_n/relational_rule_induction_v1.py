@@ -14,6 +14,33 @@ from typing import Mapping
 from .world import World
 
 
+def _world_index(world: World):
+    by_id = {node.node_id: node for node in world.nodes}
+    adjacency: dict[str, dict[str, set[str]]] = {}
+    for edge in world.edges:
+        adjacency.setdefault(edge.source, {}).setdefault(edge.relation, set()).add(edge.target)
+    return by_id, adjacency
+
+
+def _matches_index(feature: "RelationalFeature", node_id: str, by_id, adjacency) -> bool:
+    if node_id not in by_id:
+        return False
+    frontier = {node_id}
+    for relation in feature.path:
+        next_frontier = set()
+        for current in frontier:
+            next_frontier.update(adjacency.get(current, {}).get(relation, ()))
+        frontier = next_frontier
+        if not frontier:
+            return False
+    return any(
+        (target := by_id.get(candidate)) is not None
+        and target.kind == feature.target_type
+        and feature.target_attribute in target.attributes
+        for candidate in frontier
+    )
+
+
 @dataclass(frozen=True, order=True)
 class RelationalFeature:
     path: tuple[str, ...]
@@ -21,24 +48,8 @@ class RelationalFeature:
     target_attribute: str
 
     def matches(self, world: World, node_id: str) -> bool:
-        by_id = {node.node_id: node for node in world.nodes}
-        root = by_id.get(node_id)
-        if root is None:
-            return False
-        frontier = {node_id}
-        for relation in self.path:
-            frontier = {
-                edge.target for edge in world.edges
-                if edge.source in frontier and edge.relation == relation
-            }
-            if not frontier:
-                return False
-        return any(
-            (target := by_id.get(candidate)) is not None
-            and target.kind == self.target_type
-            and self.target_attribute in target.attributes
-            for candidate in frontier
-        )
+        by_id, adjacency = _world_index(world)
+        return _matches_index(self, node_id, by_id, adjacency)
 
 
 @dataclass(frozen=True)
@@ -46,8 +57,12 @@ class LearnedConjunction:
     features: tuple[RelationalFeature, ...]
 
     def matches(self, world: World, node_id: str) -> bool:
-        return bool(self.features) and all(
-            feature.matches(world, node_id) for feature in self.features
+        if not self.features:
+            return False
+        by_id, adjacency = _world_index(world)
+        return all(
+            _matches_index(feature, node_id, by_id, adjacency)
+            for feature in self.features
         )
 
 
@@ -80,6 +95,8 @@ def _observed_paths(world: World, max_depth: int, max_features: int):
         adjacency.setdefault(edge.source, []).append((edge.relation, edge.target))
     paths: set[tuple[str, ...]] = {()}
     frontier = {(node.node_id, ()) for node in world.nodes}
+    state_budget = max_features * 10
+    visited_states = 0
     for _ in range(max_depth):
         next_frontier = set()
         for node_id, path in frontier:
@@ -87,7 +104,8 @@ def _observed_paths(world: World, max_depth: int, max_features: int):
                 next_path = path + (relation,)
                 paths.add(next_path)
                 next_frontier.add((target, next_path))
-                if len(paths) > max_features:
+                visited_states += 1
+                if len(paths) > max_features or visited_states > state_budget:
                     return None
         frontier = next_frontier
     return tuple(sorted(paths))
@@ -123,6 +141,7 @@ def learn_conjunction(
     if max_path_depth < 0 or max_features < 1 or max_candidates < 1:
         raise ValueError("max_path_depth must be non-negative; other limits must be positive")
 
+    by_id, adjacency = _world_index(world)
     paths = _observed_paths(world, max_path_depth, max_features)
     if paths is None:
         return RuleLearningResult(
@@ -145,10 +164,11 @@ def learn_conjunction(
                     )
                 explored += 1
                 feature = RelationalFeature(path, target_type, attribute)
-                if all(feature.matches(world, node_id) for node_id in positives):
+                if all(_matches_index(feature, node_id, by_id, adjacency)
+                       for node_id in positives):
                     excluded = tuple(
                         node_id for node_id in negatives
-                        if not feature.matches(world, node_id)
+                        if not _matches_index(feature, node_id, by_id, adjacency)
                     )
                     if excluded:
                         features.append((feature, frozenset(excluded)))
