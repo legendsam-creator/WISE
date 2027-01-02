@@ -189,3 +189,43 @@ def test_learned_conjunction_rejects_invalid_structure():
         LearnedConjunction("", "secure", ())
     with pytest.raises(TypeError, match="tuple of RelationalFeature"):
         LearnedConjunction("lab", "secure", [RelationalFeature((), "lab", "secure")])
+
+
+
+def test_multihop_learned_rule_exports_and_verifies_through_symbolic_rule_executor():
+    world = World(
+        nodes=(
+            Node("lab-a", "lab", frozenset({"secure"})),
+            Node("lab-b", "lab", frozenset({"secure"})),
+            Node("lab-c", "lab", frozenset({"secure"})),
+            Node("bridge-a", "bridge", frozenset({"open"})),
+            Node("bridge-b", "bridge", frozenset({"open"})),
+            Node("bridge-c", "bridge", frozenset({"open"})),
+            Node("sensor-a", "sensor", frozenset({"active"})),
+            Node("sensor-b", "sensor", frozenset({"offline"})),
+            Node("sensor-c", "sensor", frozenset({"active"})),
+        ),
+        edges=(
+            Edge("lab-a", "has_bridge", "bridge-a"),
+            Edge("bridge-a", "connected_to", "sensor-a"),
+            Edge("lab-b", "has_bridge", "bridge-b"),
+            Edge("bridge-b", "connected_to", "sensor-b"),
+            Edge("lab-c", "has_bridge", "bridge-c"),
+            Edge("bridge-c", "connected_to", "sensor-c"),
+        ),
+    )
+    learned = learn_conjunction(
+        world,
+        {"lab-a": True, "lab-b": False, "lab-c": True},
+        max_path_depth=2,
+    )
+    assert learned.status == "found"
+    assert learned.rule is not None
+    assert any(len(feature.path) == 2 for feature in learned.rule.features)
+    frame = learned.rule.to_semantic_frame(
+        name="labs-with-active-sensors-through-bridges",
+        source="multihop-relational-induction-test",
+    )
+    receipt = WorldTaskExecutor().execute(frame, world)
+    assert receipt.verified
+    assert receipt.answer == ["lab-a", "lab-c"]
