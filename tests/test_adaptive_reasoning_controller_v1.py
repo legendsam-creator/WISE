@@ -76,7 +76,7 @@ def test_non_executable_classification_frame_is_never_routed():
             "label": "query",
             "score": 0.9,
             "margin": 0.5,
-            "status": "selected",
+            "status": "accepted",
         },
         source="test",
     )
