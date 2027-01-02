@@ -110,7 +110,7 @@ Confirm branch/commit and working tree before edits. Inventory architecture, ope
 Fix/retest the immediate repair queue. Define versioned meaning-graph and engine interfaces. Add property-based and metamorphic tests. Keep unsupported interpretations non-executable.
 
 ### Phase 2 — Parallel prototypes
-Build vector-symbolic memory, non-neural reasoning/program-induction, hybrid controller and evidence-carrying meaning graph prototypes. Compare against existing WISE routes using matched tests.
+Build vector-symbolic memory, non-neural reasoning/program-induction, relational rule induction, hybrid controller and evidence-carrying meaning graph prototypes. Compare against existing WISE routes using matched tests and held-out graph/task benchmarks.
 
 ### Phase 3 — Learning and generalisation
 Add active learning, counterexample generation, teacher-assisted annotation with independent validation, distillation and continual learning. Expand natural-language and cross-domain held-out evaluations. Add causal and planning tasks.
