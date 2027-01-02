@@ -176,3 +176,21 @@ def test_candidates_are_adapted_from_meaning_mentions_without_selection():
         ("bank-a", SENSE_A), ("bank-b", SENSE_B),
     ]
     assert candidates[0].evidence_ids == ("ev-a",)
+
+def test_index_fit_streams_document_order_and_rejects_unsorted_input():
+    ordered = (
+        _example("a1", SENSE_A),
+        _example("a2", SENSE_A),
+        _example("b1", SENSE_B),
+    )
+    index = ContextRelationIndex().fit(iter(ordered))
+    assert len(index.training_documents) == 3
+    # The unused per-term provenance list was the largest avoidable duplicate
+    # allocation in the original implementation.
+    assert not hasattr(index, "_term_refs")
+
+    with pytest.raises(ValueError, match="ordered by genre and document_id"):
+        ContextRelationIndex().fit(iter((
+            _example("b1", SENSE_B),
+            _example("a1", SENSE_A),
+        )))
