@@ -25,6 +25,8 @@ from wise_n.neural_semantic_role_span_v1 import (
 def score_rows(model, tokenizer, rows, device, max_span_tokens, max_length, negative_ratio):
     no_role_id = model.role_labels.index(NO_ROLE)
     records = []
+    raw_predicted = set()
+    corrected_predicted = set()
     gold = set()
     confusion_raw = Counter()
     confusion_corrected = Counter()
@@ -75,10 +77,9 @@ def score_rows(model, tokenizer, rows, device, max_span_tokens, max_length, nega
                     confusion_raw[(target, raw_role)] += 1
                     confusion_corrected[(target, corr_role)] += 1
                     if raw_role != NO_ROLE:
-                        records.append({
-                            "key": (row.document_id, predicate.token_index, raw_role, *span),
-                            "margin": float((logits[len(records) * 0] if False else 0.0)),
-                        })
+                        raw_predicted.add((row.document_id, predicate.token_index, raw_role, *span))
+                    if corr_role != NO_ROLE:
+                        corrected_predicted.add((row.document_id, predicate.token_index, corr_role, *span))
                 for span, row_logits in zip(spans, corrected):
                     target = labels.get(span, NO_ROLE)
                     best_non_no = max(
@@ -95,7 +96,7 @@ def score_rows(model, tokenizer, rows, device, max_span_tokens, max_length, nega
                 for span, role in labels.items():
                     gold.add((row.document_id, predicate.token_index, role, *span))
 
-    return records, gold, confusion_raw, confusion_corrected
+    return records, gold, raw_predicted, corrected_predicted, confusion_raw, confusion_corrected
 
 
 def metrics(predicted, gold):
@@ -138,16 +139,11 @@ def main():
     if train_docs & validation_docs:
         raise RuntimeError("document overlap between train and validation")
 
-    records, gold, confusion_raw, confusion_corrected = score_rows(
+    records, gold, raw_predicted, corrected_predicted, confusion_raw, confusion_corrected = score_rows(
         model, tokenizer, validation, device,
         int(checkpoint["max_span_tokens"]), int(checkpoint["max_length"]),
         args.negative_ratio,
     )
-    raw_predicted = set()
-    for record in records:
-        # Reconstructing raw predictions is handled by the baseline confusion counts below.
-        pass
-
     thresholds = []
     threshold = args.threshold_min
     while threshold <= args.threshold_max + 1e-9:
@@ -168,6 +164,8 @@ def main():
         "source_parse_failures": parse_failures,
         "correction": "NO_ROLE logit adjusted by -log(negative_keep_probability)",
         "negative_sampling_ratio": args.negative_ratio,
+        "raw_argmax_metrics": metrics(raw_predicted, gold),
+        "prior_corrected_argmax_metrics": metrics(corrected_predicted, gold),
         "raw_argmax_confusion": {f"{a}->{b}": n for (a, b), n in sorted(confusion_raw.items())},
         "prior_corrected_argmax_confusion": {
             f"{a}->{b}": n for (a, b), n in sorted(confusion_corrected.items())
