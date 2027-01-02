@@ -1219,11 +1219,6 @@ class EnglishLinguisticTransfer:
                         "post_object" if object_context_nominal is not None
                         else "no_object"
                     )
-                    predicate_context_support = (
-                        self.verb_oblique_marker_context_counts.get(
-                            (verb_lemma, marker, pp_context), 0
-                        )
-                    )
                     context_adjustment, context_source, context_observations = (
                         self._case_marker_context_attachment_adjustment(
                             marker, pp_context
@@ -1246,10 +1241,6 @@ class EnglishLinguisticTransfer:
                     if marker_support >= 2:
                         adjustment += min(
                             0.08, 0.02 + log(1.0 + marker_support) / 60.0
-                        )
-                    if predicate_context_support >= 2:
-                        adjustment += min(
-                            0.04, 0.015 + log(1.0 + predicate_context_support) / 100.0
                         )
                     # A post-object PP is structurally ambiguous: it may
                     # modify the object NP rather than the predicate. Do not
