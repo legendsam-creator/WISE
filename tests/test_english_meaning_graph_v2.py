@@ -929,8 +929,14 @@ def test_hybrid_semantic_adapter_connects_contextual_wsd_to_reasoning_feedback()
         item.kind == "semcor_contextual_sense_candidate"
         for item in result.final_meaning.evidence
     )
+    evidence_by_id = {
+        item.evidence_id: item for item in result.final_meaning.evidence
+    }
     assert any(
-        candidate.kind == "semcor_contextual_sense_candidate"
+        any(
+            evidence_by_id[evidence_id].kind == "semcor_contextual_sense_candidate"
+            for evidence_id in candidate.evidence_ids
+        )
         for mention in result.final_meaning.mentions
         for candidate in mention.candidates
     )
