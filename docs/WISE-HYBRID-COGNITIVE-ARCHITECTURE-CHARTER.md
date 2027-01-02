@@ -73,7 +73,7 @@ The 2 GiB budget must include OS/background services, WISE process memory, activ
 
 - **Language:** morphology, WSD, syntax, semantic roles, discourse and open-domain meaning.
 - **Learning:** concept induction, relation discovery, bounded relational rule induction, operator learning, active learning, continual learning and counterexample-driven refinement.
-- **Non-neural program learning:** bounded expression synthesis with CEGIS and relational conjunction induction; require held-out graph/task validation and compare against simple baselines.
+- **Non-neural program learning:** bounded expression synthesis with CEGIS and relational conjunction induction; require held-out graph/task validation and compare against simple baselines. Keep the finite DSL explicit, never execute generated source, and report candidate budgets, counterexamples and truncation.
 - **Reasoning:** logic, mathematics, causal reasoning, planning, theorem proving and program synthesis.
 - **Neural:** compact encoders, specialized models, distillation, quantization and calibration.
 - **Memory:** knowledge graph, episodic/procedural memory, retrieval, contradiction tracking and provenance.
