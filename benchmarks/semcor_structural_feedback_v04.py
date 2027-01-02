@@ -369,38 +369,67 @@ def _document_group_summary(examples, rankings, temperature):
     }
 
 
-def _select_weight(dev, baseline, index, graph) -> float:
-    """Select feedback strength by calibrated development quality, not accuracy alone.
-
-    Every candidate weight gets its own temperature fitted on development data.
-    Selection prioritizes proper scoring rules (NLL, then Brier), then ECE,
-    with accuracy/MRR as tie-breakers. The frozen test split is never consulted.
-    """
-    best = None
+def _weight_sweep(dev, baseline, index, graph) -> list[dict]:
+    """Measure every development-only feedback weight and its ranking impact."""
+    if len(dev) != len(baseline):
+        raise ValueError("development examples and baseline rankings must align")
+    rows = []
     for weight in (0.0, 0.0125, 0.025, 0.05, 0.075, 0.1, 0.15, 0.2, 0.35, 0.5):
         ranked = _hybrid_predictions(dev, baseline, index, weight=weight)
         temperature = _fit_temperature(dev, ranked)
         metrics = _metrics(dev, ranked, graph, temperature)
+        changed_top1 = 0
+        changed_order = 0
+        for base_row, hybrid_row in zip(baseline, ranked):
+            base_ids = tuple(item[0] for item in base_row)
+            hybrid_ids = tuple(item[0] for item in hybrid_row)
+            if (base_ids[0] if base_ids else None) != (hybrid_ids[0] if hybrid_ids else None):
+                changed_top1 += 1
+            if base_ids != hybrid_ids:
+                changed_order += 1
+        rows.append({
+            "weight": weight,
+            "temperature": temperature,
+            "top1_changed_examples": changed_top1,
+            "top1_changed_fraction": changed_top1 / len(dev) if dev else 0.0,
+            "ranking_changed_examples": changed_order,
+            "ranking_changed_fraction": changed_order / len(dev) if dev else 0.0,
+            "metrics": metrics,
+        })
+    return rows
 
-        def lower(name):
-            value = metrics.get(name)
-            return float(value) if value is not None else float("inf")
 
-        def higher(name):
-            value = metrics.get(name)
-            return float(value) if value is not None else float("-inf")
+def _select_weight_from_sweep(sweep: Sequence[dict]) -> float:
+    """Select by development proper scores; prefer the least intervention on ties."""
+    if not sweep:
+        return 0.0
 
-        key = (
-            -lower("negative_log_likelihood_answered"),
-            -lower("top1_brier_answered"),
-            -lower("expected_calibration_error_answered"),
-            higher("top1_accuracy_all_examples"),
-            higher("mean_reciprocal_rank_all_examples"),
+    def lower(metrics, name):
+        value = metrics.get(name)
+        return float(value) if value is not None else float("inf")
+
+    def higher(metrics, name):
+        value = metrics.get(name)
+        return float(value) if value is not None else float("-inf")
+
+    def key(row):
+        metrics = row["metrics"]
+        weight = float(row["weight"])
+        return (
+            -lower(metrics, "negative_log_likelihood_answered"),
+            -lower(metrics, "top1_brier_answered"),
+            -lower(metrics, "expected_calibration_error_answered"),
+            higher(metrics, "top1_accuracy_all_examples"),
+            higher(metrics, "mean_reciprocal_rank_all_examples"),
             -weight,
         )
-        if best is None or key > best[0]:
-            best = (key, weight)
-    return best[1] if best is not None else 0.0
+
+    return float(max(sweep, key=key)["weight"])
+
+
+def _select_weight(dev, baseline, index, graph) -> float:
+    """Compatibility wrapper around the auditable development weight sweep."""
+    return _select_weight_from_sweep(_weight_sweep(dev, baseline, index, graph))
 
 
 def _cluster_bootstrap_accuracy_delta(examples, baseline, hybrid, *, seed=20270102, replicates=1000):
@@ -473,7 +502,8 @@ def evaluate(semcor_root: Path, wordnet_path: Path) -> dict:
         raise ValueError("context relation index did not use exactly the training documents")
 
     dev_baseline = _base_predictions(model, splits["dev"], graph)
-    selected_weight = _select_weight(splits["dev"], dev_baseline, index, graph)
+    weight_sweep = _weight_sweep(splits["dev"], dev_baseline, index, graph)
+    selected_weight = _select_weight_from_sweep(weight_sweep)
     dev_hybrid = _hybrid_predictions(
         splits["dev"], dev_baseline, index, weight=selected_weight
     )
@@ -545,6 +575,7 @@ def evaluate(semcor_root: Path, wordnet_path: Path) -> dict:
         "training": fit_stats,
         "model_selection": {
             "feedback_weight_selected_on_development_only": selected_weight,
+            "feedback_weight_sweep_on_development_only": weight_sweep,
             "selection_objective": [
                 "development negative log-likelihood (minimize)",
                 "development top-1 Brier score (minimize)",
