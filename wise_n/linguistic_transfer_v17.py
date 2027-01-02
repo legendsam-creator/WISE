@@ -716,6 +716,8 @@ class EnglishLinguisticTransfer:
             # verb as ccomp. If its learned object is missing, the pronoun
             # can represent the relative gap. Unresolved nominal complements
             # remain unlinked rather than being forced into either class.
+            # The regression fixture records token/frame diagnostics if this
+            # evidence-gated relative-gap hypothesis does not fire.
             that_relative_gap = (
                 surface == "that"
                 and prior_is_nominal
