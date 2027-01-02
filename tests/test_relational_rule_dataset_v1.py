@@ -60,6 +60,7 @@ def test_external_dataset_evaluation_reports_provenance_coverage_and_metrics():
 def test_dataset_loader_rejects_train_test_entity_overlap():
     value = dataset_fixture()
     value["tasks"][0]["test_world"]["nodes"][0]["id"] = "train-lab-positive"
+    value["tasks"][0]["test_world"]["edges"][0]["source"] = "train-lab-positive"
     with pytest.raises(ValueError, match="IDs overlap"):
         validate_dataset(value)
 
