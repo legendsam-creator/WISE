@@ -164,3 +164,8 @@ The first follow-on prototypes have been added without replacing existing WISE s
 ## 14. Counterexample-guided program induction
 
 The bounded scalar synthesizer now includes a CEGIS loop. A caller-supplied verifier can reject a candidate with a new input/output counterexample; WISE then constrains the next synthesis round with that example. Candidate search across rounds shares a total budget, and repeated counterexample inputs are rejected to prevent non-progress. A result is verified only relative to the supplied verifier, not a formal proof unless that verifier provides one. The new CEGIS tests require a fresh full-suite run before this extension is considered validated.
+
+
+## 15. Neural SRL checkpoint selection
+
+The training script now tracks validation exact predicate-role-span F1 and saves a checkpoint only when the score strictly improves. Ties preserve the earlier epoch. Checkpoints are written atomically, store CPU weights plus role-label and selection metadata, and the final validation report is computed after reloading the selected best checkpoint. The reserved test partition remains excluded from training and checkpoint selection. The metric tracker has separate unit tests. This change requires the next complete suite run; actual training still depends on the licensed MASC-CONLL archive being available.
