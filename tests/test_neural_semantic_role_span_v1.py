@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 
 from wise_n.neural_semantic_role_span_v1 import (
-    NO_ROLE, candidate_spans, labels_for_predicate, make_role_vocabulary, sentence_training_examples,
+    NO_ROLE, PredicateConditionedSpanScorer, candidate_spans, labels_for_predicate, make_role_vocabulary, sentence_training_examples,
 )
 
 
@@ -87,3 +87,54 @@ def test_every_training_gold_span_is_in_the_shared_candidate_set():
     assert all(span in set(candidate_spans(
         len(row.tokens), predicate_index, max_span_tokens=5
     )) for predicate_index, span, _label in examples)
+
+
+
+def test_vectorized_span_pooling_matches_reference_and_backpropagates():
+    import pytest
+    torch = pytest.importorskip("torch")
+
+    class ReturnFeatures(torch.nn.Module):
+        def forward(self, values):
+            return values
+
+    scorer = PredicateConditionedSpanScorer(
+        torch.nn.Linear(4, 4), hidden_size=4,
+        role_labels=("A0",), width_dim=3,
+    )
+    scorer.classifier = ReturnFeatures()
+    states = torch.arange(20, dtype=torch.float32).reshape(5, 4).requires_grad_()
+    spans = [(0, 0), (2, 3), (0, 4)]
+
+    features = scorer.score_spans(states, predicate_index=1, spans=spans)
+    pooled = features[:, 12:16]
+    expected = torch.stack([
+        states[start:end + 1].mean(dim=0) for start, end in spans
+    ])
+    torch.testing.assert_close(pooled, expected)
+    features.sum().backward()
+    assert states.grad is not None
+    assert torch.isfinite(states.grad).all()
+
+
+def test_checkpoint_rejects_role_label_reordering_before_loading_weights():
+    import pytest
+    torch = pytest.importorskip("torch")
+
+    source = PredicateConditionedSpanScorer(
+        torch.nn.Linear(4, 4), hidden_size=4,
+        role_labels=("A0", NO_ROLE),
+    )
+    target = PredicateConditionedSpanScorer(
+        torch.nn.Linear(4, 4), hidden_size=4,
+        role_labels=(NO_ROLE, "A0"),
+    )
+    before = {
+        key: value.detach().clone()
+        for key, value in target.classifier.state_dict().items()
+    }
+    with pytest.raises(ValueError, match="role-label ordering"):
+        target.load_state_dict(source.state_dict())
+    after = target.classifier.state_dict()
+    for key in before:
+        torch.testing.assert_close(after[key], before[key])
