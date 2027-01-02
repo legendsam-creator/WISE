@@ -406,6 +406,20 @@ def test_that_clause_distinguishes_relative_object_gap_from_content_complement()
             ("repaired", "repair", "VERB", "VerbForm=Past", 0, "root"),
             ("devices", "device", "NOUN", "Number=Plur", 2, "obj"),
         ]),
+        _sentence([
+            ("managers", "manager", "NOUN", "Number=Plur", 2, "nsubj"),
+            ("believe", "believe", "VERB", "VerbForm=Fin", 0, "root"),
+            ("engineers", "engineer", "NOUN", "Number=Plur", 4, "nsubj"),
+            ("repair", "repair", "VERB", "VerbForm=Fin", 2, "ccomp"),
+            ("engines", "engine", "NOUN", "Number=Plur", 4, "obj"),
+        ]),
+        _sentence([
+            ("workers", "worker", "NOUN", "Number=Plur", 2, "nsubj"),
+            ("believe", "believe", "VERB", "VerbForm=Fin", 0, "root"),
+            ("technicians", "technician", "NOUN", "Number=Plur", 4, "nsubj"),
+            ("repair", "repair", "VERB", "VerbForm=Fin", 2, "ccomp"),
+            ("machines", "machine", "NOUN", "Number=Plur", 4, "obj"),
+        ]),
     ]
     analyzer = EnglishLinguisticTransfer().fit(training)
 
