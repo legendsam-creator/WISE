@@ -7,7 +7,7 @@ source. A discovered expression is a hypothesis, not a trusted procedure.
 from __future__ import annotations
 from dataclasses import dataclass
 import math
-from typing import Mapping, Sequence
+from typing import Callable, Mapping, Sequence
 
 Scalar = str | int | float | bool | None
 
@@ -203,6 +203,107 @@ def synthesize(
 
     solutions.sort(key=lambda item: (item.size, item.depth, _render(item)))
     return SynthesisResult(tuple(solutions[:max_solutions]), explored, truncated, max_depth)
+
+
+@dataclass(frozen=True)
+class CEGISResult:
+    """Counterexample-guided synthesis outcome; verified means verifier returned no counterexample."""
+
+    solution: Expression | None
+    counterexamples: tuple[SynthesisExample, ...]
+    rounds: int
+    explored_candidates: int
+    truncated: bool
+    verified: bool
+    reason: str
+
+
+def _input_key(inputs: Mapping[str, Scalar]) -> tuple[tuple[str, str, Scalar], ...]:
+    return tuple(sorted(
+        (name, type(value).__name__, value) for name, value in inputs.items()
+    ))
+
+
+def synthesize_with_counterexamples(
+    examples: Sequence[SynthesisExample],
+    verifier: Callable[[Expression], SynthesisExample | None],
+    *,
+    constants: Sequence[Scalar] = (0, 1, -1, ""),
+    max_depth: int = 3,
+    max_total_candidates: int = 20_000,
+    max_rounds: int = 8,
+) -> CEGISResult:
+    """Run bounded counterexample-guided inductive synthesis (CEGIS).
+
+    The verifier returns None when the candidate passes, or one new
+    input/output example that disproves it. This is only as strong as the
+    supplied verifier; it is not a formal proof unless the verifier is one.
+    Candidate search and counterexample rounds share a total candidate budget.
+    """
+    if not callable(verifier):
+        raise TypeError("verifier must be callable")
+    if (isinstance(max_rounds, bool) or not isinstance(max_rounds, int)
+            or max_rounds < 0):
+        raise ValueError("max_rounds must be a non-negative integer")
+    if (isinstance(max_total_candidates, bool)
+            or not isinstance(max_total_candidates, int)
+            or max_total_candidates < 1):
+        raise ValueError("max_total_candidates must be a positive integer")
+    current = list(examples)
+    seen_inputs = {_input_key(example.inputs) for example in current
+                   if isinstance(example, SynthesisExample)}
+    counterexamples: list[SynthesisExample] = []
+    explored_total = 0
+    any_truncated = False
+
+    for round_index in range(max_rounds + 1):
+        remaining = max_total_candidates - explored_total
+        if remaining <= 0:
+            return CEGISResult(
+                None, tuple(counterexamples), round_index, explored_total,
+                True, False, "total candidate budget exhausted",
+            )
+        result = synthesize(
+            current, constants=constants, max_depth=max_depth,
+            max_candidates=remaining, max_solutions=1,
+        )
+        explored_total += result.explored_candidates
+        any_truncated = any_truncated or result.truncated
+        if not result.found:
+            reason = ("candidate search budget exhausted" if result.truncated
+                      else "no candidate found within the declared DSL and depth")
+            return CEGISResult(
+                None, tuple(counterexamples), round_index, explored_total,
+                any_truncated, False, reason,
+            )
+
+        candidate = result.solutions[0]
+        counterexample = verifier(candidate)
+        if counterexample is None:
+            return CEGISResult(
+                candidate, tuple(counterexamples), round_index + 1,
+                explored_total, any_truncated, True,
+                "candidate passed the supplied verifier",
+            )
+        if not isinstance(counterexample, SynthesisExample):
+            raise TypeError("verifier must return SynthesisExample or None")
+        # Validate the new example before using it to constrain the next search.
+        _signature(Expression("input", value=next(iter(counterexample.inputs), "")),
+                   (counterexample,))
+        key = _input_key(counterexample.inputs)
+        if key in seen_inputs:
+            raise ValueError("verifier returned an input already present in the example set")
+        seen_inputs.add(key)
+        counterexamples.append(counterexample)
+        current.append(counterexample)
+        if round_index >= max_rounds:
+            return CEGISResult(
+                None, tuple(counterexamples), round_index + 1,
+                explored_total, any_truncated, False,
+                "maximum counterexample rounds reached",
+            )
+
+    raise AssertionError("unreachable CEGIS state")
 
 def _is_hashable_scalar(value: object) -> bool:
     if value is None or isinstance(value, (str, int, bool)):
