@@ -9,7 +9,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
-from typing import Callable
+import time
+from typing import Any, Callable
 
 from .semantic_ir import SemanticFrame
 
@@ -61,6 +62,31 @@ EstimateFunction = Callable[[SemanticFrame, int], CostEstimate]
 
 
 @dataclass(frozen=True)
+class EngineExecutionResult:
+    answer: Any
+    expected: Any
+    verified: bool
+    plan_schema: str
+
+
+@dataclass(frozen=True)
+class ExecutionDecision:
+    status: str
+    route: "RoutingDecision"
+    engine_name: str | None
+    answer: Any
+    candidate_answer: Any
+    expected: Any
+    verified: bool
+    actual_latency_ms: float | None
+    plan_schema: str | None
+    reason: str
+
+
+ExecuteFunction = Callable[[SemanticFrame, Any], EngineExecutionResult]
+
+
+@dataclass(frozen=True)
 class EngineProfile:
     name: str
     task_schemas: frozenset[str]
@@ -68,6 +94,7 @@ class EngineProfile:
     minimum_confidence: float = 0.5
     max_unresolved_evidence: int = 0
     priority: int = 100
+    execute: ExecuteFunction | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not self.name.strip():
@@ -76,6 +103,8 @@ class EngineProfile:
             raise ValueError("engine must declare at least one task schema")
         if not callable(self.estimate):
             raise TypeError("engine estimate must be callable")
+        if self.execute is not None and not callable(self.execute):
+            raise TypeError("engine execute must be callable or None")
         _validate_confidence(self.minimum_confidence, "engine minimum_confidence")
         if (isinstance(self.max_unresolved_evidence, bool)
                 or not isinstance(self.max_unresolved_evidence, int)
@@ -103,6 +132,9 @@ class EngineRegistry:
     @property
     def engines(self) -> tuple[EngineProfile, ...]:
         return tuple(self._engines[name] for name in sorted(self._engines))
+
+    def get(self, name: str) -> EngineProfile:
+        return self._engines[name]
 
 
 @dataclass(frozen=True)
@@ -150,6 +182,48 @@ def task_complexity(frame: SemanticFrame) -> int:
     if schema == "WISE.SymbolicRule.v1":
         return sum(len(predicate["path"]) for predicate in task.get("predicates", ()))
     return 0
+
+    def execute(
+        self,
+        frame: SemanticFrame,
+        registry: EngineRegistry,
+        budget: ResourceBudget,
+        context: Any,
+    ) -> ExecutionDecision:
+        """Route, execute one selected adapter, and block unverified answers."""
+        route = self.route(frame, registry, budget)
+        if route.status != "routed" or route.selected_engine is None:
+            return ExecutionDecision(
+                "abstained", route, None, None, None, None, False, None, None,
+                route.reason,
+            )
+        engine = registry.get(route.selected_engine)
+        if engine.execute is None:
+            return ExecutionDecision(
+                "no_executor", route, engine.name, None, None, None, False,
+                None, None, "selected engine has no execution adapter",
+            )
+        started = time.perf_counter()
+        outcome = engine.execute(frame, context)
+        elapsed_ms = (time.perf_counter() - started) * 1000.0
+        if not isinstance(outcome, EngineExecutionResult):
+            raise TypeError(f"{engine.name} returned an invalid execution result")
+        if not isinstance(outcome.verified, bool):
+            raise TypeError(f"{engine.name} verification status must be boolean")
+        verified = outcome.verified and outcome.answer == outcome.expected
+        return ExecutionDecision(
+            "verified" if verified else "verification_failed",
+            route,
+            engine.name,
+            outcome.answer if verified else None,
+            outcome.answer,
+            outcome.expected,
+            verified,
+            elapsed_ms,
+            outcome.plan_schema,
+            ("engine result passed independent verification"
+             if verified else "unverified or inconsistent engine result was blocked"),
+        )
 
 
 class AdaptiveReasoningController:
