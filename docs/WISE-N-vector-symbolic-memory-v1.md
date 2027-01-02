@@ -16,7 +16,8 @@ Module: wise_n/vector_symbolic_memory_v1.py
 - permute performs circular bit-position rotation.
 - bundle performs bitwise majority with deterministic tie-breaking for even bundle sizes.
 - similarity uses normalized Hamming similarity.
-- AssociativeMemory provides a simple top-k nearest-neighbour baseline.
+- AssociativeMemory provides an in-memory top-k nearest-neighbour baseline.
+- SQLiteAssociativeMemory stores packed vectors as disk BLOBs and scans them in bounded batches, retaining only top-k matches in the Python result set. It is an exact Hamming scan, not an approximate index.
 - encode_slot binds a role vector to a value vector.
 - encode_record bundles role/value associations.
 
@@ -31,10 +32,11 @@ No vector-symbolic representation may overwrite source evidence or become an acc
 1. Collision and retrieval curves over increasing vocabulary sizes and dimensions.
 2. Role/value decoding under increasing bundle width and distractor counts.
 3. Noise, missing-field and contradictory-memory tests.
-4. Comparison with exact dictionaries, sparse binary vectors, inverted indexes, SQLite/graph retrieval and compact learned embeddings.
-5. Storage, resident memory, latency and energy measurements on the target ARM64 device.
-6. Held-out compositional tasks with randomized symbols and independently generated controls.
-7. Ablations for dimension, bundle width, tie-breaking, seed and cache policy.
+4. Compare SQLite scan latency and memory as the store grows; test corruption detection, interrupted writes and concurrent readers.
+5. Comparison with exact dictionaries, sparse binary vectors, inverted indexes, SQLite/graph retrieval and compact learned embeddings.
+6. Storage, resident memory, latency and energy measurements on the target ARM64 device.
+7. Held-out compositional tasks with randomized symbols and independently generated controls.
+8. Ablations for dimension, bundle width, tie-breaking, seed and cache policy.
 
 ## Reproduction
 
