@@ -12,6 +12,7 @@ from typing import Any
 from .adaptive_reasoning_controller_v1 import (
     CostEstimate, EngineExecutionResult, EngineProfile, EngineRegistry,
 )
+from .engine_cost_model_v1 import SQLiteEngineCostModel
 from .agent_v13 import QueryPlanner
 from .logic_query_v14 import LogicQueryPlanner, reference_evaluate_logic
 from .semantic_ir import (
@@ -36,7 +37,8 @@ def _estimate_world_cost(world: Any, frame: SemanticFrame, complexity: int,
 
 
 def build_reasoning_engine_registry(
-    world: Any, *, latency_per_operation_ms: float = 0.005
+    world: Any, *, latency_per_operation_ms: float = 0.005,
+    cost_model: SQLiteEngineCostModel | None = None,
 ) -> EngineRegistry:
     """Build read-only adapters for the current World snapshot.
 
@@ -45,6 +47,8 @@ def build_reasoning_engine_registry(
     """
     if not hasattr(world, "nodes") or not hasattr(world, "edges"):
         raise TypeError("world must expose nodes and edges")
+    if cost_model is not None and not isinstance(cost_model, SQLiteEngineCostModel):
+        raise TypeError("cost_model must be a SQLiteEngineCostModel or None")
     if (isinstance(latency_per_operation_ms, bool)
             or not isinstance(latency_per_operation_ms, (int, float))
             or not math.isfinite(float(latency_per_operation_ms))
@@ -64,10 +68,17 @@ def build_reasoning_engine_registry(
                 "rebuild the registry for the current World"
             )
 
-    def estimate(frame: SemanticFrame, complexity: int) -> CostEstimate:
-        return _estimate_world_cost(
-            world, frame, complexity, float(latency_per_operation_ms)
-        )
+    def estimate_for(engine_name: str):
+        def estimate(frame: SemanticFrame, complexity: int) -> CostEstimate:
+            baseline = _estimate_world_cost(
+                world, frame, complexity, float(latency_per_operation_ms)
+            )
+            if cost_model is None:
+                return baseline
+            return cost_model.estimate(
+                engine_name, frame.task_schema, complexity, baseline
+            )
+        return estimate
 
     def execute_logic(frame: SemanticFrame, context: Any) -> EngineExecutionResult:
         require_matching_snapshot(context)
@@ -98,7 +109,7 @@ def build_reasoning_engine_registry(
         EngineProfile(
             name="logic_query_planner_v14",
             task_schemas=frozenset({LOGIC_QUERY_SCHEMA}),
-            estimate=estimate,
+            estimate=estimate_for("logic_query_planner_v14"),
             minimum_confidence=0.5,
             max_unresolved_evidence=0,
             priority=10,
@@ -107,7 +118,7 @@ def build_reasoning_engine_registry(
         EngineProfile(
             name="concept_query_planner_v13",
             task_schemas=frozenset({CONCEPT_QUERY_SCHEMA}),
-            estimate=estimate,
+            estimate=estimate_for("concept_query_planner_v13"),
             minimum_confidence=0.5,
             max_unresolved_evidence=0,
             priority=10,
@@ -116,7 +127,7 @@ def build_reasoning_engine_registry(
         EngineProfile(
             name="symbolic_rule_executor_v1",
             task_schemas=frozenset({SYMBOLIC_RULE_SCHEMA}),
-            estimate=estimate,
+            estimate=estimate_for("symbolic_rule_executor_v1"),
             minimum_confidence=0.5,
             max_unresolved_evidence=0,
             priority=10,
