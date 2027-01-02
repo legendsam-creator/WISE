@@ -179,3 +179,29 @@ def test_sqlite_memory_rejects_corrupted_vector_blob(tmp_path):
     with SQLiteAssociativeMemory(str(database), 128) as memory:
         with pytest.raises(ValueError, match="corrupt vector length"):
             memory.query(vector, top_k=1)
+
+
+
+def test_sqlite_add_many_streams_and_matches_in_memory_top_k(tmp_path):
+    vectors = [
+        (f"item-{index}", random_vector(("batch", index), 257, seed=13))
+        for index in range(30)
+    ]
+    query = vectors[12][1]
+    expected = AssociativeMemory(257)
+    for key, vector in vectors:
+        expected.add(key, vector)
+    database = tmp_path / "wise-memory-batch.sqlite"
+    with SQLiteAssociativeMemory(str(database), 257, batch_size=3) as memory:
+        memory.add_many(iter(vectors))
+        assert len(memory) == len(vectors)
+        assert memory.query(query, top_k=7) == expected.query(query, top_k=7)
+
+
+def test_binary_vector_rejects_non_integer_dimensions_and_bits():
+    with pytest.raises(ValueError, match="positive integer"):
+        BinaryVector(True, 0)
+    with pytest.raises(ValueError, match="non-negative integer"):
+        BinaryVector(8, True)
+    with pytest.raises(ValueError, match="positive integer"):
+        BinaryVector(8.5, 0)
