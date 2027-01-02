@@ -10,7 +10,10 @@ import argparse
 import json
 import random
 import time
-import tracemalloc
+try:
+    import resource
+except ImportError:  # pragma: no cover - Windows development environments
+    resource = None
 from math import ceil, log
 from pathlib import Path
 from typing import Sequence
@@ -432,7 +435,6 @@ def _assert_disjoint(splits):
 
 
 def evaluate(semcor_root: Path, wordnet_path: Path) -> dict:
-    tracemalloc.start()
     started = time.perf_counter()
     graph = WordNetLexicalGraph.from_gwn_lmf(
         wordnet_path, expected_version=WORDNET_RELEASE
@@ -474,8 +476,10 @@ def evaluate(semcor_root: Path, wordnet_path: Path) -> dict:
         weight=selected_weight, randomized=True,
     )
     elapsed = time.perf_counter() - started
-    _, peak_memory = tracemalloc.get_traced_memory()
-    tracemalloc.stop()
+    peak_memory = None
+    if resource is not None:
+        peak_rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        peak_memory = int(peak_rss if __import__("sys").platform == "darwin" else peak_rss * 1024)
 
     methods = {
         "contextual_nb_baseline": _metrics(
@@ -567,7 +571,7 @@ def evaluate(semcor_root: Path, wordnet_path: Path) -> dict:
         },
         "resources": {
             "elapsed_seconds": round(elapsed, 3),
-            "tracemalloc_peak_bytes": peak_memory,
+            "peak_rss_bytes": peak_memory,
             "runtime_memory_limit_bytes": 2 * 1024 * 1024 * 1024,
         },
         "limitations": [
