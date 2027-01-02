@@ -46,7 +46,7 @@ All candidates must use compatible task/meaning interfaces and the same evaluati
 
 1. **Perception:** tokenize, normalize, detect morphology, entities, predicates, events, quantities and discourse cues.
 2. **Language analysis:** preserve competing lexical senses and syntactic parses; distinguish grammatical evidence from semantic-role hypotheses.
-3. **Meaning representation:** produce an evidence-carrying graph/frame containing source offsets, entities, events, participant candidates, relations, scope, negation, modality, time, discourse links, uncertainty and alternative readings.
+3. **Meaning representation:** reuse and extend the existing WISE.UtteranceMeaning.v1 contract (and preserve compatibility with WISE.SemanticFrame.v1) as the evidence-carrying graph/frame containing source offsets, entities, events, participant candidates, relations, scope, negation, modality, time, discourse links, uncertainty and alternative readings. Do not create a competing meaning schema without an explicit migration decision.
 4. **Knowledge and memory:** retrieve relevant lexical, factual, episodic and procedural knowledge from versioned external stores.
 5. **Reasoning engines:** dispatch to logical deduction, probabilistic inference, graph traversal, induction, causal analysis, constraint solving, program synthesis or search.
 6. **Planning/controller:** decompose tasks, select engines, allocate time/memory/compute budgets, request missing evidence and decide when to stop.
@@ -127,3 +127,19 @@ A component is complete only when its contract, implementation, unit/property te
 ## 11. Session continuity rule
 
 At the start of every WISE work session, read this charter before proposing or implementing architecture changes. Update it when a user-approved strategic change occurs. Do not silently narrow the objective to a language-only parser, a single neural model, a fixed synthetic benchmark, or a Pi-constrained training setup.
+
+
+## 12. Implementation status — 2027-01-02
+
+A dedicated research branch, research/hybrid-cognitive-architecture, was created from research/grammar-chart-parser-v1. The following first implementation slice has been committed on that branch:
+
+- Added this charter as the durable architectural source of truth.
+- Changed GrammarChartParser.fit() to replacement-fit semantics after validating the requested split, and reset all learned grammar state before fitting.
+- Replaced the parser's fixed 32-round unary closure with a worklist and per-derivation cycle protection.
+- Added parser regression tests for repeated fitting and unary chains deeper than 32 with a cyclic alternative.
+- Made neural SRL training reject gold argument spans that its candidate generator cannot represent, and restricted the role vocabulary to candidate-eligible spans.
+- Replaced Python-loop span means with Torch prefix-sum pooling.
+- Added checkpoint required-key and role-label-order validation.
+- Added tests for candidate/gold consistency, vectorized pooling numerical equivalence and gradient flow, and checkpoint label-order rejection.
+
+**Validation status:** code changes are committed, but this session has not yet run the repository test suite or observed a GitHub Actions result. Do not describe these changes as tested or passing until CI or an equivalent reproducible test run confirms them. The next action is to open a draft pull request against research/grammar-chart-parser-v1, inspect CI, repair any failures, then continue the cognitive architecture prototypes. The existing WISE.UtteranceMeaning.v1 contract should be reused rather than duplicated.
