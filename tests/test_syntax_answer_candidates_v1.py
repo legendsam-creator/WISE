@@ -164,3 +164,45 @@ def test_candidate_layer_accepts_real_document_and_linguistic_transfer_dataclass
     assert {item.text for item in result.candidates} == {"Maya", "parcel"}
     assert all(document.text[slice(*item.source_span)] == item.text
                for item in result.candidates)
+
+
+
+def test_predicate_paraphrase_does_not_suppress_syntactic_candidate_generation():
+    document, analyses = _document()
+    result = SyntaxGroundedAnswerCandidateLayerV1().generate(
+        document, analyses, "Who sent the parcel?"
+    )
+    assert result.candidates
+    assert all(not item.predicate_question_match for item in result.candidates)
+
+
+def test_multiword_nominal_phrase_candidate_preserves_determiner_and_modifiers():
+    from types import SimpleNamespace
+
+    text = "Maya delivered the small red parcel."
+    utterance = SimpleNamespace(utterance_id="u1", text=text)
+    document = SimpleNamespace(
+        text=text, utterances=(utterance,),
+        source_span_for_utterance=lambda _uid: (0, len(text)),
+    )
+    tokens = (
+        SimpleNamespace(surface="Maya", lemma="Maya", upos="PROPN", start=0, end=4),
+        SimpleNamespace(surface="delivered", lemma="deliver", upos="VERB", start=5, end=14),
+        SimpleNamespace(surface="the", lemma="the", upos="DET", start=15, end=18),
+        SimpleNamespace(surface="small", lemma="small", upos="ADJ", start=19, end=24),
+        SimpleNamespace(surface="red", lemma="red", upos="ADJ", start=25, end=28),
+        SimpleNamespace(surface="parcel", lemma="parcel", upos="NOUN", start=29, end=35),
+    )
+    analysis = SimpleNamespace(
+        text=text, tokens=tokens,
+        arguments=(SimpleNamespace(
+            head_index=1, child_index=5, relation="obj",
+            confidence=0.9, source="ud_dependency",
+        ),),
+    )
+    result = SyntaxGroundedAnswerCandidateLayerV1().generate(
+        document, {"u1": analysis}, "What did Maya deliver?"
+    )
+    assert {candidate.text for candidate in result.candidates} == {
+        "parcel", "the small red parcel"
+    }

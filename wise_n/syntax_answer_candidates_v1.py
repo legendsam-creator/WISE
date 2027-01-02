@@ -37,6 +37,7 @@ class SyntaxAnswerCandidate:
     evidence_source: str
     question_focus: str
     question_compatibility: str
+    predicate_question_match: bool = False
     semantic_role_hypothesis: str | None = None
     status: str = "candidate"
     validation_documents: int = 0
@@ -108,6 +109,27 @@ class SyntaxGroundedAnswerCandidateLayerV1:
             return "uncertain"
         return "uncertain"
 
+    @staticmethod
+    def _nominal_phrase_span(tokens: tuple, anchor: int) -> tuple[int, int]:
+        """Expand a nominal head to its adjacent, punctuation-free phrase."""
+        nominal = {"NOUN", "PROPN", "PRON", "NUM"}
+        left_modifiers = nominal | {"DET", "ADJ"}
+        right_modifiers = nominal | {"ADJ"}
+        left = right = anchor
+        while left > 0:
+            previous = tokens[left - 1]
+            current = tokens[left]
+            if previous.upos not in left_modifiers or previous.end > current.start:
+                break
+            left -= 1
+        while right + 1 < len(tokens):
+            current = tokens[right]
+            following = tokens[right + 1]
+            if following.upos not in right_modifiers or current.end > following.start:
+                break
+            right += 1
+        return tokens[left].start, tokens[right].end
+
     def generate(self, document: object, analyses: Mapping[str, object],
                  question: str) -> SyntaxAnswerCandidateSet:
         if not isinstance(question, str) or not question.strip():
@@ -136,45 +158,49 @@ class SyntaxGroundedAnswerCandidateLayerV1:
                 participant_token = tokens[arc.child_index]
                 if predicate_token.upos != "VERB":
                     continue
-                if not self._predicate_matches(question, predicate_token.lemma):
-                    continue
-                start, end = participant_token.start, participant_token.end
-                if not (0 <= start < end <= len(utterance.text)):
-                    continue
-                if utterance.text[start:end] != participant_token.surface:
-                    continue
-                global_span = (utterance_start + start, utterance_start + end)
-                surface = document.text[slice(*global_span)]
-                if not surface:
-                    continue
-                relation = str(arc.relation)
-                source = str(getattr(arc, "source", "linguistic_transfer"))
-                score = getattr(arc, "confidence", 0.0)
-                if (isinstance(score, bool) or not isinstance(score, (int, float))
-                        or not 0.0 <= float(score) <= 1.0):
-                    score = 0.0
-                identity = "\x1f".join((
-                    utterance.utterance_id, predicate_token.lemma, str(global_span),
-                    relation, surface,
-                ))
-                candidate_id = "syntax-answer-" + sha256(identity.encode()).hexdigest()[:20]
-                candidate = SyntaxAnswerCandidate(
-                    candidate_id=candidate_id,
-                    utterance_id=utterance.utterance_id,
-                    predicate=predicate_token.lemma,
-                    text=surface,
-                    source_span=global_span,
-                    grammatical_relation=relation,
-                    syntactic_score=float(score),
-                    evidence_source=source,
-                    question_focus=focus,
-                    question_compatibility=self._compatibility(
-                        focus, participant_token.upos, relation
-                    ),
-                    # Deliberately absent: grammatical relations are not semantic roles.
-                    semantic_role_hypothesis=None,
-                )
-                found[candidate_id] = candidate
+                # Questions commonly paraphrase or omit passage predicates.
+                # Predicate matching is retained as metadata, not a generation gate.
+                predicate_match = self._predicate_matches(question, predicate_token.lemma)
+                spans = {(participant_token.start, participant_token.end)}
+                if participant_token.upos in {"NOUN", "PROPN", "PRON", "NUM"}:
+                    spans.add(self._nominal_phrase_span(tokens, arc.child_index))
+                for start, end in sorted(spans):
+                    if not (0 <= start < end <= len(utterance.text)):
+                        continue
+                    if utterance.text[start:end] != utterance.text[start:end].strip():
+                        continue
+                    global_span = (utterance_start + start, utterance_start + end)
+                    surface = document.text[slice(*global_span)]
+                    if not surface:
+                        continue
+                    relation = str(arc.relation)
+                    source = str(getattr(arc, "source", "linguistic_transfer"))
+                    score = getattr(arc, "confidence", 0.0)
+                    if (isinstance(score, bool) or not isinstance(score, (int, float))
+                            or not 0.0 <= float(score) <= 1.0):
+                        score = 0.0
+                    identity = "\x1f".join((
+                        utterance.utterance_id, predicate_token.lemma, str(global_span),
+                        relation, surface,
+                    ))
+                    candidate_id = "syntax-answer-" + sha256(identity.encode()).hexdigest()[:20]
+                    candidate = SyntaxAnswerCandidate(
+                        candidate_id=candidate_id,
+                        utterance_id=utterance.utterance_id,
+                        predicate=predicate_token.lemma,
+                        text=surface,
+                        source_span=global_span,
+                        grammatical_relation=relation,
+                        syntactic_score=float(score),
+                        evidence_source=source,
+                        question_focus=focus,
+                        question_compatibility=self._compatibility(
+                            focus, participant_token.upos, relation
+                        ),
+                        predicate_question_match=predicate_match,
+                        semantic_role_hypothesis=None,
+                    )
+                    found[candidate_id] = candidate
         candidates = tuple(sorted(
             found.values(),
             key=lambda item: (-item.syntactic_score, item.source_span, item.candidate_id),
