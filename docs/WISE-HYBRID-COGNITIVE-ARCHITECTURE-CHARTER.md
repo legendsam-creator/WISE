@@ -144,3 +144,15 @@ A dedicated research branch, research/hybrid-cognitive-architecture, was created
 - Added an isolated packed-binary vector-symbolic memory prototype with deterministic hypervectors, XOR binding, permutation, majority bundling, Hamming similarity, associative retrieval and role/value record encoding. Its research note explicitly prevents treating it as semantic understanding or validated reasoning. Added a SQLite-backed variant that stores packed vectors on disk and scans them in bounded batches while retaining only top-k matches; it is an exact-scan baseline, not an ANN index.
 
 **Validation status:** code changes are committed, but this session has not yet run the repository test suite or observed a GitHub Actions result. Do not describe these changes as tested or passing until CI or an equivalent reproducible test run confirms them. The next action is to open a draft pull request against research/grammar-chart-parser-v1, inspect CI, repair any failures, then continue the cognitive architecture prototypes. The existing WISE.UtteranceMeaning.v1 contract should be reused rather than duplicated.
+
+
+## 13. Follow-on implementation — bounded program induction and adaptive routing
+
+The first follow-on prototypes have been added without replacing existing WISE systems:
+
+- `wise_n/program_induction_v1.py` provides a bounded enumerative DSL for safe scalar transformations. It uses immutable expression trees and a closed evaluator; it never executes generated Python. Search depth, candidate count and equivalent-signature retention are bounded. Outputs are not automatically added as constants. Type-aware signatures distinguish Python values such as `True` and `1`. This is a research baseline, not a general coding system.
+- `wise_n/adaptive_reasoning_controller_v1.py` routes an already validated `WISE.SemanticFrame.v1` to a compatible registered engine using evidence sufficiency and estimated operation, memory and latency costs. It abstains on non-executable frames. It does not execute plans, does not turn `WISE.UtteranceMeaning.v1` into an executable object, and does not treat estimated budgets as hard runtime enforcement.
+- The existing `wise_n/induction.py` concept inducer, `logic_query_v14.py` planner/agent, and `agent_v13.py` query planner/executor remain the authoritative existing capabilities. New prototypes must complement these rather than duplicate or silently replace them.
+- Program induction and routing must be evaluated on held-out examples, counterexamples and matched baselines. Engine adapters must reuse existing semantic/task contracts and independent verification.
+
+**Validation update:** on 2027-01-02, Kaggle CPU run v4 checked out commit `3e88c2a30dcabf666a495a667cf66e13a5f6e64e`. The focused suite passed **68 tests** and the complete repository suite passed **461 tests**. This result validates that commit only; follow-on controller commits require a fresh full-suite run before they can be marked validated.
