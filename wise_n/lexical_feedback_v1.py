@@ -115,7 +115,6 @@ class ContextRelationIndex:
         self._sense_counts: Counter[tuple[str, str, str, str]] = Counter()
         self._sense_refs: dict[tuple[str, str, str, str], list[str]] = defaultdict(list)
         self._term_counts: Counter[tuple[str, str, str]] = Counter()
-        self._term_refs: dict[tuple[str, str, str], list[str]] = defaultdict(list)
         self._sense_keys_by_term: dict[tuple[str, str, str], set[str]] = defaultdict(set)
         self.training_documents: set[str] = set()
         self.fitted = False
@@ -127,18 +126,15 @@ class ContextRelationIndex:
 
     def fit(self, examples: Iterable[object]) -> "ContextRelationIndex":
         # Re-fitting is deterministic and replaces the previous index rather
-        # than silently double-counting the same training documents.
+        # than silently double-counting the same training documents. Input is
+        # consumed in document order: sorting a full SemCor partition here
+        # duplicates a large list of references and defeats bounded-memory fit.
         self._sense_counts = Counter()
         self._sense_refs = defaultdict(list)
         self._term_counts = Counter()
-        self._term_refs = defaultdict(list)
         self._sense_keys_by_term = defaultdict(set)
         self.training_documents = set()
         self.fitted = False
-        ordered = sorted(
-            examples,
-            key=lambda row: (row.genre, row.document_id, row.sentence_id, row.token_index),
-        )
         current_document: tuple[str, str] | None = None
         document_ref = ""
         sense_keys: set[tuple[str, str, str, str]] = set()
@@ -157,13 +153,14 @@ class ContextRelationIndex:
                 self._sense_keys_by_term[(lemma, pos, feature)].add(synset)
             for key in term_keys:
                 self._term_counts[key] += 1
-                refs = self._term_refs[key]
-                if len(refs) < self.max_evidence_refs:
-                    refs.append(document_ref)
 
-        for example in ordered:
+        for example in examples:
             document_key = (str(example.genre), str(example.document_id))
             if document_key != current_document:
+                if current_document is not None and document_key < current_document:
+                    raise ValueError(
+                        "examples must be ordered by genre and document_id for bounded-memory fitting"
+                    )
                 flush()
                 current_document = document_key
                 document_ref = self._document_ref(example)
