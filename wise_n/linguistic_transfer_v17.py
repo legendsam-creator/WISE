@@ -1034,7 +1034,26 @@ class EnglishLinguisticTransfer:
                         "PUNCT", "CCONJ", "SCONJ", "ADP", "VERB"
                     }:
                         break
-                    if candidate.upos in nominal:
+                    is_nominal_candidate = candidate.upos in nominal
+                    if candidate.upos == "X":
+                        # An otherwise unknown token can still be the head of
+                        # a nominal PP when a nearby determiner licenses the
+                        # phrase. Keep this local to PP target discovery: do
+                        # not globally relabel X tokens as nouns.
+                        cursor = candidate_index - 1
+                        adjective_count = 0
+                        while (
+                            cursor > marker_end
+                            and tokens[cursor].upos in {"ADJ", "NUM"}
+                            and adjective_count < 3
+                        ):
+                            cursor -= 1
+                            adjective_count += 1
+                        is_nominal_candidate = (
+                            cursor > marker_end
+                            and tokens[cursor].upos == "DET"
+                        )
+                    if is_nominal_candidate:
                         nominal_positions.append(candidate_index)
                 if nominal_positions:
                     target_index = nominal_positions[-1]
