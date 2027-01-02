@@ -168,7 +168,7 @@ class SyntaxGroundedAnswerCandidateLayerV1:
 
     def generate(self, document: object, analyses: Mapping[str, object],
                  question: str, *, include_nominal_phrase: bool = True,
-                 include_marker_phrase: bool = True) -> SyntaxAnswerCandidateSet:
+                 include_marker_phrase: bool = False) -> SyntaxAnswerCandidateSet:
         if not isinstance(question, str) or not question.strip():
             raise ValueError("question must be a non-empty string")
         if not isinstance(analyses, Mapping):
