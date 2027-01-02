@@ -1242,6 +1242,10 @@ class EnglishLinguisticTransfer:
                         adjustment += min(
                             0.08, 0.02 + log(1.0 + marker_support) / 60.0
                         )
+                    if predicate_context_support >= 2:
+                        adjustment += min(
+                            0.04, 0.015 + log(1.0 + predicate_context_support) / 100.0
+                        )
                     # A post-object PP is structurally ambiguous: it may
                     # modify the object NP rather than the predicate. Do not
                     # force an oblique attachment for an unseen verb-marker
@@ -1268,9 +1272,17 @@ class EnglishLinguisticTransfer:
                         marker_support / predicate_oblique_total
                         if predicate_oblique_total else 0.0
                     )
+                    predicate_context_support = (
+                        self.verb_oblique_marker_context_counts.get(
+                            (verb_lemma, marker, pp_context), 0
+                        )
+                    )
                     has_strong_predicate_marker_evidence = (
-                        marker_support >= 2
-                        and predicate_marker_share >= 0.10
+                        (
+                            marker_support >= 2
+                            and predicate_marker_share >= 0.10
+                        )
+                        or predicate_context_support >= 2
                     )
                     object_lemma = (
                         normalize_lemma(object_context_nominal.lemma)
