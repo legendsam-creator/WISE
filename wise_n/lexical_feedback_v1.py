@@ -23,7 +23,7 @@ class LexicalSenseCandidate:
     evidence_ids: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
-        if not self.candidate_id or not self.synset_id.startswith("oewn-"):
+        if not self.candidate_id.strip() or not self.synset_id.startswith("oewn-"):
             raise ValueError("candidate_id and a valid OEWN synset_id are required")
         if len(set(self.evidence_ids)) != len(self.evidence_ids):
             raise ValueError("candidate evidence IDs must be unique")
@@ -41,10 +41,17 @@ class ContextualSenseRelation:
     source: str = "SemCor-training-context"
 
     def __post_init__(self) -> None:
+        if not all((self.relation_id, self.candidate_id, self.synset_id, self.feature)):
+            raise ValueError("contextual relation identifiers and feature are required")
         if self.relation not in {"supports", "contradicts"}:
             raise ValueError("relation must be supports or contradicts")
-        if self.document_count < 1 or not self.evidence_ids:
-            raise ValueError("contextual relations require document-backed evidence")
+        if (
+            isinstance(self.document_count, bool)
+            or not isinstance(self.document_count, int)
+            or self.document_count < 1
+            or not self.evidence_ids
+        ):
+            raise ValueError("contextual relations require positive document-backed evidence")
         if len(set(self.evidence_ids)) != len(self.evidence_ids):
             raise ValueError("relation evidence IDs must be unique")
 
@@ -119,6 +126,15 @@ class ContextRelationIndex:
         return "semcor-doc:" + sha256(key.encode("utf-8")).hexdigest()[:24]
 
     def fit(self, examples: Iterable[object]) -> "ContextRelationIndex":
+        # Re-fitting is deterministic and replaces the previous index rather
+        # than silently double-counting the same training documents.
+        self._sense_counts = Counter()
+        self._sense_refs = defaultdict(list)
+        self._term_counts = Counter()
+        self._term_refs = defaultdict(list)
+        self._sense_keys_by_term = defaultdict(set)
+        self.training_documents = set()
+        self.fitted = False
         ordered = sorted(
             examples,
             key=lambda row: (row.genre, row.document_id, row.sentence_id, row.token_index),
@@ -249,7 +265,7 @@ class LexicalSenseFeedbackEngine:
     ) -> LexicalFeedbackResult:
         if not mention_id:
             raise ValueError("mention_id is required")
-        if not isfinite(weight) or weight < 0:
+        if isinstance(weight, bool) or not isfinite(weight) or weight < 0:
             raise ValueError("weight must be finite and non-negative")
         candidate_by_id = {item.candidate_id: item for item in candidates}
         if len(candidate_by_id) != len(candidates):
@@ -268,13 +284,12 @@ class LexicalSenseFeedbackEngine:
             if candidate is None or candidate.synset_id != relation.synset_id:
                 continue
             # Candidate-origin evidence cannot corroborate that same candidate.
-            independent_ids = set(relation.evidence_ids) - set(candidate.evidence_ids)
-            if independent_ids:
-                grouped[relation.candidate_id].append(ContextualSenseRelation(
-                    relation.relation_id, relation.candidate_id, relation.synset_id,
-                    relation.feature, relation.relation, relation.document_count,
-                    tuple(sorted(independent_ids)), relation.source,
-                ))
+            # The stored document_count covers the complete relation, whereas
+            # evidence_ids are a bounded provenance sample. If any sampled
+            # source overlaps candidate-origin evidence, exclude the entire
+            # relation rather than applying an inflated count to a partial set.
+            if set(relation.evidence_ids).isdisjoint(candidate.evidence_ids):
+                grouped[relation.candidate_id].append(relation)
 
         interim = []
         for candidate in candidates:
