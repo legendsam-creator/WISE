@@ -272,7 +272,8 @@ def score_syntax_candidate_diagnostics(records: Iterable[dict], candidate_sets: 
     def bucket() -> dict:
         return {
             "questions": 0, "answerable_questions": 0, "unanswerable_questions": 0,
-            "questions_with_candidates": 0, "answerable_questions_with_exact_span": 0,
+            "questions_with_candidates": 0, "unanswerable_questions_with_candidates": 0,
+            "answerable_questions_with_exact_span": 0,
             "candidate_rows": 0, "unique_candidate_spans": 0,
             "exact_gold_span_candidate_spans": 0,
         }
@@ -303,6 +304,7 @@ def score_syntax_candidate_diagnostics(records: Iterable[dict], candidate_sets: 
             qbucket["answerable_questions"] += int(is_answerable)
             qbucket["unanswerable_questions"] += int(not is_answerable)
             qbucket["questions_with_candidates"] += int(has_candidates)
+            qbucket["unanswerable_questions_with_candidates"] += int(not is_answerable and has_candidates)
             qbucket["answerable_questions_with_exact_span"] += int(is_answerable and bool(exact))
             qbucket["candidate_rows"] += len(candidates)
             qbucket["unique_candidate_spans"] += len(spans)
@@ -321,6 +323,7 @@ def score_syntax_candidate_diagnostics(records: Iterable[dict], candidate_sets: 
                 rbucket["answerable_questions"] += int(is_answerable)
                 rbucket["unanswerable_questions"] += int(not is_answerable)
                 rbucket["questions_with_candidates"] += 1
+                rbucket["unanswerable_questions_with_candidates"] += int(not is_answerable)
                 rbucket["answerable_questions_with_exact_span"] += int(is_answerable and bool(rel_exact))
                 rbucket["candidate_rows"] += sum(
                     1 for item in candidates
@@ -337,15 +340,14 @@ def score_syntax_candidate_diagnostics(records: Iterable[dict], candidate_sets: 
                 values["exact_gold_span_candidate_spans"] / values["unique_candidate_spans"]
                 if values["unique_candidate_spans"] else 0.0
             )
-            item["answerable_exact_span_recall"] = (
+            item["answerable_exact_span_recall_given_candidate_question"] = (
                 values["answerable_questions_with_exact_span"] / values["answerable_questions"]
                 if values["answerable_questions"] else 0.0
             )
             item["unanswerable_candidate_rate"] = (
-                (values["unanswerable_questions"] if values["questions_with_candidates"]
-                 else 0) / values["unanswerable_questions"]
+                values["unanswerable_questions_with_candidates"] / values["unanswerable_questions"]
                 if values["unanswerable_questions"] else 0.0
-            )
+            ) if values["unanswerable_questions"] else None
             output[name] = item
         return output
 
