@@ -950,6 +950,7 @@ class EnglishLinguisticTransfer:
             # direct object while also yielding "classification" as an oblique.
             pp_targets: set[int] = set()
             pp_by_marker: dict[int, int] = {}
+            pp_marker_text_by_index: dict[int, str] = {}
             for prep_index in range(span_start, span_end):
                 prep = tokens[prep_index]
                 # In UD English, infinitival "to" is commonly tagged PART.
@@ -960,6 +961,24 @@ class EnglishLinguisticTransfer:
                 )
                 if prep.upos != "ADP" and not is_nominal_to:
                     continue
+                # Consecutive ADPs can form a single multiword case marker.
+                # Process the group once, rather than treating the second ADP
+                # as a boundary that hides the nominal complement.
+                if prep.upos == "ADP" and prep_index > span_start and (
+                    tokens[prep_index - 1].upos == "ADP"
+                ):
+                    continue
+                marker_end = prep_index
+                if prep.upos == "ADP":
+                    while (
+                        marker_end + 1 < span_end
+                        and tokens[marker_end + 1].upos == "ADP"
+                    ):
+                        marker_end += 1
+                marker_text = "+".join(sorted(
+                    normalize_lemma(tokens[index].lemma)
+                    for index in range(prep_index, marker_end + 1)
+                ))
                 if (
                     prep.surface.casefold() == "to"
                     and prep_index + 1 < span_end
@@ -967,7 +986,7 @@ class EnglishLinguisticTransfer:
                 ):
                     continue
                 nominal_positions = []
-                for candidate_index in range(prep_index + 1, span_end):
+                for candidate_index in range(marker_end + 1, span_end):
                     candidate = tokens[candidate_index]
                     if candidate.upos in {
                         "PUNCT", "CCONJ", "SCONJ", "ADP", "VERB"
@@ -979,6 +998,7 @@ class EnglishLinguisticTransfer:
                     target_index = nominal_positions[-1]
                     pp_targets.update(nominal_positions)
                     pp_by_marker[prep_index] = target_index
+                    pp_marker_text_by_index[prep_index] = marker_text
 
             # English copular clauses commonly place the semantic predicate
             # in a noun/adjective ("A is part of B", "A is similar to B"),
@@ -1071,7 +1091,7 @@ class EnglishLinguisticTransfer:
                             copula_index, target_index, "obl",
                             min(0.90, confidence),
                             "copular_predicate_frame",
-                            prep.lemma,
+                            pp_marker_text_by_index.get(prep_index, prep.lemma),
                         )
 
             if not predicates:
@@ -1195,8 +1215,11 @@ class EnglishLinguisticTransfer:
                     self.pp_attachment_decision_counts["candidate_considered"] += 1
                     prep = tokens[prep_index]
                     target = tokens[target_index]
+                    marker_text = pp_marker_text_by_index.get(
+                        prep_index, normalize_lemma(prep.lemma)
+                    )
                     verb_lemma = normalize_lemma(verb.lemma)
-                    marker = normalize_lemma(prep.lemma)
+                    marker = normalize_lemma(marker_text)
                     marker_support = self.verb_oblique_marker_counts.get(
                         (verb_lemma, marker), 0
                     )
@@ -1241,7 +1264,7 @@ class EnglishLinguisticTransfer:
                         verb.upos, target.upos, "obl", "right", 0.28
                     )
                     learned, learned_source = self._ud_argument_adjustment(
-                        verb.lemma, "obl", target.upos, prep.lemma
+                        verb.lemma, "obl", target.upos, marker_text
                     )
                     adjustment = self._verb_frame_adjustment(verb.lemma, "obl")
                     if marker_support >= 2:
@@ -1365,7 +1388,7 @@ class EnglishLinguisticTransfer:
                             verb_index, target.index, relation,
                             confidence,
                             "passive_agent_attachment" if relation == "obl:agent" else source,
-                            prep.lemma,
+                            marker_text,
                         )
                     else:
                         self.pp_attachment_decision_counts["below_confidence_threshold"] += 1
