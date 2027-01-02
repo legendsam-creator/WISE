@@ -234,6 +234,10 @@ class SQLiteAssociativeMemory:
             if not rows:
                 break
             for key, packed in rows:
+                if len(packed) != (self.dimension + 7) // 8:
+                    raise ValueError(
+                        f"corrupt vector length for memory key {key!r}"
+                    )
                 stored_bits = int.from_bytes(packed, "little")
                 score = 1.0 - (
                     (vector.bits ^ stored_bits).bit_count() / self.dimension
