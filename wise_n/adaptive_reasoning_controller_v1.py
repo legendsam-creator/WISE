@@ -183,48 +183,6 @@ def task_complexity(frame: SemanticFrame) -> int:
         return sum(len(predicate["path"]) for predicate in task.get("predicates", ()))
     return 0
 
-    def execute(
-        self,
-        frame: SemanticFrame,
-        registry: EngineRegistry,
-        budget: ResourceBudget,
-        context: Any,
-    ) -> ExecutionDecision:
-        """Route, execute one selected adapter, and block unverified answers."""
-        route = self.route(frame, registry, budget)
-        if route.status != "routed" or route.selected_engine is None:
-            return ExecutionDecision(
-                "abstained", route, None, None, None, None, False, None, None,
-                route.reason,
-            )
-        engine = registry.get(route.selected_engine)
-        if engine.execute is None:
-            return ExecutionDecision(
-                "no_executor", route, engine.name, None, None, None, False,
-                None, None, "selected engine has no execution adapter",
-            )
-        started = time.perf_counter()
-        outcome = engine.execute(frame, context)
-        elapsed_ms = (time.perf_counter() - started) * 1000.0
-        if not isinstance(outcome, EngineExecutionResult):
-            raise TypeError(f"{engine.name} returned an invalid execution result")
-        if not isinstance(outcome.verified, bool):
-            raise TypeError(f"{engine.name} verification status must be boolean")
-        verified = outcome.verified and outcome.answer == outcome.expected
-        return ExecutionDecision(
-            "verified" if verified else "verification_failed",
-            route,
-            engine.name,
-            outcome.answer if verified else None,
-            outcome.answer,
-            outcome.expected,
-            verified,
-            elapsed_ms,
-            outcome.plan_schema,
-            ("engine result passed independent verification"
-             if verified else "unverified or inconsistent engine result was blocked"),
-        )
-
 
 class AdaptiveReasoningController:
     """Choose the lowest normalized estimated-cost compatible engine.
@@ -313,4 +271,46 @@ class AdaptiveReasoningController:
             tuple(rejected),
             complexity,
             "selected the compatible engine with the lowest normalized estimated cost",
+        )
+
+    def execute(
+        self,
+        frame: SemanticFrame,
+        registry: EngineRegistry,
+        budget: ResourceBudget,
+        context: Any,
+    ) -> ExecutionDecision:
+        """Route, execute one selected adapter, and block unverified answers."""
+        route = self.route(frame, registry, budget)
+        if route.status != "routed" or route.selected_engine is None:
+            return ExecutionDecision(
+                "abstained", route, None, None, None, None, False, None, None,
+                route.reason,
+            )
+        engine = registry.get(route.selected_engine)
+        if engine.execute is None:
+            return ExecutionDecision(
+                "no_executor", route, engine.name, None, None, None, False,
+                None, None, "selected engine has no execution adapter",
+            )
+        started = time.perf_counter()
+        outcome = engine.execute(frame, context)
+        elapsed_ms = (time.perf_counter() - started) * 1000.0
+        if not isinstance(outcome, EngineExecutionResult):
+            raise TypeError(f"{engine.name} returned an invalid execution result")
+        if not isinstance(outcome.verified, bool):
+            raise TypeError(f"{engine.name} verification status must be boolean")
+        verified = outcome.verified and outcome.answer == outcome.expected
+        return ExecutionDecision(
+            "verified" if verified else "verification_failed",
+            route,
+            engine.name,
+            outcome.answer if verified else None,
+            outcome.answer,
+            outcome.expected,
+            verified,
+            elapsed_ms,
+            outcome.plan_schema,
+            ("engine result passed independent verification"
+             if verified else "unverified or inconsistent engine result was blocked"),
         )
