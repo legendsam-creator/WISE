@@ -4,6 +4,7 @@ import pytest
 
 from wise_n.wordnet_sqlite_store_v1 import SQLiteWordNetLexicalStore
 from wise_n.wordnet_semantics_v15 import WordNetLexicalGraph
+from wise_n.vector_symbolic_memory_v1 import encode_lexical_sense_slot
 
 
 XML = """<?xml version="1.0" encoding="UTF-8"?>
@@ -139,3 +140,15 @@ def test_sqlite_store_matches_in_memory_wordnet_queries(tmp_path):
             (synset.synset_id, depth)
             for synset, depth in graph.related_synsets("sense-pilot", max_hops=2)
         ]
+
+
+
+def test_disk_fetched_wordnet_sense_can_feed_vector_symbolic_memory(tmp_path):
+    source = _write_xml(tmp_path / "sense-to-vector.xml")
+    with SQLiteWordNetLexicalStore.import_gwn_lmf(
+        source, str(tmp_path / "sense-to-vector.sqlite")
+    ) as store:
+        sense = store.sense_by_id("sense-pilot")
+        assert sense is not None
+        vector = encode_lexical_sense_slot("agent", sense, 1024, seed=7)
+        assert vector.dimension == 1024
