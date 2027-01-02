@@ -296,6 +296,19 @@ def _score_sentence(
                         pp_attachment_diagnostics[
                             f"missed_marker_no_nominal_target_next_pos_{next_pos}"
                         ] += 1
+                        # Aggregate only POS tags (never token text) over a
+                        # short bounded window. This distinguishes unknown
+                        # heads, determiner/adjective sequences and clause
+                        # boundaries without exposing corpus sentences.
+                        pos_window = ">".join(
+                            token.upos
+                            for token in predicted.tokens[
+                                marker_index + 1:marker_index + 6
+                            ]
+                        ) or "END"
+                        pp_attachment_diagnostics[
+                            f"missed_marker_no_nominal_target_pos_window_{pos_window}"
+                        ] += 1
                     else:
                         selected_target = nominal_candidates[-1]
                         selected_gold = predicted_to_gold.get(selected_target)
