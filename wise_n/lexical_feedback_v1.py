@@ -2,7 +2,8 @@
 
 The module is deliberately separate from semantic-relation feedback. It keeps
 WordNet/SemCor candidates provisional, uses training-document provenance for
-contextual support and counterevidence, and returns an advisory ranking only.
+contextual support and counterevidence, and returns an advisory ranking only. The feedback index is fitted from training documents and never
+uses development or test annotations to generate evidence.
 """
 from __future__ import annotations
 
