@@ -1240,7 +1240,7 @@ def test_object_noun_marker_evidence_abstains_from_recurrent_nominal_pp():
     analyzer = EnglishLinguisticTransfer().fit([nominal_pp] * 8)
     assert analyzer.object_nmod_marker_counts[("device", "with")] == 8
     assert analyzer.object_nmod_marker_totals["device"] == 8
-    result = analyzer.analyze("Technicians inspect devices with cameras.")
+    result = analyzer.analyze("Technicians repair devices with cameras.")
     assert not any(
         item.relation == "obl" and item.marker == "with"
         for item in result.arguments
