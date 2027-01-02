@@ -3,7 +3,7 @@ name: WISE-HI v0.4 syntax-grounded structural feedback SemCor evaluation
 on:
   pull_request:
     branches:
-      - research/wise-hi-lexical-feedback-v0.3
+      - research/wise-hi-lexical-feedback-impl-v0.3
     paths:
       - "wise_n/lexical_feedback_v1.py"
       - "wise_n/hybrid_semantic_adapter_v1.py"
