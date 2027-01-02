@@ -2,7 +2,9 @@ from types import SimpleNamespace
 
 from wise_n.hybrid_semantic_adapter_v1 import HybridSemanticAdapter
 from wise_n.lexical_feedback_v1 import ContextualSenseRelation
-from wise_n.utterance_meaning_v1 import MeaningCandidate, MeaningMention, UtteranceMeaning
+from wise_n.utterance_meaning_v1 import (
+    MeaningCandidate, MeaningEvidence, MeaningMention, UtteranceMeaning,
+)
 
 
 def test_hybrid_adapter_reranks_existing_wordnet_candidates_advisorially():
@@ -24,7 +26,15 @@ def test_hybrid_adapter_reranks_existing_wordnet_candidates_advisorially():
             ),
         ),
     )
-    meaning = UtteranceMeaning("utterance-1", "bank", mentions=(mention,))
+    evidence = (
+        MeaningEvidence("candidate-evidence-a", "wordnet_sense_candidate",
+                        "candidate A", "OpenEnglishWordNet"),
+        MeaningEvidence("candidate-evidence-b", "wordnet_sense_candidate",
+                        "candidate B", "OpenEnglishWordNet"),
+    )
+    meaning = UtteranceMeaning(
+        "utterance-1", "bank", mentions=(mention,), evidence=evidence,
+    )
     adapter = HybridSemanticAdapter(SimpleNamespace(analyze=lambda text: None))
     relation = ContextualSenseRelation(
         "context-relation-a", "bank-a", sense_a, "river", "supports", 4,
