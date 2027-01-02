@@ -156,3 +156,6 @@ The first follow-on prototypes have been added without replacing existing WISE s
 - Program induction and routing must be evaluated on held-out examples, counterexamples and matched baselines. Engine adapters must reuse existing semantic/task contracts and independent verification.
 
 **Validation update:** on 2027-01-02, Kaggle CPU run v4 checked out commit `3e88c2a30dcabf666a495a667cf66e13a5f6e64e`. The focused suite passed **68 tests** and the complete repository suite passed **461 tests**. This result validates that commit only; follow-on controller commits require a fresh full-suite run before they can be marked validated.
+
+
+**Validation note:** Kaggle CPU run v5 checked out the controller implementation before its final test-fixture correction. It reported **470 passed, 1 failed**; the failure was the new non-executable-classification test using an invalid status value rejected by the existing SemanticFrame contract. The fixture was corrected to the contract's `accepted` status in commit `59aa0eee0c0366090953e1515261d08f27f3d3c6`. Run v6 is the fresh validation of that correction. Do not mark the controller validated until v6 completes successfully.
