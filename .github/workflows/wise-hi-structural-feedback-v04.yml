@@ -93,7 +93,11 @@ jobs:
             --output results/wise_hi_v09_selective_feedback.json
       - name: Run v1.0 five-fold OOF reliability experiment
         run: |
-          python -m benchmarks.semcor_oof_reliability_v10 \\\n            --semcor-root /tmp/semcor/data \\\n            --wordnet /tmp/wise-wordnet/english-wordnet-2026.xml.gz \\\n            --folds 5 \\\n            --output results/wise_hi_v10_oof_reliability.json
+          python -m benchmarks.semcor_oof_reliability_v10 \
+            --semcor-root /tmp/semcor/data \
+            --wordnet /tmp/wise-wordnet/english-wordnet-2026.xml.gz \
+            --folds 5 \
+            --output results/wise_hi_v10_oof_reliability.json
       - name: Upload aggregate evaluation metrics only
         uses: actions/upload-artifact@v4
         with:
