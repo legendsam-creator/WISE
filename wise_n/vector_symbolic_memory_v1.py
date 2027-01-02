@@ -12,7 +12,7 @@ import sqlite3
 from dataclasses import dataclass
 from typing import Iterable, Mapping
 
-from .wordnet_semantics_v15 import WordNetLexicalGraph
+from .wordnet_semantics_v15 import LexicalSense, WordNetLexicalGraph
 
 
 @dataclass(frozen=True)
@@ -172,6 +172,25 @@ def encode_record(fields: Mapping[str, str], dimension: int = 8192,
 
 
 
+def encode_lexical_sense_slot(
+    role: str,
+    sense: LexicalSense,
+    dimension: int = 8192,
+    seed: int = 0,
+) -> BinaryVector:
+    """Encode an already-resolved WordNet sense without loading the full graph."""
+    if not isinstance(sense, LexicalSense):
+        raise TypeError("sense must be a validated LexicalSense")
+    if not isinstance(sense.synset_id, str) or not sense.synset_id:
+        raise ValueError("sense must carry a non-empty synset ID")
+    if not isinstance(role, str) or not role:
+        raise ValueError("role must be a non-empty string")
+    return encode_slot(
+        role, "wordnet-synset:" + sense.synset_id,
+        dimension=dimension, seed=seed,
+    )
+
+
 def encode_sense_slot(
     role: str,
     sense_id: str,
@@ -192,10 +211,22 @@ def encode_sense_slot(
         raise KeyError(f"unknown WordNet sense ID: {sense_id!r}")
     if sense.synset_id not in lexical_graph.synsets:
         raise ValueError("WordNet sense references a missing synset")
-    return encode_slot(
-        role, "wordnet-synset:" + sense.synset_id,
-        dimension=dimension, seed=seed,
-    )
+    return encode_lexical_sense_slot(role, sense, dimension, seed)
+
+
+def encode_lexical_sense_record(
+    fields: Mapping[str, LexicalSense],
+    dimension: int = 8192,
+    seed: int = 0,
+) -> BinaryVector:
+    """Bundle resolved sense records without retaining a full WordNet graph."""
+    if not fields:
+        raise ValueError("sense record must contain at least one field")
+    slots = [
+        encode_lexical_sense_slot(role, sense, dimension, seed)
+        for role, sense in sorted(fields.items())
+    ]
+    return bundle(slots, tie_seed=seed)
 
 
 def encode_sense_record(
