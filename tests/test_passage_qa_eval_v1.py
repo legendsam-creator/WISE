@@ -6,6 +6,7 @@ import pytest
 
 from benchmarks.passage_qa_eval_v1 import (
     read_records, score_predictions, score_syntax_candidate_diagnostics,
+    score_syntax_candidate_ranking,
 )
 from wise_n.passage_question_reasoner_v1 import PassageAnswer
 from wise_n.document_meaning_v1 import compose_document
@@ -204,3 +205,36 @@ def test_memoized_analyzer_forwards_and_caches_keyword_options():
         ("Maya delivered it.", False),
     ]
     assert memoized.analyses["Maya delivered it."] is third
+
+
+
+def test_syntax_candidate_ranking_diagnostics_report_top_k_without_selection():
+    candidates = {
+        "q1": SimpleNamespace(candidates=(
+            SimpleNamespace(source_span=(0, 4), syntactic_score=0.9, candidate_id="a",
+                            grammatical_relation="nsubj"),
+            SimpleNamespace(source_span=(10, 14), syntactic_score=0.8, candidate_id="b",
+                            grammatical_relation="obj"),
+            SimpleNamespace(source_span=(5, 9), syntactic_score=0.7, candidate_id="c",
+                            grammatical_relation="obl"),
+        )),
+        "q2": SimpleNamespace(candidates=(
+            SimpleNamespace(source_span=(20, 24), syntactic_score=0.95, candidate_id="d",
+                            grammatical_relation="obj"),
+        )),
+    }
+    rows = ({"questions": (
+        {"question_id": "q1", "question_type": "who", "answerable": True,
+         "gold_answer_spans": ((10, 14),)},
+        {"question_id": "q2", "question_type": "where", "answerable": False,
+         "gold_answer_spans": ()},
+    )},)
+    report = score_syntax_candidate_ranking(rows, candidates)
+    assert report["overall"]["1"]["answerable_top_k_exact_span_recall"] == 0.0
+    assert report["overall"]["3"]["answerable_top_k_exact_span_recall"] == 1.0
+    assert report["overall"]["3"]["top_k_candidate_span_precision"] == pytest.approx(0.25)
+    assert report["overall"]["1"]["unanswerable_top_k_candidate_rate"] == 1.0
+    assert report["by_question_type"]["who"]["3"]["answerable_top_k_exact_span_recall"] == 1.0
+    assert report["by_grammatical_relation"]["obj"]["3"]["answerable_top_k_exact_span_recall"] == 1.0
+    assert report["candidate_selection_performed"] is False
+    assert report["answer_predictions_changed"] is False

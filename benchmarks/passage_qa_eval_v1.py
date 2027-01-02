@@ -388,6 +388,123 @@ def score_syntax_candidate_diagnostics(records: Iterable[dict], candidate_sets: 
     }
 
 
+def score_syntax_candidate_ranking(records: Iterable[dict], candidate_sets: dict) -> dict:
+    """Measure raw-score top-k ranking without selecting or promoting candidates."""
+    cutoffs = (1, 3, 5, 10)
+    totals = {
+        k: {"answerable": 0, "answerable_hit": 0, "unanswerable": 0,
+            "unanswerable_with_candidate": 0, "candidate_rows": 0,
+            "exact_candidate_rows": 0}
+        for k in cutoffs
+    }
+    by_question_type: dict[str, dict] = {}
+    by_relation: dict[str, dict] = {}
+    reciprocal_rank_sum = 0.0
+    reciprocal_rank_count = 0
+
+    def bucket():
+        return {"answerable": 0, "answerable_hit": 0, "unanswerable": 0,
+                "unanswerable_with_candidate": 0, "candidate_rows": 0,
+                "exact_candidate_rows": 0}
+
+    for record in records:
+        for question in record["questions"]:
+            result = candidate_sets.get(question["question_id"])
+            candidates = tuple(getattr(result, "candidates", ()))
+            # Deduplicate source spans, retaining the strongest score per span.
+            best = {}
+            for item in candidates:
+                span = tuple(item.source_span)
+                score = float(getattr(item, "syntactic_score", 0.0))
+                if span not in best or score > best[span][0]:
+                    best[span] = (score, item)
+            ordered = sorted(
+                ((score, span, item) for span, (score, item) in best.items()),
+                key=lambda row: (-row[0], row[1], getattr(row[2], "candidate_id", "")),
+            )
+            gold = {tuple(span) for span in question["gold_answer_spans"]}
+            first_rank = next(
+                (rank for rank, (_, span, _) in enumerate(ordered, 1) if span in gold),
+                None,
+            )
+            if question["answerable"] and first_rank is not None:
+                reciprocal_rank_sum += 1.0 / first_rank
+                reciprocal_rank_count += 1
+
+            qtype = str(question.get("question_type", "unknown"))
+            groups = [totals[k] for k in cutoffs]
+            type_group = by_question_type.setdefault(qtype, {k: bucket() for k in cutoffs})
+            groups.extend(type_group[k] for k in cutoffs)
+            relations = {str(getattr(item, "grammatical_relation", "unknown")) for item in candidates}
+            for relation in relations:
+                rel_group = by_relation.setdefault(relation, {k: bucket() for k in cutoffs})
+                groups.extend(rel_group[k] for k in cutoffs)
+
+            for k in cutoffs:
+                top = ordered[:k]
+                hit = any(span in gold for _, span, _ in top)
+                exact_rows = sum(span in gold for _, span, _ in top)
+                for group in (totals[k], type_group[k]):
+                    group["candidate_rows"] += len(top)
+                    group["exact_candidate_rows"] += exact_rows
+                    if question["answerable"]:
+                        group["answerable"] += 1
+                        group["answerable_hit"] += int(hit)
+                    else:
+                        group["unanswerable"] += 1
+                        group["unanswerable_with_candidate"] += int(bool(top))
+                for relation in relations:
+                    rel_group = by_relation[relation][k]
+                    rel_top = [
+                        row for row in top
+                        if str(getattr(row[2], "grammatical_relation", "unknown")) == relation
+                    ]
+                    rel_group["candidate_rows"] += len(rel_top)
+                    rel_group["exact_candidate_rows"] += sum(span in gold for _, span, _ in rel_top)
+                    if question["answerable"]:
+                        rel_group["answerable"] += 1
+                        rel_group["answerable_hit"] += int(any(span in gold for _, span, _ in rel_top))
+                    else:
+                        rel_group["unanswerable"] += 1
+                        rel_group["unanswerable_with_candidate"] += int(bool(rel_top))
+
+    def finish(groups):
+        output = {}
+        for name, values in sorted(groups.items()):
+            output[name] = {}
+            for k, v in values.items():
+                output[name][str(k)] = {
+                    **v,
+                    "answerable_top_k_exact_span_recall": (
+                        v["answerable_hit"] / v["answerable"] if v["answerable"] else 0.0
+                    ),
+                    "top_k_candidate_span_precision": (
+                        v["exact_candidate_rows"] / v["candidate_rows"]
+                        if v["candidate_rows"] else 0.0
+                    ),
+                    "unanswerable_top_k_candidate_rate": (
+                        v["unanswerable_with_candidate"] / v["unanswerable"]
+                        if v["unanswerable"] else 0.0
+                    ),
+                }
+        return output
+
+    return {
+        "schema": "WISE.SyntaxAnswerCandidateRankingDiagnostics.v1",
+        "ranked_by": "raw syntactic_score descending",
+        "overall": finish({"overall": totals})["overall"],
+        "by_question_type": finish(by_question_type),
+        "by_grammatical_relation": finish(by_relation),
+        "mean_reciprocal_rank_answerable_with_exact_candidate": (
+            reciprocal_rank_sum / reciprocal_rank_count if reciprocal_rank_count else 0.0
+        ),
+        "answerable_questions_with_exact_candidate": reciprocal_rank_count,
+        "candidate_scores_are_calibrated_probabilities": False,
+        "candidate_selection_performed": False,
+        "answer_predictions_changed": False,
+    }
+
+
 class _MemoizedAnalyzer:
     """Share the exact analysis used by meaning construction with diagnostics."""
 
@@ -458,6 +575,9 @@ def evaluate(
             )
     report = score_predictions(records, predictions, documents)
     report["syntax_candidate_diagnostics"] = score_syntax_candidate_diagnostics(
+        records, syntax_candidate_sets
+    )
+    report["syntax_candidate_ranking_diagnostics"] = score_syntax_candidate_ranking(
         records, syntax_candidate_sets
     )
     report["split"] = records[0]["split"]
