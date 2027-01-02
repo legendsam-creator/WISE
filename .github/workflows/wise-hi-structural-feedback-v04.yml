@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - research/wise-hi-feedback-weight-diagnostics-v0.6
+      - research/wise-hi-feedback-disposition-analysis-v0.7
   pull_request:
     branches:
       - research/wise-hi-lexical-feedback-impl-v0.3

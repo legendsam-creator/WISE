@@ -348,6 +348,125 @@ def _feedback_disposition_metrics(examples, baseline, index):
     }
 
 
+
+def _feedback_disposition_slices(examples, baseline, index):
+    """Aggregate disposition quality by evidence strength, rank and feature family.
+
+    Gold labels are read only after the index and feedback engine have produced
+    candidate dispositions. No gold label enters feature generation or ranking.
+    """
+    rows = []
+    engine = LexicalSenseFeedbackEngine()
+    for example, ranked in zip(examples, baseline):
+        if not ranked:
+            continue
+        candidates = tuple(
+            LexicalSenseCandidate(
+                candidate_id=f"{example.lemma}|{example.part_of_speech}|{synset_id}",
+                synset_id=synset_id,
+            )
+            for synset_id, _ in ranked
+        )
+        scores = {
+            candidate.candidate_id: score
+            for candidate, (_, score) in zip(candidates, ranked)
+        }
+        relations = index.relations_for(example, candidates, min_documents=2)
+        result = engine.rerank(
+            f"{example.genre}/{example.document_id}/{example.sentence_id}/{example.token_index}",
+            candidates, scores, relations, weight=0.1,
+        )
+        relation_by_candidate = {}
+        for relation in relations:
+            relation_by_candidate.setdefault(relation.candidate_id, []).append(relation)
+        for item in result.feedback:
+            related = relation_by_candidate.get(item.candidate_id, ())
+            support_docs = max(
+                (r.document_count for r in related if r.relation == "supports"), default=0
+            )
+            contradiction_docs = max(
+                (r.document_count for r in related if r.relation == "contradicts"), default=0
+            )
+            families = sorted({
+                "syntax" if r.feature.startswith("syn:") else
+                "verb_relation" if r.feature.startswith("vrel:") else
+                "phrase" if r.feature.startswith("p:") else "other"
+                for r in related
+            }) or ["none"]
+            candidate_rank = next(
+                (rank for rank, candidate in enumerate(candidates)
+                 if candidate.candidate_id == item.candidate_id), len(candidates)
+            )
+            rows.append({
+                "disposition": item.disposition,
+                "correct": item.synset_id == example.gold_synset_id,
+                "support_documents": support_docs,
+                "contradiction_documents": contradiction_docs,
+                "rank_bucket": "1" if candidate_rank == 0 else "2" if candidate_rank == 1 else "3+",
+                "feature_families": families,
+            })
+
+    def summarize(selected):
+        support = [r for r in selected if r["disposition"] == "corroborated"]
+        contradiction = [r for r in selected if r["disposition"] == "contradicted"]
+        correct = sum(r["correct"] for r in selected)
+        incorrect = len(selected) - correct
+        return {
+            "candidate_decisions": len(selected),
+            "corroborated": len(support),
+            "support_precision": (
+                sum(r["correct"] for r in support) / len(support) if support else None
+            ),
+            "support_recall": (
+                sum(r["correct"] for r in support) / correct if correct else None
+            ),
+            "contradicted": len(contradiction),
+            "contradiction_precision": (
+                sum(not r["correct"] for r in contradiction) / len(contradiction)
+                if contradiction else None
+            ),
+            "contradiction_recall": (
+                sum(not r["correct"] for r in contradiction) / incorrect
+                if incorrect else None
+            ),
+        }
+
+    dimensions = {
+        "support_strength": lambda r: (
+            "0" if r["support_documents"] == 0 else
+            "2-3" if r["support_documents"] <= 3 else
+            "4-7" if r["support_documents"] <= 7 else "8+"
+        ),
+        "contradiction_strength": lambda r: (
+            "0" if r["contradiction_documents"] == 0 else
+            "2-3" if r["contradiction_documents"] <= 3 else
+            "4-7" if r["contradiction_documents"] <= 7 else "8+"
+        ),
+        "baseline_candidate_rank": lambda r: r["rank_bucket"],
+    }
+    output = {}
+    for dimension, key_fn in dimensions.items():
+        groups = {}
+        for row in rows:
+            groups.setdefault(key_fn(row), []).append(row)
+        output[dimension] = {
+            key: summarize(group) for key, group in sorted(groups.items())
+        }
+    family_groups = {}
+    for row in rows:
+        for family in row["feature_families"]:
+            family_groups.setdefault(family, []).append(row)
+    output["feature_family"] = {
+        key: summarize(group) for key, group in sorted(family_groups.items())
+    }
+    output["candidate_decisions"] = len(rows)
+    output["interpretation"] = (
+        "All slices are post-hoc diagnostics. Gold labels are used only for scoring; "
+        "they do not enter evidence generation, candidate ranking or slice assignment."
+    )
+    return output
+
+
 def _document_group_summary(examples, rankings, temperature):
     grouped = _grouped_metrics(
         examples, rankings, temperature,
@@ -597,6 +716,9 @@ def evaluate(semcor_root: Path, wordnet_path: Path) -> dict:
         "evaluation": {
             "methods": methods,
             "feedback_disposition_diagnostics": _feedback_disposition_metrics(
+                splits["test"], test_baseline, index
+            ),
+            "feedback_disposition_slices": _feedback_disposition_slices(
                 splits["test"], test_baseline, index
             ),
             "hybrid_by_lemma": _grouped_metrics(
