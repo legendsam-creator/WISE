@@ -7,6 +7,7 @@ engine; downstream experiments must measure collision rates and transfer.
 from __future__ import annotations
 
 import hashlib
+import sqlite3
 from dataclasses import dataclass
 from typing import Iterable, Mapping
 
@@ -160,3 +161,107 @@ def encode_record(fields: Mapping[str, str], dimension: int = 8192,
         for role, value in sorted(fields.items())
     ]
     return bundle(slots, tie_seed=seed)
+
+
+class SQLiteAssociativeMemory:
+    """Disk-backed associative memory with bounded batch retrieval.
+
+    Vectors are stored as fixed-width little-endian BLOBs. Query scans rows in
+    bounded batches and retains only top_k matches in Python memory. This is a
+    simple exact Hamming baseline, not an approximate-nearest-neighbour index.
+    """
+
+    schema = "WISE.SQLiteAssociativeMemory.v1"
+
+    def __init__(self, path: str, dimension: int, batch_size: int = 256):
+        if dimension < 1:
+            raise ValueError("dimension must be positive")
+        if batch_size < 1:
+            raise ValueError("batch_size must be positive")
+        self.dimension = dimension
+        self.batch_size = batch_size
+        self._connection = sqlite3.connect(path)
+        self._connection.execute(
+            "CREATE TABLE IF NOT EXISTS memory_meta ("
+            "singleton INTEGER PRIMARY KEY CHECK(singleton = 1), "
+            "schema TEXT NOT NULL, dimension INTEGER NOT NULL)"
+        )
+        self._connection.execute(
+            "CREATE TABLE IF NOT EXISTS memory_vectors ("
+            "key TEXT PRIMARY KEY, vector BLOB NOT NULL)"
+        )
+        row = self._connection.execute(
+            "SELECT schema, dimension FROM memory_meta WHERE singleton = 1"
+        ).fetchone()
+        if row is None:
+            self._connection.execute(
+                "INSERT INTO memory_meta(singleton, schema, dimension) "
+                "VALUES(1, ?, ?)",
+                (self.schema, dimension),
+            )
+            self._connection.commit()
+        elif row != (self.schema, dimension):
+            self._connection.close()
+            raise ValueError(
+                f"memory schema/dimension mismatch: stored={row!r}, "
+                f"requested={(self.schema, dimension)!r}"
+            )
+
+    def add(self, key: str, vector: BinaryVector) -> None:
+        if not isinstance(key, str) or not key:
+            raise ValueError("memory key must be a non-empty string")
+        if vector.dimension != self.dimension:
+            raise ValueError("hypervector dimensions must match memory")
+        packed = vector.bits.to_bytes(vector.packed_bytes, "little")
+        with self._connection:
+            self._connection.execute(
+                "INSERT INTO memory_vectors(key, vector) VALUES(?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET vector=excluded.vector",
+                (key, sqlite3.Binary(packed)),
+            )
+
+    def query(self, vector: BinaryVector, top_k: int = 5) -> tuple[MemoryMatch, ...]:
+        if vector.dimension != self.dimension:
+            raise ValueError("hypervector dimensions must match memory")
+        if top_k < 1:
+            raise ValueError("top_k must be positive")
+        best: list[MemoryMatch] = []
+        cursor = self._connection.execute(
+            "SELECT key, vector FROM memory_vectors ORDER BY key"
+        )
+        while True:
+            rows = cursor.fetchmany(self.batch_size)
+            if not rows:
+                break
+            for key, packed in rows:
+                stored_bits = int.from_bytes(packed, "little")
+                score = 1.0 - (
+                    (vector.bits ^ stored_bits).bit_count() / self.dimension
+                )
+                best.append(MemoryMatch(key, score))
+                best.sort(key=lambda item: (-item.score, item.key))
+                if len(best) > top_k:
+                    best.pop()
+        return tuple(best)
+
+    def remove(self, key: str) -> bool:
+        with self._connection:
+            cursor = self._connection.execute(
+                "DELETE FROM memory_vectors WHERE key = ?", (key,)
+            )
+        return cursor.rowcount > 0
+
+    def __len__(self) -> int:
+        row = self._connection.execute(
+            "SELECT COUNT(*) FROM memory_vectors"
+        ).fetchone()
+        return int(row[0])
+
+    def close(self) -> None:
+        self._connection.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        self.close()
