@@ -232,8 +232,9 @@ def test_oblique_marker_adds_a_preposition_inclusive_candidate():
         ),),
     )
     result = SyntaxGroundedAnswerCandidateLayerV1().generate(
-        document, {"u1": analysis}, "Where did Maya arrive?"
-   , include_marker_phrase=True )
+        document, {"u1": analysis}, "Where did Maya arrive?",
+        include_marker_phrase=True,
+    )
     spans = {candidate.text for candidate in result.candidates}
     assert "city" in spans
     assert "the old city" in spans
