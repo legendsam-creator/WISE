@@ -256,6 +256,10 @@ def _score_sentence(
                 for index in marker_predicted_indices
             ):
                 pp_attachment_diagnostics["missed_marker_wrong_pos"] += 1
+                for index in marker_predicted_indices:
+                    pp_attachment_diagnostics[
+                        f"missed_marker_wrong_pos_{predicted.tokens[index].upos}"
+                    ] += 1
             else:
                 same_child_relations = [
                     item.relation for item in predicted.arguments
@@ -285,6 +289,13 @@ def _score_sentence(
                             nominal_candidates.append(candidate_index)
                     if not nominal_candidates:
                         pp_attachment_diagnostics["missed_marker_no_nominal_target"] += 1
+                        next_pos = (
+                            predicted.tokens[marker_index + 1].upos
+                            if marker_index + 1 < len(predicted.tokens) else "END"
+                        )
+                        pp_attachment_diagnostics[
+                            f"missed_marker_no_nominal_target_next_pos_{next_pos}"
+                        ] += 1
                     else:
                         selected_target = nominal_candidates[-1]
                         selected_gold = predicted_to_gold.get(selected_target)
@@ -296,8 +307,14 @@ def _score_sentence(
                             if index in predicted_to_gold
                         }:
                             pp_attachment_diagnostics["missed_gold_child_not_selected_by_target_rule"] += 1
+                            pp_attachment_diagnostics[
+                                f"missed_gold_child_not_selected_candidate_count_{len(nominal_candidates)}"
+                            ] += 1
                         else:
                             pp_attachment_diagnostics["missed_gold_child_not_in_candidate_span"] += 1
+                            pp_attachment_diagnostics[
+                                f"missed_gold_child_not_in_candidate_span_selected_pos_{predicted.tokens[selected_target].upos}"
+                            ] += 1
     for child, details in gold_pp_attachment_by_child.items():
         if details["relation"] == "nmod":
             pp_attachment_diagnostics["gold_nominal_modifier"] += 1
