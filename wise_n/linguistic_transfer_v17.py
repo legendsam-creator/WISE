@@ -1043,13 +1043,22 @@ class EnglishLinguisticTransfer:
                         # not globally relabel X tokens as nouns.
                         cursor = candidate_index - 1
                         adjective_count = 0
-                        while (
-                            cursor > marker_end
-                            and tokens[cursor].upos in {"ADJ", "NUM"}
-                            and adjective_count < 3
+                        nominal_compound_count = 0
+                        while cursor > marker_end and (
+                            (
+                                tokens[cursor].upos in {"ADJ", "NUM"}
+                                and adjective_count < 3
+                            )
+                            or (
+                                tokens[cursor].upos in {"NOUN", "PROPN"}
+                                and nominal_compound_count < 2
+                            )
                         ):
+                            if tokens[cursor].upos in {"ADJ", "NUM"}:
+                                adjective_count += 1
+                            else:
+                                nominal_compound_count += 1
                             cursor -= 1
-                            adjective_count += 1
                         # A determiner is strong evidence, but English
                         # permits determinerless adjective-led nominal PPs
                         # (for example, "with advanced zorbax"). Accept this
@@ -1060,6 +1069,7 @@ class EnglishLinguisticTransfer:
                             and (
                                 tokens[cursor].upos == "DET"
                                 or adjective_count > 0
+                                or nominal_compound_count > 0
                             )
                         )
                     if is_nominal_candidate:
