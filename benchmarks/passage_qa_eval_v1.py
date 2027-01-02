@@ -261,11 +261,22 @@ def score_predictions(records: Iterable[dict], predictions: dict[str, PassageAns
 
 
 def score_syntax_candidate_diagnostics(records: Iterable[dict], candidate_sets: dict) -> dict:
-    """Measure candidate span recall independently of answer selection and assertion."""
+    """Measure candidate span recall and expose aggregate error patterns."""
     questions = answerable = unanswerable = 0
     questions_with_candidates = answerable_with_candidates = 0
     answerable_with_exact_span = unanswerable_with_candidates = 0
     candidate_rows = unique_candidate_spans = exact_candidate_spans = 0
+    by_question_type: dict[str, dict] = {}
+    by_grammatical_relation: dict[str, dict] = {}
+
+    def bucket() -> dict:
+        return {
+            "questions": 0, "answerable_questions": 0, "unanswerable_questions": 0,
+            "questions_with_candidates": 0, "answerable_questions_with_exact_span": 0,
+            "candidate_rows": 0, "unique_candidate_spans": 0,
+            "exact_gold_span_candidate_spans": 0,
+        }
+
     for record in records:
         for question in record["questions"]:
             questions += 1
@@ -274,17 +285,70 @@ def score_syntax_candidate_diagnostics(records: Iterable[dict], candidate_sets: 
             unanswerable += int(not is_answerable)
             result = candidate_sets.get(question["question_id"])
             candidates = tuple(getattr(result, "candidates", ()))
-            candidate_rows += len(candidates)
             spans = {tuple(item.source_span) for item in candidates}
+            gold = {tuple(span) for span in question["gold_answer_spans"]}
+            exact = spans & gold
+            candidate_rows += len(candidates)
             unique_candidate_spans += len(spans)
             has_candidates = bool(spans)
             questions_with_candidates += int(has_candidates)
             answerable_with_candidates += int(is_answerable and has_candidates)
             unanswerable_with_candidates += int(not is_answerable and has_candidates)
-            gold = {tuple(span) for span in question["gold_answer_spans"]}
-            exact = spans & gold
             exact_candidate_spans += len(exact)
             answerable_with_exact_span += int(is_answerable and bool(exact))
+
+            qtype = str(question.get("question_type", "unknown"))
+            qbucket = by_question_type.setdefault(qtype, bucket())
+            qbucket["questions"] += 1
+            qbucket["answerable_questions"] += int(is_answerable)
+            qbucket["unanswerable_questions"] += int(not is_answerable)
+            qbucket["questions_with_candidates"] += int(has_candidates)
+            qbucket["answerable_questions_with_exact_span"] += int(is_answerable and bool(exact))
+            qbucket["candidate_rows"] += len(candidates)
+            qbucket["unique_candidate_spans"] += len(spans)
+            qbucket["exact_gold_span_candidate_spans"] += len(exact)
+
+            relation_spans: dict[str, set[tuple[int, int]]] = {}
+            relation_gold: dict[str, set[tuple[int, int]]] = {}
+            for item in candidates:
+                relation = str(getattr(item, "grammatical_relation", "unknown"))
+                relation_spans.setdefault(relation, set()).add(tuple(item.source_span))
+                relation_gold.setdefault(relation, set()).update(gold)
+            for relation, rel_spans in relation_spans.items():
+                rbucket = by_grammatical_relation.setdefault(relation, bucket())
+                rel_exact = rel_spans & relation_gold[relation]
+                rbucket["questions"] += 1
+                rbucket["answerable_questions"] += int(is_answerable)
+                rbucket["unanswerable_questions"] += int(not is_answerable)
+                rbucket["questions_with_candidates"] += 1
+                rbucket["answerable_questions_with_exact_span"] += int(is_answerable and bool(rel_exact))
+                rbucket["candidate_rows"] += sum(
+                    1 for item in candidates
+                    if str(getattr(item, "grammatical_relation", "unknown")) == relation
+                )
+                rbucket["unique_candidate_spans"] += len(rel_spans)
+                rbucket["exact_gold_span_candidate_spans"] += len(rel_exact)
+
+    def finalize(groups: dict[str, dict]) -> dict:
+        output = {}
+        for name, values in sorted(groups.items()):
+            item = dict(values)
+            item["candidate_span_precision"] = (
+                values["exact_gold_span_candidate_spans"] / values["unique_candidate_spans"]
+                if values["unique_candidate_spans"] else 0.0
+            )
+            item["answerable_exact_span_recall"] = (
+                values["answerable_questions_with_exact_span"] / values["answerable_questions"]
+                if values["answerable_questions"] else 0.0
+            )
+            item["unanswerable_candidate_rate"] = (
+                (values["unanswerable_questions"] if values["questions_with_candidates"]
+                 else 0) / values["unanswerable_questions"]
+                if values["unanswerable_questions"] else 0.0
+            )
+            output[name] = item
+        return output
+
     return {
         "schema": "WISE.SyntaxAnswerCandidateDiagnostics.v1",
         "questions": questions,
@@ -312,6 +376,8 @@ def score_syntax_candidate_diagnostics(records: Iterable[dict], candidate_sets: 
         "unanswerable_candidate_rate": (
             unanswerable_with_candidates / unanswerable if unanswerable else 0.0
         ),
+        "by_question_type": finalize(by_question_type),
+        "by_grammatical_relation": finalize(by_grammatical_relation),
         "candidate_generation_only": True,
         "changes_answer_predictions": False,
         "candidate_scores_are_calibrated_probabilities": False,
