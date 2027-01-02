@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from itertools import combinations
 from typing import Mapping
 
+from .semantic_ir import SYMBOLIC_RULE_SCHEMA, SemanticFrame
 from .world import World
 
 
@@ -81,15 +82,54 @@ def _matches_index(feature: RelationalFeature, node_id: str, by_id, adjacency) -
 
 @dataclass(frozen=True)
 class LearnedConjunction:
+    root_type: str
+    root_attribute: str
     features: tuple[RelationalFeature, ...]
 
     def matches(self, world: World, node_id: str) -> bool:
-        if not self.features:
-            return False
         by_id, adjacency = _world_index(world)
+        root = by_id.get(node_id)
+        if (root is None or root.kind != self.root_type
+                or self.root_attribute not in root.attributes):
+            return False
         return all(
             _matches_index(feature, node_id, by_id, adjacency)
             for feature in self.features
+        )
+
+    def to_semantic_frame(
+        self, *, name: str, source: str, confidence: float = 1.0
+    ) -> SemanticFrame:
+        """Export the learned rule through the existing WISE SymbolicRule contract."""
+        _nonempty(name, "rule name")
+        _nonempty(source, "rule source")
+        predicates = []
+        for feature in self.features:
+            if not 1 <= len(feature.path) <= 3:
+                raise ValueError("SymbolicRule export supports path depths from one to three")
+            predicates.append({
+                "path": [
+                    {
+                        "relation": relation,
+                        "target_type": target_type,
+                        "target_attribute": target_attribute,
+                    }
+                    for relation, target_type, target_attribute in feature.path
+                ],
+                "negated": False,
+            })
+        return SemanticFrame(
+            task={
+                "schema": SYMBOLIC_RULE_SCHEMA,
+                "name": name,
+                "root_type": self.root_type,
+                "root_attribute": self.root_attribute,
+                "predicates": predicates,
+                "support": None,
+                "counterexamples": None,
+            },
+            source=source,
+            confidence=confidence,
         )
 
 
@@ -177,6 +217,45 @@ def learn_conjunction(
     if max_path_depth < 0 or max_features < 1 or max_candidates < 1:
         raise ValueError("max_path_depth must be non-negative; other limits must be positive")
 
+    positive_nodes = [by_id[node_id] for node_id in positives]
+    positive_types = {node.kind for node in positive_nodes}
+    if len(positive_types) != 1:
+        return RuleLearningResult(
+            "no_solution", None, 0, 0, False,
+            "positive examples must share one root node type for SymbolicRule export",
+        )
+    root_type = next(iter(positive_types))
+    common_attributes = set(positive_nodes[0].attributes)
+    for node in positive_nodes[1:]:
+        common_attributes.intersection_update(node.attributes)
+    if not common_attributes:
+        return RuleLearningResult(
+            "no_solution", None, 0, 0, False,
+            "positive examples have no common root attribute",
+        )
+    root_attribute = min(
+        common_attributes,
+        key=lambda attribute: (
+            -sum(
+                by_id[node_id].kind != root_type
+                or attribute not in by_id[node_id].attributes
+                for node_id in negatives
+            ),
+            attribute,
+        ),
+    )
+    eligible_negatives = tuple(
+        node_id for node_id in negatives
+        if by_id[node_id].kind == root_type
+        and root_attribute in by_id[node_id].attributes
+    )
+    if not eligible_negatives:
+        return RuleLearningResult(
+            "found", LearnedConjunction(root_type, root_attribute, ()),
+            0, 0, False,
+            "root type/attribute alone separates the supplied examples",
+        )
+
     by_id, adjacency = _world_index(world)
     paths = _observed_paths(world, max_path_depth, max_features)
     if paths is None:
@@ -185,35 +264,26 @@ def learn_conjunction(
             "observed typed path vocabulary or traversal-state budget exceeded",
         )
 
-    root_types = sorted({node.kind for node in world.nodes})
-    root_attributes = sorted({
-        attribute for node in world.nodes for attribute in node.attributes
-    })
     features = []
     explored = 0
     for path in paths:
         if not path:
-            candidates = (
-                RelationalFeature((), root_type, attribute)
-                for root_type in root_types for attribute in root_attributes
+            continue
+        feature = RelationalFeature(path)
+        if explored >= max_candidates:
+            return RuleLearningResult(
+                "truncated", None, explored, len(features), True,
+                "feature evaluation exceeded max_candidates",
             )
-        else:
-            candidates = (RelationalFeature(path),)
-        for feature in candidates:
-            if explored >= max_candidates:
-                return RuleLearningResult(
-                    "truncated", None, explored, len(features), True,
-                    "feature evaluation exceeded max_candidates",
-                )
-            explored += 1
-            if all(_matches_index(feature, node_id, by_id, adjacency)
-                   for node_id in positives):
-                excluded = frozenset(
-                    node_id for node_id in negatives
-                    if not _matches_index(feature, node_id, by_id, adjacency)
-                )
-                if excluded:
-                    features.append((feature, excluded))
+        explored += 1
+        if all(_matches_index(feature, node_id, by_id, adjacency)
+               for node_id in positives):
+            excluded = frozenset(
+                node_id for node_id in eligible_negatives
+                if not _matches_index(feature, node_id, by_id, adjacency)
+            )
+            if excluded:
+                features.append((feature, excluded))
 
     # One representative per identical negative-exclusion signature suffices:
     # all retained features already cover every positive example.
@@ -227,10 +297,10 @@ def learn_conjunction(
     if not candidates:
         return RuleLearningResult(
             "no_solution", None, explored, 0, False,
-            "no observed typed predicate separates any negative while covering all positives",
+            "no observed typed predicate separates eligible negative examples while covering all positives",
         )
 
-    all_negatives = frozenset(negatives)
+    all_negatives = frozenset(eligible_negatives)
     search_explored = 0
     for width in range(1, len(candidates) + 1):
         for indices in combinations(range(len(candidates)), width):
@@ -242,12 +312,15 @@ def learn_conjunction(
             search_explored += 1
             covered = frozenset().union(*(candidates[index][1] for index in indices))
             if covered == all_negatives:
-                rule = LearnedConjunction(tuple(candidates[index][0] for index in indices))
+                rule = LearnedConjunction(
+                    root_type, root_attribute,
+                    tuple(candidates[index][0] for index in indices),
+                )
                 return RuleLearningResult(
                     "found", rule, explored + search_explored, len(candidates), False,
                     "smallest observed typed-predicate conjunction separates supplied examples",
                 )
     return RuleLearningResult(
         "no_solution", None, explored + search_explored, len(candidates), False,
-        "no conjunction in the observed typed-predicate vocabulary separates the examples",
+        "no conjunction in the observed typed-predicate vocabulary separates eligible negatives",
     )
