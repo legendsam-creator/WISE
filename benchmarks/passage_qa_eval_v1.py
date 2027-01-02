@@ -340,7 +340,7 @@ def score_syntax_candidate_diagnostics(records: Iterable[dict], candidate_sets: 
                 values["exact_gold_span_candidate_spans"] / values["unique_candidate_spans"]
                 if values["unique_candidate_spans"] else 0.0
             )
-            item["answerable_exact_span_recall_given_candidate_question"] = (
+            item["answerable_exact_span_recall"] = (
                 values["answerable_questions_with_exact_span"] / values["answerable_questions"]
                 if values["answerable_questions"] else 0.0
             )
