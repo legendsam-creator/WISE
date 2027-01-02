@@ -9,6 +9,7 @@ on:
       - "wise_n/hybrid_semantic_adapter_v1.py"
       - "benchmarks/semcor_lexical_feedback_v03.py"
       - "tests/test_lexical_feedback_v1.py"
+      - "tests/test_semcor_lexical_feedback_v03.py"
       - "tests/test_hybrid_semantic_lexical_feedback_v1.py"
       - ".github/workflows/wise-hi-lexical-feedback-v03.yml"
   workflow_dispatch:
