@@ -1,9 +1,12 @@
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from benchmarks.passage_qa_eval_v1 import read_records, score_predictions
+from benchmarks.passage_qa_eval_v1 import (
+    read_records, score_predictions, score_syntax_candidate_diagnostics,
+)
 from wise_n.passage_question_reasoner_v1 import PassageAnswer
 from wise_n.document_meaning_v1 import compose_document
 from wise_n.utterance_meaning_v1 import MeaningEvidence, UtteranceMeaning
@@ -142,3 +145,32 @@ def test_read_records_validates_original_source_offsets(tmp_path):
     path.write_text(json.dumps(row) + "\n", encoding="utf-8")
     with pytest.raises(ValueError, match="source offsets"):
         read_records(path, expected_split="validation")
+
+
+
+def test_syntax_candidate_diagnostics_measure_recall_without_changing_predictions():
+    row = _record()
+    row["questions"].append({
+        "question_id": "q-2", "text": "Where was it delivered?",
+        "question_type": "where", "answerable": False, "gold_answer_spans": [],
+    })
+    candidates = {
+        "q-1": SimpleNamespace(candidates=(
+            SimpleNamespace(source_span=(0, 4)),
+            SimpleNamespace(source_span=(5, 14)),
+            SimpleNamespace(source_span=(0, 4)),
+        )),
+        "q-2": SimpleNamespace(candidates=(
+            SimpleNamespace(source_span=(5, 14)),
+        )),
+    }
+    report = score_syntax_candidate_diagnostics((row,), candidates)
+    assert report["questions"] == 2
+    assert report["candidate_rows"] == 4
+    assert report["unique_candidate_spans"] == 3
+    assert report["exact_gold_span_candidate_spans"] == 1
+    assert report["answerable_exact_span_recall"] == 1.0
+    assert report["candidate_span_precision"] == pytest.approx(1 / 3)
+    assert report["unanswerable_candidate_rate"] == 1.0
+    assert report["changes_answer_predictions"] is False
+    assert report["semantic_roles_asserted"] is False

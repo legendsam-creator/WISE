@@ -11,6 +11,8 @@ on:
       - "benchmarks/fetch_human_authored_eval_sources.py"
       - "benchmarks/human_authored_meaning_eval_v1.py"
       - "benchmarks/passage_qa_eval_v1.py"
+      - "wise_n/syntax_answer_candidates_v1.py"
+      - "tests/test_syntax_answer_candidates_v1.py"
       - "benchmarks/squad_v2_adapter_v1.py"
       - "wise_n/sentence_segmentation_v1.py"
       - "tests/test_sentence_segmentation_v1.py"
@@ -62,7 +64,7 @@ jobs:
       - name: Install runtime dependencies
         run: python -m pip install -r requirements.txt
       - name: Test segmentation, source offsets, compact export and passage-QA contracts
-        run: python -m pytest -q tests/test_sentence_segmentation_v1.py tests/test_source_offsets_v1.py tests/test_squad_v2_adapter_v1.py tests/test_compact_analyzer_export_v1.py tests/test_passage_qa_eval_v1.py tests/test_passage_question_reasoner_v1.py
+        run: python -m pytest -q tests/test_sentence_segmentation_v1.py tests/test_source_offsets_v1.py tests/test_squad_v2_adapter_v1.py tests/test_compact_analyzer_export_v1.py tests/test_passage_qa_eval_v1.py tests/test_passage_question_reasoner_v1.py tests/test_syntax_answer_candidates_v1.py
       - name: Run full repository regression suite
         run: python -m pytest -q
 

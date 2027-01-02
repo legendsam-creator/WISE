@@ -126,3 +126,41 @@ def test_validation_certificate_must_match_recomputed_wilson_bound():
     )
     with pytest.raises(ValueError, match="does not verify"):
         layer.promote(candidate, certificate)
+
+
+
+def test_candidate_layer_accepts_real_document_and_linguistic_transfer_dataclasses():
+    from wise_n.document_meaning_v1 import compose_document
+    from wise_n.linguistic_transfer_v17 import (
+        ArgumentHypothesis, LinguisticTransferAnalysis, TransferToken,
+        LINGUISTIC_TRANSFER_SCHEMA,
+    )
+    from wise_n.utterance_meaning_v1 import UtteranceMeaning
+
+    text = "Maya delivered the parcel."
+    meaning = UtteranceMeaning("u1", text)
+    document = compose_document(
+        (meaning,), document_id="real-contract",
+        source_text=text, utterance_spans=((0, len(text)),),
+        candidate_ranker=False,
+    )
+    tokens = (
+        TransferToken(0, "Maya", "Maya", "PROPN", 0, 4, "unknown", 1.0, 1.0),
+        TransferToken(1, "delivered", "deliver", "VERB", 5, 14, "past", 1.0, 1.0),
+        TransferToken(2, "parcel", "parcel", "NOUN", 19, 25, "unknown", 1.0, 1.0),
+    )
+    analysis = LinguisticTransferAnalysis(
+        schema=LINGUISTIC_TRANSFER_SCHEMA, text=text, tokens=tokens,
+        arguments=(
+            ArgumentHypothesis(1, 0, "nsubj", 0.91, "ud_dependency"),
+            ArgumentHypothesis(1, 2, "obj", 0.87, "ud_dependency"),
+        ),
+        features=(), morphology_coverage=1.0, pos_coverage=1.0,
+        semantic_grounding_coverage=0.0,
+    )
+    result = SyntaxGroundedAnswerCandidateLayerV1().generate(
+        document, {"u1": analysis}, "Who delivered the parcel?"
+    )
+    assert {item.text for item in result.candidates} == {"Maya", "parcel"}
+    assert all(document.text[slice(*item.source_span)] == item.text
+               for item in result.candidates)

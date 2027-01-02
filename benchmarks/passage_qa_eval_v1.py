@@ -16,6 +16,9 @@ from wise_n.english_meaning_graph_v2 import PredicateRoleFrameLearner
 from wise_n.linguistic_transfer_v17 import EnglishLinguisticTransfer
 from wise_n.passage_question_reasoner_v1 import PassageAnswer, PassageQuestionReasonerV1
 from wise_n.shared_semantic_system_v1 import SharedSemanticSystemV1
+from wise_n.syntax_answer_candidates_v1 import (
+    SyntaxGroundedAnswerCandidateLayerV1,
+)
 from wise_n.word_sense_v16 import SparseSenseDisambiguator
 from wise_n.wordnet_semantics_v15 import WordNetLexicalGraph
 
@@ -257,6 +260,81 @@ def score_predictions(records: Iterable[dict], predictions: dict[str, PassageAns
     }
 
 
+def score_syntax_candidate_diagnostics(records: Iterable[dict], candidate_sets: dict) -> dict:
+    """Measure candidate span recall independently of answer selection and assertion."""
+    questions = answerable = unanswerable = 0
+    questions_with_candidates = answerable_with_candidates = 0
+    answerable_with_exact_span = unanswerable_with_candidates = 0
+    candidate_rows = unique_candidate_spans = exact_candidate_spans = 0
+    for record in records:
+        for question in record["questions"]:
+            questions += 1
+            is_answerable = question["answerable"]
+            answerable += int(is_answerable)
+            unanswerable += int(not is_answerable)
+            result = candidate_sets.get(question["question_id"])
+            candidates = tuple(getattr(result, "candidates", ()))
+            candidate_rows += len(candidates)
+            spans = {tuple(item.source_span) for item in candidates}
+            unique_candidate_spans += len(spans)
+            has_candidates = bool(spans)
+            questions_with_candidates += int(has_candidates)
+            answerable_with_candidates += int(is_answerable and has_candidates)
+            unanswerable_with_candidates += int(not is_answerable and has_candidates)
+            gold = {tuple(span) for span in question["gold_answer_spans"]}
+            exact = spans & gold
+            exact_candidate_spans += len(exact)
+            answerable_with_exact_span += int(is_answerable and bool(exact))
+    return {
+        "schema": "WISE.SyntaxAnswerCandidateDiagnostics.v1",
+        "questions": questions,
+        "answerable_questions": answerable,
+        "unanswerable_questions": unanswerable,
+        "questions_with_candidates": questions_with_candidates,
+        "answerable_questions_with_candidates": answerable_with_candidates,
+        "answerable_questions_with_exact_gold_span": answerable_with_exact_span,
+        "unanswerable_questions_with_candidates": unanswerable_with_candidates,
+        "candidate_rows": candidate_rows,
+        "unique_candidate_spans": unique_candidate_spans,
+        "exact_gold_span_candidate_spans": exact_candidate_spans,
+        "mean_unique_candidate_spans_per_question": (
+            unique_candidate_spans / questions if questions else 0.0
+        ),
+        "candidate_span_precision": (
+            exact_candidate_spans / unique_candidate_spans if unique_candidate_spans else 0.0
+        ),
+        "answerable_candidate_coverage": (
+            answerable_with_candidates / answerable if answerable else 0.0
+        ),
+        "answerable_exact_span_recall": (
+            answerable_with_exact_span / answerable if answerable else 0.0
+        ),
+        "unanswerable_candidate_rate": (
+            unanswerable_with_candidates / unanswerable if unanswerable else 0.0
+        ),
+        "candidate_generation_only": True,
+        "changes_answer_predictions": False,
+        "candidate_scores_are_calibrated_probabilities": False,
+        "semantic_roles_asserted": False,
+    }
+
+
+class _MemoizedAnalyzer:
+    """Share the exact analysis used by meaning construction with diagnostics."""
+
+    def __init__(self, analyzer: EnglishLinguisticTransfer) -> None:
+        self._analyzer = analyzer
+        self.analyses: dict[str, object] = {}
+
+    def analyze(self, text: str):
+        if text not in self.analyses:
+            self.analyses[text] = self._analyzer.analyze(text)
+        return self.analyses[text]
+
+    def __getattr__(self, name: str):
+        return getattr(self._analyzer, name)
+
+
 def evaluate(
     records: tuple[dict, ...],
     analyzer: EnglishLinguisticTransfer,
@@ -266,8 +344,9 @@ def evaluate(
     sense_model_parameters: dict | None = None,
     component_metadata: dict | None = None,
 ) -> dict:
+    memoized_analyzer = _MemoizedAnalyzer(analyzer)
     system = SharedSemanticSystemV1(
-        analyzer,
+        memoized_analyzer,
         role_frames=role_frames,
         sense_disambiguator=sense_disambiguator,
         sense_model_parameters=sense_model_parameters,
@@ -275,6 +354,8 @@ def evaluate(
     reasoner = PassageQuestionReasonerV1()
     predictions: dict[str, PassageAnswer] = {}
     documents = {}
+    syntax_candidate_layer = SyntaxGroundedAnswerCandidateLayerV1()
+    syntax_candidate_sets = {}
     for index, record in enumerate(records):
         texts = tuple(item["text"] for item in record["utterances"])
         source_text = record.get("source_text")
@@ -290,11 +371,21 @@ def evaluate(
             utterance_spans=source_spans,
         )
         documents[record["document_id"]] = interpreted.document
+        analyses = {
+            utterance.utterance_id: memoized_analyzer.analyses[utterance.text]
+            for utterance in interpreted.document.utterances
+        }
         for question in record["questions"]:
             predictions[question["question_id"]] = reasoner.answer(
                 interpreted.document, question["text"]
             )
+            syntax_candidate_sets[question["question_id"]] = syntax_candidate_layer.generate(
+                interpreted.document, analyses, question["text"]
+            )
     report = score_predictions(records, predictions, documents)
+    report["syntax_candidate_diagnostics"] = score_syntax_candidate_diagnostics(
+        records, syntax_candidate_sets
+    )
     report["split"] = records[0]["split"]
     report["analyzer"] = "caller-supplied compact EnglishLinguisticTransfer"
     report["semantic_components"] = component_metadata or {
