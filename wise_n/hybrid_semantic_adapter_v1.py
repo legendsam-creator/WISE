@@ -1,16 +1,23 @@
 """Connect contextual utterance construction to bounded hybrid reasoning.
 
-This adapter wires WISE's existing contextual sense candidates and evidence-
-carrying meaning graph into the bidirectional symbolic reasoner. Feedback is
-still advisory: only an explicitly supplied refiner may revise candidate-level
-fields, and the reasoner validates that no evidence or truth-bearing claim is
-changed or manufactured.
+This adapter wires WISE's contextual sense candidates and evidence-carrying
+meaning graph into bidirectional symbolic reasoning and lexical-sense feedback.
+All feedback remains advisory; it never selects or promotes a lexical sense.
 """
 from __future__ import annotations
 
+from typing import Iterable, Mapping
+
 from .english_meaning_graph_v2 import PredicateRoleFrameLearner, build_utterance_meaning_v2
 from .hybrid_reasoning_v1 import FeedbackRefiner, HybridReasoningEngine, HybridReasoningResult
+from .lexical_feedback_v1 import (
+    ContextualSenseRelation,
+    LexicalFeedbackResult,
+    LexicalSenseFeedbackEngine,
+    candidates_from_mention,
+)
 from .linguistic_transfer_v17 import EnglishLinguisticTransfer
+from .utterance_meaning_v1 import UtteranceMeaning
 from .word_sense_v16 import SparseSenseDisambiguator
 
 
@@ -25,6 +32,7 @@ class HybridSemanticAdapter:
         role_frames: PredicateRoleFrameLearner | None = None,
         sense_model_parameters: dict | None = None,
         reasoner: HybridReasoningEngine | None = None,
+        lexical_feedback: LexicalSenseFeedbackEngine | None = None,
     ) -> None:
         if not callable(getattr(analyzer, "analyze", None)):
             raise TypeError("analyzer must expose analyze(text)")
@@ -36,11 +44,16 @@ class HybridSemanticAdapter:
             raise TypeError("role_frames must be a PredicateRoleFrameLearner")
         if sense_model_parameters is not None and not isinstance(sense_model_parameters, dict):
             raise TypeError("sense_model_parameters must be a mapping")
+        if lexical_feedback is not None and not isinstance(
+            lexical_feedback, LexicalSenseFeedbackEngine
+        ):
+            raise TypeError("lexical_feedback must be a LexicalSenseFeedbackEngine")
         self.analyzer = analyzer
         self.sense_disambiguator = sense_disambiguator
         self.role_frames = role_frames
         self.sense_model_parameters = dict(sense_model_parameters or {})
         self.reasoner = reasoner or HybridReasoningEngine()
+        self.lexical_feedback = lexical_feedback or LexicalSenseFeedbackEngine()
 
     def analyze(
         self,
@@ -71,3 +84,26 @@ class HybridSemanticAdapter:
             **meaning_options,
         )
         return self.reasoner.run(meaning, refiner=refiner, max_rounds=max_rounds)
+
+    def rerank_lexical_candidates(
+        self,
+        meaning: UtteranceMeaning,
+        mention_id: str,
+        base_scores: Mapping[str, float],
+        relations: Iterable[ContextualSenseRelation],
+        *,
+        weight: float = 0.1,
+    ) -> LexicalFeedbackResult:
+        """Return an advisory lexical ranking for one existing meaning mention."""
+        if not isinstance(meaning, UtteranceMeaning):
+            raise TypeError("meaning must be a validated UtteranceMeaning")
+        mention = next(
+            (item for item in meaning.mentions if item.mention_id == mention_id),
+            None,
+        )
+        if mention is None:
+            raise ValueError(f"unknown meaning mention: {mention_id}")
+        candidates = candidates_from_mention(mention)
+        return self.lexical_feedback.rerank(
+            mention_id, candidates, base_scores, relations, weight=weight
+        )
