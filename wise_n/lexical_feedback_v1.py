@@ -101,7 +101,7 @@ class ContextRelationIndex:
     """
 
     def __init__(self, *, max_evidence_refs: int = 8) -> None:
-        if isinstance(max_evidence_refs, bool) or max_evidence_refs < 1:
+        if isinstance(max_evidence_refs, bool) or not isinstance(max_evidence_refs, int) or max_evidence_refs < 1:
             raise ValueError("max_evidence_refs must be positive")
         self.max_evidence_refs = max_evidence_refs
         self._sense_counts: Counter[tuple[str, str, str, str]] = Counter()
@@ -176,7 +176,7 @@ class ContextRelationIndex:
     ) -> tuple[ContextualSenseRelation, ...]:
         if not self.fitted:
             raise RuntimeError("ContextRelationIndex must be fitted before use")
-        if isinstance(min_documents, bool) or min_documents < 1:
+        if isinstance(min_documents, bool) or not isinstance(min_documents, int) or min_documents < 1:
             raise ValueError("min_documents must be positive")
         output: list[ContextualSenseRelation] = []
         features = sorted(set(example.context_terms))
@@ -275,7 +275,6 @@ class LexicalSenseFeedbackEngine:
             rows = grouped.get(candidate.candidate_id, [])
             support = [row for row in rows if row.relation == "supports"]
             contradiction = [row for row in rows if row.relation == "contradicts"]
-            support_score = sum(log1p for log1p in ())  # replaced below
             support_score = sum(log(1.0 + row.document_count) for row in support)
             contradiction_score = sum(log(1.0 + row.document_count) for row in contradiction)
             feature_count = max(1, len({row.feature for row in rows}))
