@@ -161,3 +161,21 @@ def test_sqlite_memory_rejects_wrong_dimensions_and_invalid_batch_size(tmp_path)
             memory.add("bad", random_vector("bad", 129))
         with pytest.raises(ValueError, match="dimensions"):
             memory.query(random_vector("bad", 129))
+
+
+def test_sqlite_memory_rejects_corrupted_vector_blob(tmp_path):
+    import sqlite3
+    database = tmp_path / "wise-memory-corrupt.sqlite"
+    vector = random_vector("stored", 128, seed=6)
+    with SQLiteAssociativeMemory(str(database), 128) as memory:
+        memory.add("item", vector)
+    connection = sqlite3.connect(database)
+    connection.execute(
+        "UPDATE memory_vectors SET vector = ? WHERE key = ?",
+        (sqlite3.Binary(b"short"), "item"),
+    )
+    connection.commit()
+    connection.close()
+    with SQLiteAssociativeMemory(str(database), 128) as memory:
+        with pytest.raises(ValueError, match="corrupt vector length"):
+            memory.query(vector, top_k=1)
