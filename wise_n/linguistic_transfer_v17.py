@@ -1050,9 +1050,17 @@ class EnglishLinguisticTransfer:
                         ):
                             cursor -= 1
                             adjective_count += 1
+                        # A determiner is strong evidence, but English
+                        # permits determinerless adjective-led nominal PPs
+                        # (for example, "with advanced zorbax"). Accept this
+                        # only when at least one bounded adjective/numeral
+                        # immediately licenses the unknown head.
                         is_nominal_candidate = (
                             cursor > marker_end
-                            and tokens[cursor].upos == "DET"
+                            and (
+                                tokens[cursor].upos == "DET"
+                                or adjective_count > 0
+                            )
                         )
                     if is_nominal_candidate:
                         nominal_positions.append(candidate_index)
