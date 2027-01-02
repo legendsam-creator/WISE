@@ -119,11 +119,11 @@ def _score_sentence(
         )
         if head_position is None:
             continue
-        case_markers = [
-            child.lemma.casefold()
-            for child in children_by_head.get(token.token_id, ())
+        case_marker_children = [
+            child for child in children_by_head.get(token.token_id, ())
             if child.deprel.split(":", 1)[0] == "case"
         ]
+        case_markers = [child.lemma.casefold() for child in case_marker_children]
         if case_markers and token.deprel in {"obl", "obl:agent", "nmod"}:
             marker = "+".join(sorted(case_markers))
             governor_pos = gold.tokens[head_position].upos
@@ -134,6 +134,12 @@ def _score_sentence(
                 "marker": marker,
                 "head_lemma": gold.tokens[head_position].lemma.casefold(),
                 "head_relation": gold.tokens[head_position].deprel.split(":", 1)[0],
+                "case_marker_positions": [
+                    position for position, candidate in enumerate(gold.tokens)
+                    if candidate.token_id in {
+                        marker_child.token_id for marker_child in case_marker_children
+                    }
+                ],
             }
             gold_pp_marker_attachment[marker][f"{governor_pos}:{token.deprel}"] += 1
         if token.deprel not in TARGET_RELATIONS:
@@ -233,11 +239,42 @@ def _score_sentence(
         else:
             pp_attachment_diagnostics["predicted_on_other_gold_relation"] += 1
             pp_marker_attachment_diagnostics[marker]["predicted_on_other_gold_relation"] += 1
-    for child in gold_verb_obliques:
+    for child, details in gold_verb_obliques.items():
         if not any(edge[1] == child for edge in predicted_oblique_markers):
             pp_attachment_diagnostics["gold_verb_oblique_missed"] += 1
-            marker = gold_verb_obliques[child]["marker"]
+            marker = details["marker"]
             pp_marker_attachment_diagnostics[marker]["gold_verb_oblique_missed"] += 1
+            marker_predicted_indices = [
+                predicted_index
+                for predicted_index, gold_index in predicted_to_gold.items()
+                if gold_index in details["case_marker_positions"]
+            ]
+            if not marker_predicted_indices:
+                pp_attachment_diagnostics["missed_marker_unaligned"] += 1
+            elif not any(
+                predicted.tokens[index].upos in {"ADP", "PART"}
+                for index in marker_predicted_indices
+            ):
+                pp_attachment_diagnostics["missed_marker_wrong_pos"] += 1
+            else:
+                same_child_relations = [
+                    item.relation for item in predicted.arguments
+                    if item.child_index in predicted_to_gold
+                    and predicted_to_gold[item.child_index] == child
+                ]
+                if same_child_relations:
+                    pp_attachment_diagnostics["missed_same_child_wrong_relation"] += 1
+                elif any(
+                    item.relation in {"obl", "obl:agent"}
+                    and item.marker
+                    and item.marker.casefold() == marker
+                    and item.child_index in predicted_to_gold
+                    and predicted_to_gold[item.child_index] != child
+                    for item in predicted.arguments
+                ):
+                    pp_attachment_diagnostics["missed_marker_attached_to_other_child"] += 1
+                else:
+                    pp_attachment_diagnostics["missed_marker_recognized_no_edge"] += 1
     for child, details in gold_pp_attachment_by_child.items():
         if details["relation"] == "nmod":
             pp_attachment_diagnostics["gold_nominal_modifier"] += 1
