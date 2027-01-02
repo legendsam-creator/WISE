@@ -180,6 +180,8 @@ class EnglishLinguisticTransfer:
         # Object-noun + case-marker evidence for nominal PP attachment.
         self.object_nmod_marker_counts: Counter[tuple[str, str]] = Counter()
         self.object_nmod_marker_totals: Counter[str] = Counter()
+        self.nominal_nmod_marker_counts: Counter[tuple[str, str]] = Counter()
+        self.nominal_nmod_marker_totals: Counter[str] = Counter()
 
     def to_compact_dict(self) -> dict:
         """Export the fitted, graph-free transfer model without corpus sentences."""
@@ -248,6 +250,12 @@ class EnglishLinguisticTransfer:
             ),
             "object_nmod_marker_totals": counter_rows(
                 self.object_nmod_marker_totals
+            ),
+            "nominal_nmod_marker_counts": counter_rows(
+                self.nominal_nmod_marker_counts
+            ),
+            "nominal_nmod_marker_totals": counter_rows(
+                self.nominal_nmod_marker_totals
             ),
         }
 
@@ -409,6 +417,14 @@ class EnglishLinguisticTransfer:
             read_counter_rows("object_nmod_marker_totals", 1)
             if "object_nmod_marker_totals" in payload else Counter()
         )
+        analyzer.nominal_nmod_marker_counts = (
+            read_counter_rows("nominal_nmod_marker_counts", 2)
+            if "nominal_nmod_marker_counts" in payload else Counter()
+        )
+        analyzer.nominal_nmod_marker_totals = (
+            read_counter_rows("nominal_nmod_marker_totals", 1)
+            if "nominal_nmod_marker_totals" in payload else Counter()
+        )
         for name in ("training_sentences", "training_tokens"):
             value = payload.get(name)
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
@@ -500,15 +516,20 @@ class EnglishLinguisticTransfer:
                     ] += 1
                     if (
                         governor.upos in {"NOUN", "PROPN"}
-                        and governor.deprel.split(":", 1)[0] == "obj"
+                        and marked_nominal.deprel.split(":", 1)[0] == "nmod"
                     ):
-                        object_lemma = normalize_lemma(governor.lemma)
-                        parent_verb = by_id.get(governor.head) if governor.head else None
-                        if parent_verb is not None and parent_verb.upos == "VERB":
-                            self.object_nmod_marker_totals[object_lemma] += 1
-                            self.object_nmod_marker_counts[
-                                (object_lemma, normalized_marker)
-                            ] += 1
+                        nominal_lemma = normalize_lemma(governor.lemma)
+                        self.nominal_nmod_marker_totals[nominal_lemma] += 1
+                        self.nominal_nmod_marker_counts[
+                            (nominal_lemma, normalized_marker)
+                        ] += 1
+                        if governor.deprel.split(":", 1)[0] == "obj":
+                            parent_verb = by_id.get(governor.head) if governor.head else None
+                            if parent_verb is not None and parent_verb.upos == "VERB":
+                                self.object_nmod_marker_totals[nominal_lemma] += 1
+                                self.object_nmod_marker_counts[
+                                    (nominal_lemma, normalized_marker)
+                                ] += 1
             for token in sentence.tokens:
                 form = token.form.casefold()
                 lemma = normalize_lemma(token.lemma)
@@ -1255,10 +1276,10 @@ class EnglishLinguisticTransfer:
                         normalize_lemma(object_context_nominal.lemma)
                         if object_context_nominal is not None else ""
                     )
-                    nominal_pair_support = self.object_nmod_marker_counts.get(
+                    nominal_pair_support = self.nominal_nmod_marker_counts.get(
                         (object_lemma, marker), 0
                     )
-                    nominal_pair_total = self.object_nmod_marker_totals.get(
+                    nominal_pair_total = self.nominal_nmod_marker_totals.get(
                         object_lemma, 0
                     )
                     nominal_pair_share = (
