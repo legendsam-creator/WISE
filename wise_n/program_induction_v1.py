@@ -119,9 +119,12 @@ def synthesize(
     if (max_depth < 0 or max_candidates < 1 or max_solutions < 1
             or max_per_signature < 1):
         raise ValueError("search limits must be positive (max_depth may be zero)")
-    names = sorted({name for example in examples for name in example.inputs})
-    if any(not isinstance(name, str) or not name for name in names):
+    all_names = [name for example in examples for name in example.inputs]
+    if any(not isinstance(name, str) or not name for name in all_names):
         raise ValueError("input names must be non-empty strings")
+    names = sorted(set(all_names))
+    if any(not _is_hashable_scalar(value) for value in constants):
+        raise TypeError("constants must be hashable scalar values")
     target = tuple(example.output for example in examples)
     if any(not _is_hashable_scalar(value) for value in target):
         raise TypeError("outputs must be hashable scalar values")
@@ -162,20 +165,31 @@ def synthesize(
     binary_ops = ("add", "concat", "eq", "lt", "mul", "sub")
     for depth in range(1, max_depth + 1):
         previous = tuple(pool)
-        generated: list[Expression] = []
+        # Generate lazily: the candidate budget must also bound temporary
+        # search memory, not merely the number of expressions evaluated.
+        exhausted = False
         for op in unary_ops:
             for child in previous:
-                if child.depth + 1 == depth:
-                    generated.append(Expression(op, (child,)))
-        for op in binary_ops:
-            for left in previous:
-                for right in previous:
-                    if max(left.depth, right.depth) + 1 == depth:
-                        generated.append(Expression(op, (left, right)))
-        generated.sort(key=lambda item: (_render(item), item.size))
-        for expression in generated:
-            if not consider(expression): break
-            if len(solutions) >= max_solutions: break
+                if child.depth + 1 != depth:
+                    continue
+                if not consider(Expression(op, (child,))):
+                    exhausted = True
+                    break
+            if exhausted or len(solutions) >= max_solutions:
+                break
+        if not exhausted and len(solutions) < max_solutions:
+            for op in binary_ops:
+                for left in previous:
+                    for right in previous:
+                        if max(left.depth, right.depth) + 1 != depth:
+                            continue
+                        if not consider(Expression(op, (left, right))):
+                            exhausted = True
+                            break
+                    if exhausted or len(solutions) >= max_solutions:
+                        break
+                if exhausted or len(solutions) >= max_solutions:
+                    break
         if solutions or truncated: break
 
     solutions.sort(key=lambda item: (item.size, item.depth, _render(item)))
