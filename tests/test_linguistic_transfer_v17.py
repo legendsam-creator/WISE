@@ -376,6 +376,66 @@ def test_clause_aware_arguments_do_not_cross_subordinate_clause_boundaries():
     assert ("repaired", "pilots", "obj") not in edges
 
 
+def test_that_clause_distinguishes_relative_object_gap_from_content_complement():
+    training = _training_sentences() + [
+        _sentence([
+            ("technicians", "technician", "NOUN", "Number=Plur", 2, "nsubj"),
+            ("repair", "repair", "VERB", "VerbForm=Fin", 0, "root"),
+            ("machines", "machine", "NOUN", "Number=Plur", 2, "obj"),
+        ]),
+        _sentence([
+            ("mechanics", "mechanic", "NOUN", "Number=Plur", 2, "nsubj"),
+            ("repair", "repair", "VERB", "VerbForm=Fin", 0, "root"),
+            ("devices", "device", "NOUN", "Number=Plur", 2, "obj"),
+        ]),
+        _sentence([
+            ("workers", "worker", "NOUN", "Number=Plur", 2, "nsubj"),
+            ("arrive", "arrive", "VERB", "VerbForm=Fin", 0, "root"),
+        ]),
+        _sentence([
+            ("pilots", "pilot", "NOUN", "Number=Plur", 2, "nsubj"),
+            ("arrive", "arrive", "VERB", "VerbForm=Fin", 0, "root"),
+        ]),
+    ]
+    analyzer = EnglishLinguisticTransfer().fit(training)
+
+    relative = analyzer.analyze(
+        "Managers believe the device that technicians repaired."
+    )
+    relative_tokens = {token.index: token.surface.casefold() for token in relative.tokens}
+    assert any(
+        item.relation == "acl:relcl"
+        and relative_tokens[item.head_index] == "device"
+        and relative_tokens[item.child_index] == "repaired"
+        for item in relative.arguments
+    )
+    assert not any(
+        item.relation == "ccomp"
+        and relative_tokens[item.head_index] == "believe"
+        and relative_tokens[item.child_index] == "repaired"
+        for item in relative.arguments
+    )
+
+    complement = analyzer.analyze(
+        "Managers believe that technicians repaired devices."
+    )
+    complement_tokens = {token.index: token.surface.casefold() for token in complement.tokens}
+    assert any(
+        item.relation == "ccomp"
+        and complement_tokens[item.head_index] == "believe"
+        and complement_tokens[item.child_index] == "repaired"
+        for item in complement.arguments
+    )
+
+    nominal_content = analyzer.analyze(
+        "Managers believe the fact that technicians arrived."
+    )
+    assert not any(
+        item.relation in {"ccomp", "acl:relcl"}
+        for item in nominal_content.arguments
+    )
+
+
 def test_interrogative_relative_pronoun_is_not_misclassified_as_advcl():
     training = [
         _sentence([
