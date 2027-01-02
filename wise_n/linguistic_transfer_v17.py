@@ -184,6 +184,8 @@ class EnglishLinguisticTransfer:
         self.nominal_nmod_marker_totals: Counter[str] = Counter()
         # Runtime-only diagnostics; never serialized into the fitted model.
         self.pp_attachment_decision_counts: Counter[str] = Counter()
+        self.pp_attachment_decisions_by_marker: Counter[tuple[str, str]] = Counter()
+        self.pp_attachment_decisions_by_predicate_marker: Counter[tuple[str, str, str]] = Counter()
 
     def to_compact_dict(self) -> dict:
         """Export the fitted, graph-free transfer model without corpus sentences."""
@@ -1304,6 +1306,8 @@ class EnglishLinguisticTransfer:
                     )
                     if strongly_nominal_marker_without_predicate_evidence:
                         self.pp_attachment_decision_counts["abstained_global_nominal_marker"] += 1
+                        self.pp_attachment_decisions_by_marker[("abstained_global_nominal_marker", marker)] += 1
+                        self.pp_attachment_decisions_by_predicate_marker[("abstained_global_nominal_marker", verb_lemma, marker)] += 1
                         continue
                     if (
                         object_context_nominal is not None
@@ -1312,6 +1316,8 @@ class EnglishLinguisticTransfer:
                         and marker != "by"
                     ):
                         self.pp_attachment_decision_counts["abstained_recurrent_nominal_pair"] += 1
+                        self.pp_attachment_decisions_by_marker[("abstained_recurrent_nominal_pair", marker)] += 1
+                        self.pp_attachment_decisions_by_predicate_marker[("abstained_recurrent_nominal_pair", verb_lemma, marker)] += 1
                         continue
                     ambiguous_object_adjacent_pp = (
                         object_context_nominal is not None
@@ -1332,6 +1338,8 @@ class EnglishLinguisticTransfer:
                     )
                     if ambiguous_object_adjacent_pp:
                         self.pp_attachment_decision_counts["abstained_ambiguous_object_adjacent"] += 1
+                        self.pp_attachment_decisions_by_marker[("abstained_ambiguous_object_adjacent", marker)] += 1
+                        self.pp_attachment_decisions_by_predicate_marker[("abstained_ambiguous_object_adjacent", verb_lemma, marker)] += 1
                         continue
                     confidence = min(
                         0.95, confidence + adjustment + learned + marker_adjustment
@@ -1351,6 +1359,8 @@ class EnglishLinguisticTransfer:
                         confidence = max(confidence, 0.52)
                     if confidence >= 0.42:
                         self.pp_attachment_decision_counts["emitted_oblique"] += 1
+                        self.pp_attachment_decisions_by_marker[("emitted_oblique", marker)] += 1
+                        self.pp_attachment_decisions_by_predicate_marker[("emitted_oblique", verb_lemma, marker)] += 1
                         arguments[(verb_index, target.index, relation)] = ArgumentHypothesis(
                             verb_index, target.index, relation,
                             confidence,
@@ -1359,6 +1369,8 @@ class EnglishLinguisticTransfer:
                         )
                     else:
                         self.pp_attachment_decision_counts["below_confidence_threshold"] += 1
+                        self.pp_attachment_decisions_by_marker[("below_confidence_threshold", marker)] += 1
+                        self.pp_attachment_decisions_by_predicate_marker[("below_confidence_threshold", verb_lemma, marker)] += 1
 
         # Coordinated predicates can share an unexpressed subject or object.
         # Inferred arcs remain available as semantic evidence and are tagged so
