@@ -698,6 +698,9 @@ def evaluate(semcor_root: Path, wordnet_path: Path) -> dict:
         "model_selection": {
             "feedback_weight_selected_on_development_only": selected_weight,
             "feedback_weight_sweep_on_development_only": weight_sweep,
+            "feedback_disposition_slices_on_development_only": _feedback_disposition_slices(
+                splits["dev"], dev_baseline, index
+            ),
             "selection_objective": [
                 "development negative log-likelihood (minimize)",
                 "development top-1 Brier score (minimize)",
