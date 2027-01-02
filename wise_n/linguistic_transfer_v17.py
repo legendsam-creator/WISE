@@ -484,6 +484,19 @@ class EnglishLinguisticTransfer:
                                 self.verb_oblique_marker_context_counts[
                                     (verb_lemma, normalized_marker, pp_context)
                                 ] += 1
+                        case_marker_lemmas = [
+                            normalize_lemma(marker.lemma)
+                            for marker in children_by_head.get(child.token_id, ())
+                            if marker.deprel.split(":", 1)[0] == "case"
+                        ]
+                        if len(case_marker_lemmas) > 1:
+                            composite_marker = "+".join(sorted(case_marker_lemmas))
+                            self.verb_oblique_marker_counts[
+                                (verb_lemma, composite_marker)
+                            ] += 1
+                            self.verb_oblique_marker_context_counts[
+                                (verb_lemma, composite_marker, pp_context)
+                            ] += 1
             for marker in sentence.tokens:
                 if marker.deprel.split(":", 1)[0] != "case" or not marker.head:
                     continue
@@ -518,6 +531,19 @@ class EnglishLinguisticTransfer:
                     self.case_marker_context_governor_pos_counts[
                         (normalized_marker, context, governor.upos)
                     ] += 1
+                    case_marker_lemmas = [
+                        normalize_lemma(child.lemma)
+                        for child in children_by_head.get(marked_nominal.token_id, ())
+                        if child.deprel.split(":", 1)[0] == "case"
+                    ]
+                    if len(case_marker_lemmas) > 1:
+                        composite_marker = "+".join(sorted(case_marker_lemmas))
+                        self.case_marker_governor_pos_counts[
+                            (composite_marker, governor.upos)
+                        ] += 1
+                        self.case_marker_context_governor_pos_counts[
+                            (composite_marker, context, governor.upos)
+                        ] += 1
                     if (
                         governor.upos in {"NOUN", "PROPN"}
                         and marked_nominal.deprel.split(":", 1)[0] == "nmod"
@@ -527,6 +553,11 @@ class EnglishLinguisticTransfer:
                         self.nominal_nmod_marker_counts[
                             (nominal_lemma, normalized_marker)
                         ] += 1
+                        if len(case_marker_lemmas) > 1:
+                            composite_marker = "+".join(sorted(case_marker_lemmas))
+                            self.nominal_nmod_marker_counts[
+                                (nominal_lemma, composite_marker)
+                            ] += 1
                         if governor.deprel.split(":", 1)[0] == "obj":
                             parent_verb = by_id.get(governor.head) if governor.head else None
                             if parent_verb is not None and parent_verb.upos == "VERB":
@@ -534,6 +565,11 @@ class EnglishLinguisticTransfer:
                                 self.object_nmod_marker_counts[
                                     (nominal_lemma, normalized_marker)
                                 ] += 1
+                                if len(case_marker_lemmas) > 1:
+                                    composite_marker = "+".join(sorted(case_marker_lemmas))
+                                    self.object_nmod_marker_counts[
+                                        (nominal_lemma, composite_marker)
+                                    ] += 1
             for token in sentence.tokens:
                 form = token.form.casefold()
                 lemma = normalize_lemma(token.lemma)
