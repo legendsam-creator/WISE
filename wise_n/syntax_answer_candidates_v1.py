@@ -153,18 +153,14 @@ class SyntaxGroundedAnswerCandidateLayerV1:
                 observed = {str(token.surface).casefold(), str(token.lemma).casefold()}
                 if expected not in observed:
                     return None
-                if any(
-                    item.upos not in {"DET", "ADJ"}
-                    or tokens[index].end > item.start
-                    or source_text[tokens[index].end:item.start].strip()
-                    for index, item in enumerate(tokens[marker_index + 1:left_index],
-                                                  start=marker_index + 1)
-                ):
-                    return None
-                if token.end > tokens[marker_index + 1].start or source_text[
-                    token.end:tokens[marker_index + 1].start
-                ].strip():
-                    return None
+                previous = token
+                phrase_modifiers = {"DET", "ADJ", "NOUN", "PROPN", "PRON", "NUM"}
+                for item in tokens[marker_index + 1:left_index + 1]:
+                    if (item.upos not in phrase_modifiers
+                            or previous.end > item.start
+                            or source_text[previous.end:item.start].strip()):
+                        return None
+                    previous = item
                 return token.start, phrase_end
             if token.upos not in {"DET", "ADJ"}:
                 return None
