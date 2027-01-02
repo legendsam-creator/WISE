@@ -249,3 +249,24 @@ def test_missed_oblique_diagnostics_distinguish_recognized_marker_from_missing_e
     assert result["pp_attachment_diagnostics"]["gold_verb_oblique_missed"] == 1
     assert result["pp_attachment_diagnostics"]["missed_marker_recognized_no_edge"] == 1
     assert result["pp_attachment_diagnostics"]["missed_target_selected_but_no_edge"] == 1
+
+
+def test_missed_pp_target_pos_window_diagnostic_contains_no_surface_text():
+    gold = ConlluSentence((
+        ConlluToken(1, "Technicians", "technician", "NOUN", "_", 2, "nsubj"),
+        ConlluToken(2, "inspect", "inspect", "VERB", "_", 0, "root"),
+        ConlluToken(3, "with", "with", "ADP", "_", 4, "case"),
+        ConlluToken(4, "unknown", "unknown", "X", "_", 2, "obl"),
+    ))
+    predicted = type("Prediction", (), {
+        "tokens": tuple(
+            type("Token", (), {"upos": pos})()
+            for pos in ("NOUN", "VERB", "ADP", "DET", "ADJ", "X")
+        ),
+        "arguments": (),
+    })()
+    result = _score_sentence(gold, predicted)
+    diagnostics = result["pp_attachment_diagnostics"]
+    assert diagnostics["missed_marker_no_nominal_target"] == 1
+    assert diagnostics["missed_marker_no_nominal_target_pos_window_DET>ADJ>X"] == 1
+    assert all("unknown" not in key for key in diagnostics)
