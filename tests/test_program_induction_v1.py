@@ -1,4 +1,6 @@
-from wise_n.program_induction_v1 import (\n    Expression, SynthesisExample, synthesize, synthesize_with_counterexamples,\n)
+from wise_n.program_induction_v1 import (
+    Expression, SynthesisExample, synthesize, synthesize_with_counterexamples,
+)
 
 
 def test_synthesizes_identity_from_multiple_examples():
