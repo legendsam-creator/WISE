@@ -47,3 +47,28 @@ def test_no_solution_is_reported_when_examples_conflict():
 def test_expression_evaluator_has_no_dynamic_code_execution():
     expression = Expression("add", (Expression("input", value="x"), Expression("const", value=1)))
     assert expression.evaluate({"x": 8}) == 9
+
+
+
+def test_output_types_are_not_collapsed_by_python_numeric_equality():
+    examples = [
+        SynthesisExample({"x": 1}, True),
+        SynthesisExample({"x": 2}, False),
+    ]
+    result = synthesize(examples, max_depth=1)
+    assert not result.found
+
+
+def test_rejects_non_finite_values_and_non_integer_limits():
+    import math
+    import pytest
+    with pytest.raises(TypeError, match="finite hashable scalars"):
+        synthesize([SynthesisExample({"x": math.nan}, 1)])
+    with pytest.raises(ValueError, match="limits must be integers"):
+        synthesize([SynthesisExample({"x": 1}, 1)], max_depth=1.5)
+
+
+def test_rejects_non_scalar_constants():
+    import pytest
+    with pytest.raises(TypeError, match="constants must be hashable scalar"):
+        synthesize([SynthesisExample({"x": 1}, 2)], constants=([1],))
