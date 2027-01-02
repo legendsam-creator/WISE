@@ -5,10 +5,12 @@ on:
     branches:
       - research/wise-hi-feedback-weight-diagnostics-v0.6
       - research/wise-hi-feedback-disposition-analysis-v0.7
+      - research/wise-hi-development-disposition-slices-v0.8
   pull_request:
     branches:
       - research/wise-hi-lexical-feedback-impl-v0.3
       - research/wise-hi-calibration-aware-feedback-v0.5
+      - research/wise-hi-feedback-disposition-analysis-v0.7
     paths:
       - "wise_n/lexical_feedback_v1.py"
       - "wise_n/hybrid_semantic_adapter_v1.py"
