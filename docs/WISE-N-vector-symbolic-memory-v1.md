@@ -17,7 +17,7 @@ Module: wise_n/vector_symbolic_memory_v1.py
 - bundle performs bitwise majority with deterministic tie-breaking for even bundle sizes.
 - similarity uses normalized Hamming similarity.
 - AssociativeMemory provides an in-memory top-k nearest-neighbour baseline.
-- SQLiteAssociativeMemory stores packed vectors as disk BLOBs and scans them in bounded batches, retaining only top-k matches in the Python result set. It is an exact Hamming scan, not an approximate index.
+- SQLiteAssociativeMemory stores packed vectors as disk BLOBs, supports streamed batched inserts in one transaction, and scans rows in bounded batches. `heapq.nsmallest` retains only top-k results in O(N log k) selection work. It remains an exact Hamming scan, not an approximate index.
 - encode_slot binds a role vector to a value vector.
 - encode_record bundles role/value associations.
 
@@ -38,10 +38,17 @@ No vector-symbolic representation may overwrite source evidence or become an acc
 7. Held-out compositional tasks with randomized symbols and independently generated controls.
 8. Ablations for dimension, bundle width, tie-breaking, seed and cache policy.
 
-## Reproduction
+## Reproduction and benchmark
 
-Run:
+Run unit tests:
 
-    python -m pytest -q tests/test_vector_symbolic_memory_v1.py
+    python -m pytest -q tests/test_vector_symbolic_memory_v1.py tests/test_vector_symbolic_memory_benchmark_v1.py
 
-The unit tests establish operation invariants only. They are not a retrieval benchmark and do not establish downstream reasoning gains.
+Run a retrieval/collision characterization:
+
+    python -m benchmarks.evaluate_vector_symbolic_memory_v1 --records 2000 --dimension 2048 --queries 50 --noise-fraction 0.05
+
+The benchmark reports sampled exact-collision rate, exact/noisy top-1 retrieval recall, in-memory versus SQLite query latency, batched insertion time, packed payload bytes and SQLite file size. It also includes direct dictionary lookup as an exact-key baseline. Results are workload-specific; sampled collision rates are estimates, and no downstream reasoning gain is implied.
+
+The unit tests establish operation invariants only. The benchmark characterizes retrieval behavior, not semantic understanding or general reasoning.
+
