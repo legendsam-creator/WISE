@@ -61,7 +61,7 @@ The representation must preserve source offsets and provenance from input throug
 Do not load the complete knowledge base or every specialist into RAM.
 
 - **Working memory (RAM):** current task, active graph, bounded search frontier, active model and temporary state.
-- **Associative/index memory:** compact indexes, hot concept cache and vector-symbolic keys.
+- **Associative/index memory:** compact indexes, hot concept cache and vector-symbolic keys. Where a WSD component has independently resolved a lexical sense, encode the WordNet synset identity rather than the raw surface word; this shares identity across synonyms but does not itself resolve ambiguity or create semantic similarity.
 - **Long-term memory (disk):** lexical resources, knowledge graph, episodes, procedures, document indexes, evidence records and model files.
 - **Cold research artifacts:** datasets, checkpoints and full training traces remain outside the deployed working set.
 
