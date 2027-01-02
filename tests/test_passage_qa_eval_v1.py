@@ -172,6 +172,10 @@ def test_syntax_candidate_diagnostics_measure_recall_without_changing_prediction
     assert report["answerable_exact_span_recall"] == 1.0
     assert report["candidate_span_precision"] == pytest.approx(1 / 3)
     assert report["unanswerable_candidate_rate"] == 1.0
+    assert report["by_question_type"]["who"]["answerable_questions_with_exact_span"] == 1
+    assert report["by_question_type"]["where"]["unanswerable_candidate_rate"] == 1.0
+    assert report["by_grammatical_relation"]["unknown"]["unique_candidate_spans"] == 3
+    assert "unanswerable_candidate_rate" not in report["by_grammatical_relation"]["unknown"]
     assert report["changes_answer_predictions"] is False
     assert report["semantic_roles_asserted"] is False
 
