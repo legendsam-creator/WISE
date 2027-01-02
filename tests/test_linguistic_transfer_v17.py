@@ -438,7 +438,6 @@ def test_that_clause_distinguishes_relative_object_gap_from_content_complement()
             (item.head_index, item.child_index, item.relation, item.source, item.marker)
             for item in relative.arguments
         ],
-        "frames": dict(analyzer.verb_relation_counts),
     }
     assert not any(
         item.relation == "ccomp"
