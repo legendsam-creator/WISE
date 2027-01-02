@@ -132,10 +132,10 @@ def _fit_temperature(examples, rankings) -> float:
         loss = 0.0
         count = 0
         for example, ranked in zip(examples, rankings):
-            if not ranked:
+            if not ranked or example.gold_synset_id not in dict(ranked):
                 continue
             probabilities = dict(_temperature_scale(ranked, temperature))
-            loss -= log(max(1e-12, probabilities.get(example.gold_synset_id, 1e-12)))
+            loss -= log(max(1e-12, probabilities[example.gold_synset_id]))
             count += 1
         if count and loss / count < best_loss:
             best_loss = loss / count
@@ -256,6 +256,42 @@ def _select_weight(dev, baseline, index, graph) -> float:
     return best[1] if best is not None else 0.0
 
 
+def _cluster_bootstrap_accuracy_delta(examples, baseline, hybrid, *, seed=20270102, replicates=1000):
+    """Paired document-cluster bootstrap; keep sentences from a document together."""
+    if not (len(examples) == len(baseline) == len(hybrid)):
+        raise ValueError("bootstrap inputs must align")
+    groups = {}
+    for index, example in enumerate(examples):
+        groups.setdefault((example.genre, example.document_id), []).append(index)
+    keys = sorted(groups)
+    if not keys:
+        return {"clusters": 0, "replicates": 0, "mean_delta": None,
+                "ci95_lower": None, "ci95_upper": None}
+    rng = random.Random(seed)
+    deltas = []
+    for _ in range(replicates):
+        sampled = [rng.choice(keys) for _ in keys]
+        indices = [index for key in sampled for index in groups[key]]
+        base_correct = sum(
+            bool(baseline[index]) and baseline[index][0][0] == examples[index].gold_synset_id
+            for index in indices
+        )
+        hybrid_correct = sum(
+            bool(hybrid[index]) and hybrid[index][0][0] == examples[index].gold_synset_id
+            for index in indices
+        )
+        deltas.append((hybrid_correct - base_correct) / len(indices))
+    deltas.sort()
+    return {
+        "clusters": len(keys),
+        "replicates": replicates,
+        "mean_delta": sum(deltas) / len(deltas),
+        "ci95_lower": deltas[int(0.025 * (replicates - 1))],
+        "ci95_upper": deltas[int(0.975 * (replicates - 1))],
+        "seed": seed,
+    }
+
+
 def _assert_disjoint(splits):
     documents = {
         name: {(row.genre, row.document_id) for row in rows}
@@ -332,6 +368,14 @@ def evaluate(semcor_root: Path, wordnet_path: Path) -> dict:
     }
     baseline_accuracy = methods["contextual_nb_baseline"]["top1_accuracy_all_examples"]
     hybrid_accuracy = methods["hybrid_lexical_feedback"]["top1_accuracy_all_examples"]
+    randomized_accuracy = methods["randomized_feedback_control"]["top1_accuracy_all_examples"]
+    bootstrap = _cluster_bootstrap_accuracy_delta(
+        splits["test"], test_baseline, test_hybrid
+    )
+    baseline_ece = methods["contextual_nb_baseline"]["expected_calibration_error_answered"]
+    hybrid_ece = methods["hybrid_lexical_feedback"]["expected_calibration_error_answered"]
+    baseline_risk = methods["contextual_nb_baseline"]["selective_risk_at_50pct_target_coverage"]
+    hybrid_risk = methods["hybrid_lexical_feedback"]["selective_risk_at_50pct_target_coverage"]
     report = {
         "schema": "WISE.SemCorLexicalFeedbackReport.v1",
         "source": {
@@ -363,15 +407,19 @@ def evaluate(semcor_root: Path, wordnet_path: Path) -> dict:
                 hybrid_accuracy - baseline_accuracy
                 if hybrid_accuracy is not None and baseline_accuracy is not None else None
             ),
+            "paired_document_cluster_bootstrap": bootstrap,
             "primary_success": (
                 hybrid_accuracy is not None and baseline_accuracy is not None
                 and hybrid_accuracy > baseline_accuracy
+                and bootstrap["ci95_lower"] is not None and bootstrap["ci95_lower"] > 0.0
                 and methods["hybrid_lexical_feedback"]["prediction_coverage"]
                     >= methods["contextual_nb_baseline"]["prediction_coverage"]
-                and methods["hybrid_lexical_feedback"]["expected_calibration_error_answered"]
-                    is not None
-                and methods["contextual_nb_baseline"]["expected_calibration_error_answered"]
-                    is not None
+                and baseline_ece is not None and hybrid_ece is not None
+                and hybrid_ece <= baseline_ece + 0.01
+                and baseline_risk is not None and hybrid_risk is not None
+                and hybrid_risk <= baseline_risk + 0.01
+                and randomized_accuracy is not None
+                and hybrid_accuracy > randomized_accuracy
             ),
             "interpretation": (
                 "A positive accuracy delta is not sufficient by itself; inspect coverage, "
