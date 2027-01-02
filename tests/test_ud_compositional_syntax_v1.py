@@ -256,7 +256,7 @@ def test_missed_pp_target_pos_window_diagnostic_contains_no_surface_text():
         ConlluToken(1, "Technicians", "technician", "NOUN", "_", 2, "nsubj"),
         ConlluToken(2, "inspect", "inspect", "VERB", "_", 0, "root"),
         ConlluToken(3, "with", "with", "ADP", "_", 4, "case"),
-        ConlluToken(4, "unknown", "unknown", "X", "_", 2, "obl"),
+        ConlluToken(4, "unknown", "unknown", "NOUN", "_", 2, "obl"),
     ))
     predicted = type("Prediction", (), {
         "tokens": tuple(
