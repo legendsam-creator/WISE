@@ -1,0 +1,128 @@
+from types import SimpleNamespace
+
+import pytest
+
+from wise_n.syntax_answer_candidates_v1 import (
+    AnswerCandidateValidation,
+    SyntaxGroundedAnswerCandidateLayerV1,
+)
+
+
+def _document():
+    text = "Maya delivered the parcel to Omar."
+    utterance = SimpleNamespace(utterance_id="u1", text=text)
+    document = SimpleNamespace(
+        text=text,
+        utterances=(utterance,),
+        source_span_for_utterance=lambda _uid: (0, len(text)),
+    )
+    tokens = (
+        SimpleNamespace(index=0, surface="Maya", lemma="Maya", upos="PROPN", start=0, end=4),
+        SimpleNamespace(index=1, surface="delivered", lemma="deliver", upos="VERB", start=5, end=14),
+        SimpleNamespace(index=2, surface="parcel", lemma="parcel", upos="NOUN", start=19, end=25),
+        SimpleNamespace(index=3, surface="Omar", lemma="Omar", upos="PROPN", start=29, end=33),
+    )
+    arcs = (
+        SimpleNamespace(head_index=1, child_index=0, relation="nsubj",
+                        confidence=0.91, source="ud_dependency"),
+        SimpleNamespace(head_index=1, child_index=2, relation="obj",
+                        confidence=0.87, source="ud_dependency"),
+        SimpleNamespace(head_index=1, child_index=3, relation="obl",
+                        confidence=0.72, source="bounded_argument_hypothesis"),
+    )
+    analysis = SimpleNamespace(text=text, tokens=tokens, arguments=arcs)
+    return document, {"u1": analysis}
+
+
+def test_generates_all_syntactic_candidates_without_semantic_role_claims():
+    document, analyses = _document()
+    result = SyntaxGroundedAnswerCandidateLayerV1().generate(
+        document, analyses, "Who delivered the parcel?"
+    )
+    assert result.status == "candidates_found"
+    assert {item.text for item in result.candidates} == {"Maya", "parcel", "Omar"}
+    assert {item.grammatical_relation for item in result.candidates} == {"nsubj", "obj", "obl"}
+    assert all(item.semantic_role_hypothesis is None for item in result.candidates)
+    assert all(item.status == "candidate" for item in result.candidates)
+
+
+def test_candidate_offsets_are_exact_original_source_offsets():
+    document, analyses = _document()
+    result = SyntaxGroundedAnswerCandidateLayerV1().generate(
+        document, analyses, "Who delivered the parcel?"
+    )
+    for candidate in result.candidates:
+        assert document.text[slice(*candidate.source_span)] == candidate.text
+
+
+def test_candidate_layer_rejects_analysis_for_different_source_text():
+    document, analyses = _document()
+    analyses["u1"] = SimpleNamespace(text="different text", tokens=(), arguments=())
+    with pytest.raises(ValueError, match="exactly match"):
+        SyntaxGroundedAnswerCandidateLayerV1().generate(
+            document, analyses, "Who delivered the parcel?"
+        )
+
+
+def test_multiple_candidates_are_preserved_even_for_who_question():
+    document, analyses = _document()
+    result = SyntaxGroundedAnswerCandidateLayerV1().generate(
+        document, analyses, "Who delivered the parcel?"
+    )
+    assert len(result.candidates) == 3
+    assert all(item.question_compatibility == "compatible"
+               for item in result.candidates)
+
+
+def test_promotion_requires_independent_human_adjudicated_validation():
+    layer = SyntaxGroundedAnswerCandidateLayerV1()
+    document, analyses = _document()
+    candidate = layer.generate(document, analyses, "Who delivered the parcel?").candidates[0]
+    lower = layer.wilson_lower_bound(100, 100)
+    certificate = AnswerCandidateValidation(
+        split="validation", independent_of_training=True, human_adjudicated=True,
+        validation_documents=100, correct_documents=100,
+        wilson_lower_bound=lower,
+    )
+    promoted = layer.promote(candidate, certificate)
+    assert promoted.status == "validated_supported"
+    assert promoted.validation_documents == 100
+
+
+def test_promotion_rejects_training_or_unadjudicated_evidence():
+    layer = SyntaxGroundedAnswerCandidateLayerV1()
+    document, analyses = _document()
+    candidate = layer.generate(document, analyses, "Who delivered the parcel?").candidates[0]
+    certificate = AnswerCandidateValidation(
+        split="train", independent_of_training=False, human_adjudicated=False,
+        validation_documents=100, correct_documents=100,
+        wilson_lower_bound=layer.wilson_lower_bound(100, 100),
+    )
+    with pytest.raises(ValueError, match="reserved validation"):
+        layer.promote(candidate, certificate)
+
+
+def test_promotion_rejects_weak_validation_even_when_document_count_is_large():
+    layer = SyntaxGroundedAnswerCandidateLayerV1()
+    document, analyses = _document()
+    candidate = layer.generate(document, analyses, "Who delivered the parcel?").candidates[0]
+    certificate = AnswerCandidateValidation(
+        split="validation", independent_of_training=True, human_adjudicated=True,
+        validation_documents=100, correct_documents=80,
+        wilson_lower_bound=layer.wilson_lower_bound(80, 100),
+    )
+    with pytest.raises(ValueError, match="does not meet"):
+        layer.promote(candidate, certificate)
+
+
+def test_validation_certificate_must_match_recomputed_wilson_bound():
+    layer = SyntaxGroundedAnswerCandidateLayerV1()
+    document, analyses = _document()
+    candidate = layer.generate(document, analyses, "Who delivered the parcel?").candidates[0]
+    certificate = AnswerCandidateValidation(
+        split="validation", independent_of_training=True, human_adjudicated=True,
+        validation_documents=100, correct_documents=100,
+        wilson_lower_bound=0.99,
+    )
+    with pytest.raises(ValueError, match="does not verify"):
+        layer.promote(candidate, certificate)
