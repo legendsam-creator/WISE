@@ -1325,3 +1325,20 @@ def test_consecutive_adpositions_form_a_composite_case_marker():
         item.relation == "obl" and item.marker == "of+out"
         for item in result.arguments
     )
+
+
+
+def test_sconj_plus_adp_forms_a_multiword_case_marker():
+    multiword_oblique = _sentence([
+        ("researchers", "researcher", "NOUN", "Number=Plur", 2, "nsubj"),
+        ("moved", "move", "VERB", "VerbForm=Fin", 0, "root"),
+        ("because", "because", "SCONJ", "_", 5, "case"),
+        ("of", "of", "ADP", "_", 5, "case"),
+        ("cities", "city", "NOUN", "Number=Plur", 2, "obl"),
+    ])
+    analyzer = EnglishLinguisticTransfer().fit([multiword_oblique] * 20)
+    result = analyzer.analyze("Technicians moved because of cities.")
+    assert any(
+        item.relation == "obl" and item.marker == "because+of"
+        for item in result.arguments
+    )
