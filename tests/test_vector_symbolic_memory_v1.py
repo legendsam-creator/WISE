@@ -2,6 +2,7 @@ import pytest
 
 from wise_n.vector_symbolic_memory_v1 import (
     AssociativeMemory,
+    SQLiteAssociativeMemory,
     BinaryVector,
     bind,
     bundle,
@@ -111,3 +112,52 @@ def test_dimension_mismatches_and_invalid_query_limits_are_rejected():
         memory.add("wrong", right)
     with pytest.raises(ValueError, match="top_k"):
         memory.query(left, top_k=0)
+
+
+def test_sqlite_memory_persists_vectors_and_reopens(tmp_path):
+    database = tmp_path / "wise-memory.sqlite"
+    query = random_vector("query", 257, seed=21)
+    near = BinaryVector(257, query.bits ^ 0b11)
+    with SQLiteAssociativeMemory(str(database), 257, batch_size=2) as memory:
+        memory.add("far", BinaryVector(257, query.bits ^ ((1 << 257) - 1)))
+        memory.add("near", near)
+        memory.add("exact", query)
+        assert len(memory) == 3
+        assert [item.key for item in memory.query(query, top_k=2)] == [
+            "exact", "near"
+        ]
+    with SQLiteAssociativeMemory(str(database), 257, batch_size=1) as reopened:
+        assert len(reopened) == 3
+        assert reopened.query(query, top_k=1)[0].key == "exact"
+
+
+def test_sqlite_memory_updates_and_removes_keys(tmp_path):
+    database = tmp_path / "wise-memory-update.sqlite"
+    first = random_vector("first", 128, seed=1)
+    second = random_vector("second", 128, seed=2)
+    with SQLiteAssociativeMemory(str(database), 128) as memory:
+        memory.add("item", first)
+        memory.add("item", second)
+        assert len(memory) == 1
+        assert memory.query(second, top_k=1)[0].score == 1.0
+        assert memory.remove("item")
+        assert not memory.remove("item")
+        assert len(memory) == 0
+
+
+def test_sqlite_memory_rejects_schema_dimension_mismatch(tmp_path):
+    database = tmp_path / "wise-memory-schema.sqlite"
+    with SQLiteAssociativeMemory(str(database), 128):
+        pass
+    with pytest.raises(ValueError, match="schema/dimension mismatch"):
+        SQLiteAssociativeMemory(str(database), 256)
+
+
+def test_sqlite_memory_rejects_wrong_dimensions_and_invalid_batch_size(tmp_path):
+    with pytest.raises(ValueError, match="batch_size"):
+        SQLiteAssociativeMemory(str(tmp_path / "bad.sqlite"), 128, batch_size=0)
+    with SQLiteAssociativeMemory(str(tmp_path / "valid.sqlite"), 128) as memory:
+        with pytest.raises(ValueError, match="dimensions"):
+            memory.add("bad", random_vector("bad", 129))
+        with pytest.raises(ValueError, match="dimensions"):
+            memory.query(random_vector("bad", 129))
