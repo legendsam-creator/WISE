@@ -1,0 +1,420 @@
+"""Document-disjoint SemCor evaluation for WISE-HI lexical feedback.
+
+Only training documents fit the contextual model and relation index. Development
+documents select the feedback weight and temperature. Frozen test documents are
+used once for final metrics. Reports contain aggregate metrics only.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import random
+import time
+import tracemalloc
+from math import ceil, log
+from pathlib import Path
+from typing import Sequence
+
+from benchmarks.semcor_wsd_v16 import load_semcor
+from wise_n.lexical_feedback_v1 import (
+    ContextRelationIndex,
+    LexicalSenseCandidate,
+    LexicalSenseFeedbackEngine,
+)
+from wise_n.word_sense_v16 import (
+    SparseSenseDisambiguator,
+    WordSenseExample,
+    candidate_synset_ids,
+)
+from wise_n.wordnet_semantics_v15 import WORDNET_RELEASE, WordNetLexicalGraph
+
+
+def _base_predictions(
+    model: SparseSenseDisambiguator,
+    examples: Sequence[WordSenseExample],
+    graph: WordNetLexicalGraph,
+) -> list[tuple[tuple[str, float], ...]]:
+    output = []
+    for example in examples:
+        prediction = model.predict(example, graph, method="contextual_nb")
+        output.append(tuple(prediction.ranked_synsets))
+    return output
+
+
+def _randomized_relations(relations, candidates, rng):
+    if len(candidates) < 2:
+        return tuple(relations)
+    destinations = list(candidates)
+    rng.shuffle(destinations)
+    mapping = {
+        source.candidate_id: destination
+        for source, destination in zip(candidates, destinations)
+    }
+    output = []
+    for relation in relations:
+        destination = mapping[relation.candidate_id]
+        if destination.candidate_id == relation.candidate_id:
+            continue
+        output.append(type(relation)(
+            relation_id=relation.relation_id + "-random",
+            candidate_id=destination.candidate_id,
+            synset_id=destination.synset_id,
+            feature=relation.feature,
+            relation=relation.relation,
+            document_count=relation.document_count,
+            evidence_ids=relation.evidence_ids,
+            source="randomized-control",
+        ))
+    return tuple(output)
+
+
+def _hybrid_predictions(
+    examples: Sequence[WordSenseExample],
+    baseline: Sequence[tuple[tuple[str, float], ...]],
+    index: ContextRelationIndex,
+    *,
+    weight: float,
+    randomized: bool = False,
+) -> list[tuple[tuple[str, float], ...]]:
+    engine = LexicalSenseFeedbackEngine()
+    rng = random.Random(20270102)
+    output = []
+    for example, ranked in zip(examples, baseline):
+        if not ranked:
+            output.append(())
+            continue
+        candidates = tuple(
+            LexicalSenseCandidate(
+                candidate_id=f"{example.lemma}|{example.part_of_speech}|{synset_id}",
+                synset_id=synset_id,
+            )
+            for synset_id, _ in ranked
+        )
+        base_scores = {
+            candidate.candidate_id: score
+            for candidate, (_, score) in zip(candidates, ranked)
+        }
+        relations = index.relations_for(example, candidates, min_documents=2)
+        if randomized:
+            relations = _randomized_relations(relations, candidates, rng)
+        result = engine.rerank(
+            f"{example.genre}/{example.document_id}/{example.sentence_id}/{example.token_index}",
+            candidates,
+            base_scores,
+            relations,
+            weight=weight,
+        )
+        output.append(tuple(
+            (synset_id, score)
+            for _, synset_id, score in result.ranked_candidates
+        ))
+    return output
+
+
+def _temperature_scale(ranked, temperature: float):
+    if not ranked:
+        return ()
+    values = [
+        (synset_id, max(1e-300, float(score)) ** (1.0 / temperature))
+        for synset_id, score in ranked
+    ]
+    total = sum(score for _, score in values) or 1.0
+    return tuple((synset_id, score / total) for synset_id, score in values)
+
+
+def _fit_temperature(examples, rankings) -> float:
+    if len(examples) != len(rankings):
+        raise ValueError("calibration examples and rankings must align")
+    candidates = (0.5, 0.67, 0.8, 1.0, 1.25, 1.5, 2.0, 3.0)
+    best_temperature = 1.0
+    best_loss = float("inf")
+    for temperature in candidates:
+        loss = 0.0
+        count = 0
+        for example, ranked in zip(examples, rankings):
+            if not ranked:
+                continue
+            probabilities = dict(_temperature_scale(ranked, temperature))
+            loss -= log(max(1e-12, probabilities.get(example.gold_synset_id, 1e-12)))
+            count += 1
+        if count and loss / count < best_loss:
+            best_loss = loss / count
+            best_temperature = temperature
+    return best_temperature
+
+
+def _candidate_coverage(examples, graph) -> float | None:
+    if not examples:
+        return None
+    covered = sum(
+        example.gold_synset_id in candidate_synset_ids(
+            graph, example.lemma, example.part_of_speech
+        )
+        for example in examples
+    )
+    return covered / len(examples)
+
+
+def _metrics(examples, rankings, graph, temperature: float) -> dict:
+    total = len(examples)
+    if total != len(rankings):
+        raise ValueError("evaluation examples and rankings must align")
+    answered = []
+    reciprocal_rank = 0.0
+    correct_total = 0
+    for example, raw_ranking in zip(examples, rankings):
+        ranked = _temperature_scale(raw_ranking, temperature)
+        if not ranked:
+            continue
+        top_synset, confidence = ranked[0]
+        correct = top_synset == example.gold_synset_id
+        correct_total += int(correct)
+        for rank, (synset_id, _) in enumerate(ranked, start=1):
+            if synset_id == example.gold_synset_id:
+                reciprocal_rank += 1.0 / rank
+                break
+        answered.append((confidence, correct, example.gold_synset_id, ranked))
+
+    answered_count = len(answered)
+    answered_accuracy = (
+        correct_total / answered_count if answered_count else None
+    )
+    top1_accuracy = correct_total / total if total else None
+    mrr = reciprocal_rank / total if total else None
+
+    bins = 10
+    bin_counts = [0] * bins
+    bin_confidence = [0.0] * bins
+    bin_correct = [0] * bins
+    brier_total = 0.0
+    nll_total = 0.0
+    for confidence, correct, gold, ranked in answered:
+        index = min(bins - 1, int(confidence * bins))
+        bin_counts[index] += 1
+        bin_confidence[index] += confidence
+        bin_correct[index] += int(correct)
+        brier_total += (confidence - float(correct)) ** 2
+        probabilities = dict(ranked)
+        nll_total -= log(max(1e-12, probabilities.get(gold, 1e-12)))
+    ece = None
+    if answered_count:
+        ece = sum(
+            count / answered_count * abs(
+                bin_confidence[index] / count - bin_correct[index] / count
+            )
+            for index, count in enumerate(bin_counts) if count
+        )
+
+    accepted_at_half = min(answered_count, ceil(total * 0.5)) if total else 0
+    ordered = sorted(answered, key=lambda row: (-row[0], row[2]))
+    risk_at_half = None
+    achieved_half_coverage = 0.0
+    if accepted_at_half:
+        errors = sum(not row[1] for row in ordered[:accepted_at_half])
+        risk_at_half = errors / accepted_at_half
+        achieved_half_coverage = accepted_at_half / total if total else 0.0
+
+    accepted_at_ten_risk = 0
+    errors = 0
+    for index, row in enumerate(ordered, start=1):
+        errors += int(not row[1])
+        if errors / index <= 0.10:
+            accepted_at_ten_risk = index
+
+    return {
+        "examples": total,
+        "answered": answered_count,
+        "prediction_coverage": answered_count / total if total else None,
+        "wordnet_candidate_coverage": _candidate_coverage(examples, graph),
+        "top1_accuracy_all_examples": top1_accuracy,
+        "top1_accuracy_answered": answered_accuracy,
+        "mean_reciprocal_rank_all_examples": mrr,
+        "expected_calibration_error_answered": ece,
+        "top1_brier_answered": brier_total / answered_count if answered_count else None,
+        "negative_log_likelihood_answered": nll_total / answered_count if answered_count else None,
+        "selective_risk_at_50pct_target_coverage": risk_at_half,
+        "selective_achieved_coverage_at_50pct_target": achieved_half_coverage,
+        "coverage_at_max_10pct_selective_risk": (
+            accepted_at_ten_risk / total if total else None
+        ),
+        "calibration_temperature": temperature,
+    }
+
+
+def _select_weight(dev, baseline, index, graph) -> float:
+    best = None
+    for weight in (0.0, 0.025, 0.05, 0.1, 0.2, 0.35, 0.5, 0.75):
+        ranked = _hybrid_predictions(dev, baseline, index, weight=weight)
+        metrics = _metrics(dev, ranked, graph, 1.0)
+        key = (
+            metrics["top1_accuracy_all_examples"] or 0.0,
+            metrics["mean_reciprocal_rank_all_examples"] or 0.0,
+            -weight,
+        )
+        if best is None or key > best[0]:
+            best = (key, weight)
+    return best[1] if best is not None else 0.0
+
+
+def _assert_disjoint(splits):
+    documents = {
+        name: {(row.genre, row.document_id) for row in rows}
+        for name, rows in splits.items()
+    }
+    if documents["train"] & documents["dev"]:
+        raise ValueError("SemCor train/dev document overlap")
+    if documents["train"] & documents["test"]:
+        raise ValueError("SemCor train/test document overlap")
+    if documents["dev"] & documents["test"]:
+        raise ValueError("SemCor dev/test document overlap")
+    return {name: len(rows) for name, rows in documents.items()}
+
+
+def evaluate(semcor_root: Path, wordnet_path: Path) -> dict:
+    tracemalloc.start()
+    started = time.perf_counter()
+    graph = WordNetLexicalGraph.from_gwn_lmf(
+        wordnet_path, expected_version=WORDNET_RELEASE
+    )
+    integrity = graph.integrity_report()
+    if integrity["senses_missing_synset"] or not graph.synsets:
+        raise ValueError("Open English WordNet graph failed integrity validation")
+    splits, corpus_stats, split_summary, loader_name = load_semcor(semcor_root)
+    document_counts = _assert_disjoint(splits)
+    if any(not splits[name] for name in ("train", "dev", "test")):
+        raise ValueError("document-disjoint SemCor split is empty")
+
+    model = SparseSenseDisambiguator()
+    fit_stats = model.fit(splits["train"], graph)
+    index = ContextRelationIndex().fit(splits["train"])
+    if len(index.training_documents) != document_counts["train"]:
+        raise ValueError("context relation index did not use exactly the training documents")
+
+    dev_baseline = _base_predictions(model, splits["dev"], graph)
+    selected_weight = _select_weight(splits["dev"], dev_baseline, index, graph)
+    dev_hybrid = _hybrid_predictions(
+        splits["dev"], dev_baseline, index, weight=selected_weight
+    )
+    dev_random = _hybrid_predictions(
+        splits["dev"], dev_baseline, index, weight=selected_weight, randomized=True
+    )
+    temperatures = {
+        "baseline": _fit_temperature(splits["dev"], dev_baseline),
+        "hybrid": _fit_temperature(splits["dev"], dev_hybrid),
+        "randomized_control": _fit_temperature(splits["dev"], dev_random),
+    }
+
+    test_baseline = _base_predictions(model, splits["test"], graph)
+    test_hybrid = _hybrid_predictions(
+        splits["test"], test_baseline, index, weight=selected_weight
+    )
+    test_random = _hybrid_predictions(
+        splits["test"], test_baseline, index,
+        weight=selected_weight, randomized=True,
+    )
+    elapsed = time.perf_counter() - started
+    _, peak_memory = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+
+    methods = {
+        "contextual_nb_baseline": _metrics(
+            splits["test"], test_baseline, graph, temperatures["baseline"]
+        ),
+        "hybrid_lexical_feedback": _metrics(
+            splits["test"], test_hybrid, graph, temperatures["hybrid"]
+        ),
+        "feedback_ablation_no_relations": _metrics(
+            splits["test"], test_baseline, graph, temperatures["baseline"]
+        ),
+        "randomized_feedback_control": _metrics(
+            splits["test"], test_random, graph, temperatures["randomized_control"]
+        ),
+    }
+    baseline_accuracy = methods["contextual_nb_baseline"]["top1_accuracy_all_examples"]
+    hybrid_accuracy = methods["hybrid_lexical_feedback"]["top1_accuracy_all_examples"]
+    report = {
+        "schema": "WISE.SemCorLexicalFeedbackReport.v1",
+        "source": {
+            "semcor_commit": "8512d600358e22e383a777d22872b42f4487bcaf",
+            "wordnet_release": WORDNET_RELEASE,
+            "yaml_loader": loader_name,
+            "source_text_in_report": False,
+        },
+        "corpus": {
+            "documents": corpus_stats["documents"],
+            "sentences": corpus_stats["sentences"],
+            "annotations": corpus_stats["annotations"],
+            "usable_examples": sum(len(splits[name]) for name in ("train", "dev", "test")),
+            "document_counts": document_counts,
+            "split_summary": split_summary,
+            "document_disjoint": True,
+            "training_documents_in_relation_index": len(index.training_documents),
+        },
+        "training": fit_stats,
+        "model_selection": {
+            "feedback_weight_selected_on_development_only": selected_weight,
+            "temperature_selected_on_development_only": temperatures,
+            "context_index_minimum_document_support": 2,
+            "randomized_control_seed": 20270102,
+        },
+        "evaluation": {
+            "methods": methods,
+            "accuracy_delta_hybrid_minus_baseline": (
+                hybrid_accuracy - baseline_accuracy
+                if hybrid_accuracy is not None and baseline_accuracy is not None else None
+            ),
+            "primary_success": (
+                hybrid_accuracy is not None and baseline_accuracy is not None
+                and hybrid_accuracy > baseline_accuracy
+                and methods["hybrid_lexical_feedback"]["prediction_coverage"]
+                    >= methods["contextual_nb_baseline"]["prediction_coverage"]
+                and methods["hybrid_lexical_feedback"]["expected_calibration_error_answered"]
+                    is not None
+                and methods["contextual_nb_baseline"]["expected_calibration_error_answered"]
+                    is not None
+            ),
+            "interpretation": (
+                "A positive accuracy delta is not sufficient by itself; inspect coverage, "
+                "selective risk, calibration and randomized control before claiming improvement."
+            ),
+        },
+        "resources": {
+            "elapsed_seconds": round(elapsed, 3),
+            "tracemalloc_peak_bytes": peak_memory,
+            "runtime_memory_limit_bytes": 2 * 1024 * 1024 * 1024,
+        },
+        "limitations": [
+            "The lexical feedback index is a document-backed contextual co-occurrence signal, not a proof of semantic truth.",
+            "SemCor measures annotated lexical-sense selection, not complete sentence understanding.",
+            "The same training partition supplies the baseline and the complementary relation index; their evidence features differ, but this is not an independent external corpus.",
+            "Calibration is fitted on development documents and evaluated on frozen test documents.",
+            "No source sentences, token text, or corpus files are included in the report.",
+        ],
+    }
+    return report
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--semcor-root", required=True, type=Path)
+    parser.add_argument("--wordnet", required=True, type=Path)
+    parser.add_argument("--output", required=True, type=Path)
+    args = parser.parse_args()
+    report = evaluate(args.semcor_root, args.wordnet)
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(
+        json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    print(json.dumps({
+        "schema": report["schema"],
+        "document_disjoint": report["corpus"]["document_disjoint"],
+        "selected_feedback_weight": report["model_selection"]["feedback_weight_selected_on_development_only"],
+        "accuracy_delta": report["evaluation"]["accuracy_delta_hybrid_minus_baseline"],
+        "methods": report["evaluation"]["methods"],
+        "resources": report["resources"],
+        "output": str(args.output),
+    }, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()
