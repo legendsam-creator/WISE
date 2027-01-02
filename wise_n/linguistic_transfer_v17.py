@@ -993,6 +993,7 @@ class EnglishLinguisticTransfer:
             pp_targets: set[int] = set()
             pp_by_marker: dict[int, int] = {}
             pp_marker_text_by_index: dict[int, str] = {}
+            pp_target_pos_by_index: dict[int, str] = {}
             for prep_index in range(span_start, span_end):
                 prep = tokens[prep_index]
                 # In UD English, infinitival "to" is commonly tagged PART.
@@ -1055,6 +1056,8 @@ class EnglishLinguisticTransfer:
                         )
                     if is_nominal_candidate:
                         nominal_positions.append(candidate_index)
+                        if candidate.upos == "X":
+                            pp_target_pos_by_index[candidate_index] = "NOUN"
                 if nominal_positions:
                     target_index = nominal_positions[-1]
                     pp_targets.update(nominal_positions)
@@ -1321,11 +1324,14 @@ class EnglishLinguisticTransfer:
                         marker_adjustment = context_adjustment
                         marker_source = context_source
                         marker_observations = context_observations
+                    target_pos = pp_target_pos_by_index.get(
+                        target.index, target.upos
+                    )
                     confidence, source = self._edge_confidence(
-                        verb.upos, target.upos, "obl", "right", 0.28
+                        verb.upos, target_pos, "obl", "right", 0.28
                     )
                     learned, learned_source = self._ud_argument_adjustment(
-                        verb.lemma, "obl", target.upos, marker_text
+                        verb.lemma, "obl", target_pos, marker_text
                     )
                     adjustment = self._verb_frame_adjustment(verb.lemma, "obl")
                     if marker_support >= 2:
