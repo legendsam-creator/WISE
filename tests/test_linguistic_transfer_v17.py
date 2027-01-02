@@ -1226,3 +1226,63 @@ def test_predicate_marker_context_counts_survive_compact_model_roundtrip():
     assert restored.verb_oblique_marker_context_counts == (
         analyzer.verb_oblique_marker_context_counts
     )
+
+
+
+def test_object_noun_marker_evidence_abstains_from_recurrent_nominal_pp():
+    nominal_pp = _sentence([
+        ("researchers", "researcher", "NOUN", "Number=Plur", 2, "nsubj"),
+        ("repair", "repair", "VERB", "VerbForm=Fin", 0, "root"),
+        ("devices", "device", "NOUN", "Number=Plur", 2, "obj"),
+        ("with", "with", "ADP", "_", 5, "case"),
+        ("cameras", "camera", "NOUN", "Number=Plur", 3, "nmod"),
+    ])
+    analyzer = EnglishLinguisticTransfer().fit([nominal_pp] * 8)
+    assert analyzer.object_nmod_marker_counts[("device", "with")] == 8
+    assert analyzer.object_nmod_marker_totals["device"] == 8
+    result = analyzer.analyze("Technicians inspect devices with cameras.")
+    assert not any(
+        item.relation == "obl" and item.marker == "with"
+        for item in result.arguments
+    )
+    assert any(item.relation == "obj" for item in result.arguments)
+
+
+def test_strong_predicate_marker_evidence_overrides_object_noun_prior():
+    nominal_pp = _sentence([
+        ("researchers", "researcher", "NOUN", "Number=Plur", 2, "nsubj"),
+        ("repair", "repair", "VERB", "VerbForm=Fin", 0, "root"),
+        ("devices", "device", "NOUN", "Number=Plur", 2, "obj"),
+        ("with", "with", "ADP", "_", 5, "case"),
+        ("cameras", "camera", "NOUN", "Number=Plur", 3, "nmod"),
+    ])
+    predicate_pp = _sentence([
+        ("researchers", "researcher", "NOUN", "Number=Plur", 2, "nsubj"),
+        ("inspect", "inspect", "VERB", "VerbForm=Fin", 0, "root"),
+        ("devices", "device", "NOUN", "Number=Plur", 2, "obj"),
+        ("with", "with", "ADP", "_", 5, "case"),
+        ("cameras", "camera", "NOUN", "Number=Plur", 2, "obl"),
+    ])
+    analyzer = EnglishLinguisticTransfer().fit(
+        [nominal_pp] * 8 + [predicate_pp] * 2
+    )
+    result = analyzer.analyze("Technicians inspect devices with cameras.")
+    assert analyzer.verb_oblique_marker_counts[("inspect", "with")] == 2
+    assert any(
+        item.relation == "obl" and item.marker == "with"
+        for item in result.arguments
+    )
+
+
+def test_object_noun_marker_counts_survive_compact_model_roundtrip():
+    nominal_pp = _sentence([
+        ("researchers", "researcher", "NOUN", "Number=Plur", 2, "nsubj"),
+        ("repair", "repair", "VERB", "VerbForm=Fin", 0, "root"),
+        ("devices", "device", "NOUN", "Number=Plur", 2, "obj"),
+        ("with", "with", "ADP", "_", 5, "case"),
+        ("cameras", "camera", "NOUN", "Number=Plur", 3, "nmod"),
+    ])
+    analyzer = EnglishLinguisticTransfer().fit([nominal_pp] * 8)
+    restored = EnglishLinguisticTransfer.from_compact_dict(analyzer.to_compact_dict())
+    assert restored.object_nmod_marker_counts == analyzer.object_nmod_marker_counts
+    assert restored.object_nmod_marker_totals == analyzer.object_nmod_marker_totals
