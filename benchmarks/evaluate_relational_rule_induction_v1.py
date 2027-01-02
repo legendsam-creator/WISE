@@ -66,6 +66,8 @@ def run_benchmark(records: int = 1_000, train_fraction: float = 0.7) -> dict:
         "heldout_records": total,
         "train_fraction": train_fraction,
         "rule_status": learned.status,
+        "root_type": learned.rule.root_type,
+        "root_attribute": learned.rule.root_attribute,
         "rule_length": len(learned.rule.features),
         "rule": [
             {
@@ -77,8 +79,6 @@ def run_benchmark(records: int = 1_000, train_fraction: float = 0.7) -> dict:
                     }
                     for relation, target_type, target_attribute in feature.path
                 ],
-                "root_type": feature.target_type or None,
-                "root_attribute": feature.target_attribute or None,
             }
             for feature in learned.rule.features
         ],
