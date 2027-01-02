@@ -96,5 +96,42 @@ def test_feature_matching_handles_cycles_with_bounded_paths():
         ),
         edges=(Edge("a", "to", "b"), Edge("b", "back", "a")),
     )
-    feature = RelationalFeature(("to", "back"), "lab", "secure")
+    feature = RelationalFeature((("to", "sensor", "active"), ("back", "lab", "secure")))
     assert feature.matches(world, "a")
+
+
+
+def test_every_path_step_enforces_its_target_type_and_attribute():
+    world = World(
+        nodes=(
+            Node("root", "lab", frozenset({"secure"})),
+            Node("middle", "bridge", frozenset({"open"})),
+            Node("end", "sensor", frozenset({"active"})),
+        ),
+        edges=(Edge("root", "first", "middle"), Edge("middle", "second", "end")),
+    )
+    valid = RelationalFeature((
+        ("first", "bridge", "open"),
+        ("second", "sensor", "active"),
+    ))
+    invalid_intermediate = RelationalFeature((
+        ("first", "sensor", "active"),
+        ("second", "sensor", "active"),
+    ))
+    assert valid.matches(world, "root")
+    assert not invalid_intermediate.matches(world, "root")
+
+
+def test_path_state_expansion_has_an_independent_bound():
+    nodes = [Node(f"root-{i}", "root", frozenset({"candidate"})) for i in range(30)]
+    nodes += [Node(f"target-{i}", "target", frozenset({"active"})) for i in range(30)]
+    edges = [Edge(f"root-{i}", "links", f"target-{i}") for i in range(30)]
+    world = World(tuple(nodes), tuple(edges))
+    result = learn_conjunction(
+        world,
+        {"root-0": True, "root-1": False},
+        max_path_depth=1,
+        max_features=2,
+    )
+    assert result.status == "truncated"
+    assert result.truncated
