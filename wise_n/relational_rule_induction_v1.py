@@ -86,6 +86,14 @@ class LearnedConjunction:
     root_attribute: str
     features: tuple[RelationalFeature, ...]
 
+    def __post_init__(self) -> None:
+        _nonempty(self.root_type, "rule root_type")
+        _nonempty(self.root_attribute, "rule root_attribute")
+        if not isinstance(self.features, tuple) or any(
+            not isinstance(feature, RelationalFeature) for feature in self.features
+        ):
+            raise TypeError("rule features must be a tuple of RelationalFeature values")
+
     def matches(self, world: World, node_id: str) -> bool:
         by_id, adjacency = _world_index(world)
         root = by_id.get(node_id)
