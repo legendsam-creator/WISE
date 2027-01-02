@@ -205,3 +205,17 @@ def test_binary_vector_rejects_non_integer_dimensions_and_bits():
         BinaryVector(8, True)
     with pytest.raises(ValueError, match="positive integer"):
         BinaryVector(8.5, 0)
+
+
+
+def test_resolved_lexical_sense_encoding_does_not_need_full_wordnet_graph():
+    graph = _tiny_wordnet_graph()
+    pilot = graph.senses["sense-pilot"]
+    aviator = graph.senses["sense-aviator"]
+    first = encode_lexical_sense_slot("agent", pilot, 1024, seed=3)
+    second = encode_lexical_sense_slot("agent", aviator, 1024, seed=3)
+    assert first == second
+    record = encode_lexical_sense_record(
+        {"agent": pilot, "alias": aviator}, 1024, seed=3
+    )
+    assert record.dimension == 1024
