@@ -62,7 +62,7 @@ Do not load the complete knowledge base or every specialist into RAM.
 
 - **Working memory (RAM):** current task, active graph, bounded search frontier, active model and temporary state.
 - **Associative/index memory:** compact indexes, hot concept cache and vector-symbolic keys. Where a WSD component has independently resolved a lexical sense, encode the WordNet synset identity rather than the raw surface word; this shares identity across synonyms but does not itself resolve ambiguity or create semantic similarity.
-- **Long-term memory (disk):** lexical resources, knowledge graph, episodes, procedures, document indexes, evidence records and model files.
+- **Long-term memory (disk):** lexical resources (including indexed SQLite WordNet), knowledge graph, episodes, procedures, document indexes, evidence records and model files. Fetch only the senses, relations and graph neighborhoods needed for the active task.
 - **Cold research artifacts:** datasets, checkpoints and full training traces remain outside the deployed working set.
 
 Investigate memory mapping, demand paging, compressed graph adjacency, inverted indexes, sparse structures, quantized models, structured pruning, low-rank adapters, distillation, cache policies, prefetching and incremental indexing. Measure I/O costs; disk is not equivalent to RAM.
