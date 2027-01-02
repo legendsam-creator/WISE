@@ -73,7 +73,7 @@ def test_independent_rule_support_flows_back_to_semantic_candidate():
     assert len(result.rounds) == 1
     feedback = result.feedback[0]
     assert feedback.disposition == "corroborated"
-    assert feedback.reason == "independent_evidence_entails_candidate_relation"
+    assert feedback.reason == "independent_evidence_supports_candidate_relation"
     assert feedback.supporting_fact_ids
     assert {"ev-fox-mammal", "ev-mammal-animal"}.issubset(feedback.evidence_ids)
 
