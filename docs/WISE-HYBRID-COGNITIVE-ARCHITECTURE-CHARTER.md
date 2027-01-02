@@ -141,5 +141,6 @@ A dedicated research branch, research/hybrid-cognitive-architecture, was created
 - Replaced Python-loop span means with Torch prefix-sum pooling.
 - Added checkpoint required-key and role-label-order validation.
 - Added tests for candidate/gold consistency, vectorized pooling numerical equivalence and gradient flow, and checkpoint label-order rejection.
+- Added an isolated packed-binary vector-symbolic memory prototype with deterministic hypervectors, XOR binding, permutation, majority bundling, Hamming similarity, associative retrieval and role/value record encoding. Its research note explicitly prevents treating it as semantic understanding or validated reasoning.
 
 **Validation status:** code changes are committed, but this session has not yet run the repository test suite or observed a GitHub Actions result. Do not describe these changes as tested or passing until CI or an equivalent reproducible test run confirms them. The next action is to open a draft pull request against research/grammar-chart-parser-v1, inspect CI, repair any failures, then continue the cognitive architecture prototypes. The existing WISE.UtteranceMeaning.v1 contract should be reused rather than duplicated.
