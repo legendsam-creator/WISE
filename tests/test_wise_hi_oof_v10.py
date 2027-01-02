@@ -69,7 +69,6 @@ def test_oof_builder_excludes_complete_source_documents_and_emits_numeric_target
     assert result.features.shape[0] == len(docs) * 2
     assert set(result.labels.tolist()) == {0, 1}
     assert result.diagnostics["fold_count"] == 5
-    assert result.diagnostics["heldout_documents_excluded_from_model_and_index"] if False else True
     assert all(
         fold["heldout_documents_excluded_from_model_and_index"]
         for fold in result.diagnostics["folds"]
