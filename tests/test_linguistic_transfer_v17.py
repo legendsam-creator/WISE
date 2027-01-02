@@ -1325,3 +1325,25 @@ def test_consecutive_adpositions_form_a_composite_case_marker():
         item.relation == "obl" and item.marker == "of+out"
         for item in result.arguments
     )
+
+
+
+def test_determiner_licenses_unknown_x_as_bounded_pp_nominal_head():
+    nominal_oblique = _sentence([
+        ("researchers", "researcher", "NOUN", "Number=Plur", 2, "nsubj"),
+        ("moved", "move", "VERB", "VerbForm=Fin", 0, "root"),
+        ("with", "with", "ADP", "_", 4, "case"),
+        ("cameras", "camera", "NOUN", "Number=Plur", 2, "obl"),
+    ])
+    analyzer = EnglishLinguisticTransfer().fit([nominal_oblique] * 8)
+    result = analyzer.analyze("researchers moved with the zorbax.")
+    target_index = next(
+        token.index for token in result.tokens if token.surface == "zorbax"
+    )
+    assert result.tokens[target_index].upos == "X"
+    assert any(
+        item.relation == "obl"
+        and item.marker == "with"
+        and item.child_index == target_index
+        for item in result.arguments
+    )
