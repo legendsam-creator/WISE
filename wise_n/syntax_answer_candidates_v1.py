@@ -110,7 +110,7 @@ class SyntaxGroundedAnswerCandidateLayerV1:
         return "uncertain"
 
     @staticmethod
-    def _nominal_phrase_span(tokens: tuple, anchor: int) -> tuple[int, int]:
+    def _nominal_phrase_span(tokens: tuple, anchor: int, source_text: str) -> tuple[int, int]:
         """Expand a nominal head to its adjacent, punctuation-free phrase."""
         nominal = {"NOUN", "PROPN", "PRON", "NUM"}
         left_modifiers = nominal | {"DET", "ADJ"}
@@ -119,13 +119,15 @@ class SyntaxGroundedAnswerCandidateLayerV1:
         while left > 0:
             previous = tokens[left - 1]
             current = tokens[left]
-            if previous.upos not in left_modifiers or previous.end > current.start:
+            if (previous.upos not in left_modifiers or previous.end > current.start
+                    or source_text[previous.end:current.start].strip()):
                 break
             left -= 1
         while right + 1 < len(tokens):
             current = tokens[right]
             following = tokens[right + 1]
-            if following.upos not in right_modifiers or current.end > following.start:
+            if (following.upos not in right_modifiers or current.end > following.start
+                    or source_text[current.end:following.start].strip()):
                 break
             right += 1
         return tokens[left].start, tokens[right].end
@@ -163,7 +165,7 @@ class SyntaxGroundedAnswerCandidateLayerV1:
                 predicate_match = self._predicate_matches(question, predicate_token.lemma)
                 spans = {(participant_token.start, participant_token.end)}
                 if participant_token.upos in {"NOUN", "PROPN", "PRON", "NUM"}:
-                    spans.add(self._nominal_phrase_span(tokens, arc.child_index))
+                    spans.add(self._nominal_phrase_span(tokens, arc.child_index, utterance.text))
                 for start, end in sorted(spans):
                     if not (0 <= start < end <= len(utterance.text)):
                         continue
