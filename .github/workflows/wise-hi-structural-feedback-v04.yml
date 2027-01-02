@@ -26,6 +26,7 @@ on:
       - "wise_n/feedback_reliability_v1.py"
       - "benchmarks/wise_hi_oof_v10.py"
       - "benchmarks/semcor_oof_reliability_v10.py"
+      - "tests/test_semcor_oof_reliability_v10.py"
       - "tests/test_wise_hi_oof_v10.py"
       - "tests/test_feedback_reliability_v1.py"
       - "docs/research/WISE-HI-v1.0-out-of-fold-evidence-reliability.md"
