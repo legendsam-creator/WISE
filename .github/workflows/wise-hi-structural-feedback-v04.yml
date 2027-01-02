@@ -1,9 +1,13 @@
 name: WISE-HI v0.5 calibration-aware structural feedback SemCor research
 
 on:
+  push:
+    branches:
+      - research/wise-hi-feedback-weight-diagnostics-v0.6
   pull_request:
     branches:
       - research/wise-hi-lexical-feedback-impl-v0.3
+      - research/wise-hi-calibration-aware-feedback-v0.5
     paths:
       - "wise_n/lexical_feedback_v1.py"
       - "wise_n/hybrid_semantic_adapter_v1.py"

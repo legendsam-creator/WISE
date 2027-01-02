@@ -66,3 +66,65 @@ def test_structural_mode_does_not_fall_back_to_untyped_bag_of_words():
 def test_structural_mode_rejects_unknown_feature_modes():
     with pytest.raises(ValueError, match="feature_mode"):
         ContextRelationIndex(feature_mode="neural-oracle")
+
+
+
+def test_select_weight_from_sweep_prioritizes_calibration_then_least_intervention():
+    from benchmarks.semcor_structural_feedback_v04 import _select_weight_from_sweep
+
+    def row(weight, nll, brier, ece, accuracy, mrr):
+        return {
+            "weight": weight,
+            "metrics": {
+                "negative_log_likelihood_answered": nll,
+                "top1_brier_answered": brier,
+                "expected_calibration_error_answered": ece,
+                "top1_accuracy_all_examples": accuracy,
+                "mean_reciprocal_rank_all_examples": mrr,
+            },
+        }
+
+    sweep = [
+        row(0.0, 2.0, 0.20, 0.10, 0.60, 0.70),
+        row(0.1, 1.9, 0.19, 0.09, 0.58, 0.69),
+        row(0.2, 1.9, 0.18, 0.08, 0.62, 0.72),
+    ]
+    assert _select_weight_from_sweep(sweep) == 0.2
+
+
+def test_select_weight_from_sweep_prefers_lower_weight_on_complete_tie():
+    from benchmarks.semcor_structural_feedback_v04 import _select_weight_from_sweep
+
+    metrics = {
+        "negative_log_likelihood_answered": 2.0,
+        "top1_brier_answered": 0.2,
+        "expected_calibration_error_answered": 0.1,
+        "top1_accuracy_all_examples": 0.6,
+        "mean_reciprocal_rank_all_examples": 0.7,
+    }
+    assert _select_weight_from_sweep([
+        {"weight": 0.0, "metrics": metrics},
+        {"weight": 0.1, "metrics": metrics},
+    ]) == 0.0
+
+
+def test_weight_sweep_reports_top1_and_full_ranking_changes(monkeypatch):
+    from benchmarks import semcor_structural_feedback_v04 as benchmark
+
+    examples = [SimpleNamespace(gold_synset_id="a"), SimpleNamespace(gold_synset_id="b")]
+    baseline = [(("a", 0.6), ("b", 0.4)), (("b", 0.7), ("a", 0.3))]
+    monkeypatch.setattr(benchmark, "_hybrid_predictions", lambda *args, weight, **kwargs:
+                        baseline if weight == 0.0 else [(("b", 0.6), ("a", 0.4)), baseline[1]])
+    monkeypatch.setattr(benchmark, "_fit_temperature", lambda *args: 1.0)
+    monkeypatch.setattr(benchmark, "_metrics", lambda *args: {
+        "negative_log_likelihood_answered": 1.0,
+        "top1_brier_answered": 0.1,
+        "expected_calibration_error_answered": 0.01,
+        "top1_accuracy_all_examples": 0.5,
+        "mean_reciprocal_rank_all_examples": 0.75,
+    })
+    monkeypatch.setattr(benchmark, "_FEEDBACK_WEIGHTS", (0.0, 0.1))
+    rows = benchmark._weight_sweep(examples, baseline, object(), object())
+    assert rows[0]["top1_changed_examples"] == 0
+    assert rows[1]["top1_changed_examples"] == 1
+    assert rows[1]["ranking_changed_examples"] == 1
