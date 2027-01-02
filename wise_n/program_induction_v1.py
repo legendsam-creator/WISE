@@ -132,9 +132,11 @@ def synthesize(
     names = sorted(set(all_names))
     if any(not _is_hashable_scalar(value) for value in constants):
         raise TypeError("constants must be hashable scalar values")
-    target = tuple(example.output for example in examples)
-    if any(not _is_hashable_scalar(value) for value in target):
+    target_values = tuple(example.output for example in examples)
+    if any(not _is_hashable_scalar(value) for value in target_values):
         raise TypeError("outputs must be hashable scalar values")
+    # Match the typed signature used by candidate evaluation.
+    target = tuple((type(value).__name__, value) for value in target_values)
 
     pool: list[Expression] = []
     signatures: dict[tuple[Scalar, ...], int] = {}
