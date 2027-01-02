@@ -20,10 +20,12 @@ Module: wise_n/vector_symbolic_memory_v1.py
 - SQLiteAssociativeMemory stores packed vectors as disk BLOBs, supports streamed batched inserts in one transaction, and scans rows in bounded batches. `heapq.nsmallest` retains only top-k results in O(N log k) selection work. It remains an exact Hamming scan, not an approximate index.
 - encode_slot binds a role vector to a value vector.
 - encode_record bundles role/value associations.
+- encode_sense_slot resolves a supplied WordNet sense ID to its synset identity; synonyms in the same synset share a concept vector, while distinct senses remain distinct.
+- encode_lexical_sense_slot and encode_lexical_sense_record accept already-resolved LexicalSense records, avoiding a requirement to keep the complete WordNet graph resident during encoding. They do not perform word-sense disambiguation.
 
 ## Boundaries
 
-This module does not learn natural-language meanings, prove facts, resolve ambiguity, or establish general intelligence. Deterministic pseudorandom vectors are not semantic embeddings. Hamming-nearest retrieval can return false matches, and bundling introduces interference. The Python-integer representation is a prototype, not a claim of optimal ARM64 speed or whole-device memory use.
+This module does not learn natural-language meanings, prove facts, resolve ambiguity, or establish general intelligence. Deterministic pseudorandom vectors are not semantic embeddings. WordNet grounding adds shared identity only after an upstream WSD component selects a sense; it does not create graded semantic similarity or resolve ambiguity by itself. Hamming-nearest retrieval can return false matches, and bundling introduces interference. The Python-integer representation is a prototype, not a claim of optimal ARM64 speed or whole-device memory use.
 
 No vector-symbolic representation may overwrite source evidence or become an accepted fact without independent validation. Keep the explicit meaning graph and provenance as the authoritative representation.
 
@@ -33,7 +35,8 @@ No vector-symbolic representation may overwrite source evidence or become an acc
 2. Role/value decoding under increasing bundle width and distractor counts.
 3. Noise, missing-field and contradictory-memory tests.
 4. Compare SQLite scan latency and memory as the store grows; test corruption detection, interrupted writes and concurrent readers.
-5. Comparison with exact dictionaries, sparse binary vectors, inverted indexes, SQLite/graph retrieval and compact learned embeddings.
+5. Compare exact dictionaries, sparse binary vectors, inverted indexes, SQLite/graph retrieval and compact learned embeddings.
+6. Measure WordNet sense grounding on ambiguous lemmas, synonym substitution and polysemy; compare raw surface-key encoding against resolved-synset encoding.
 6. Storage, resident memory, latency and energy measurements on the target ARM64 device.
 7. Held-out compositional tasks with randomized symbols and independently generated controls.
 8. Ablations for dimension, bundle width, tie-breaking, seed and cache policy.
