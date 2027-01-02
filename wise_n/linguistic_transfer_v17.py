@@ -687,51 +687,9 @@ class EnglishLinguisticTransfer:
                     for j in range(index + 1, right)
                 )
             )
-            right_clause_end = next(
-                (
-                    j for j in range(right + 1, right_bound)
-                    if tokens[j].upos in {"SCONJ", "CCONJ"}
-                ),
-                right_bound,
-            ) if right is not None else right_bound
-            has_postverbal_nominal = (
-                right is not None
-                and any(
-                    tokens[j].upos in nominal
-                    for j in range(right + 1, right_clause_end)
-                )
-            )
-            right_lemma = (
-                normalize_lemma(tokens[right].lemma)
-                if right is not None else ""
-            )
-            learned_transitive_frame = (
-                self.verb_relation_counts.get((right_lemma, "obj"), 0) >= 2
-            )
-            # "the device that technicians repaired" has a relative-clause
-            # object gap, while "believe that technicians repaired devices"
-            # is a content complement. A nominal immediately before "that"
-            # changes the analysis: if the subordinate predicate has its
-            # learned object filled, do not attach it to the distant matrix
-            # verb as ccomp. If its learned object is missing, the pronoun
-            # can represent the relative gap. Unresolved nominal complements
-            # remain unlinked rather than being forced into either class.
-            # The regression fixture records token/frame diagnostics if this
-            # evidence-gated relative-gap hypothesis does not fire.
-            that_relative_gap = (
-                surface == "that"
-                and prior_is_nominal
-                and has_overt_subject
-                and learned_transitive_frame
-                and not has_postverbal_nominal
-            )
             is_relative_clause = (
                 is_relative and right is not None and prior_is_nominal
-                and (
-                    surface != "that"
-                    or not has_overt_subject
-                    or that_relative_gap
-                )
+                and (surface != "that" or not has_overt_subject)
             )
             if is_relative_clause:
                 separators.append((index, index, "relative_clause", relative_antecedent, right))
