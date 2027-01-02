@@ -1317,7 +1317,10 @@ def test_consecutive_adpositions_form_a_composite_case_marker():
     ])
     analyzer = EnglishLinguisticTransfer().fit([multiword_oblique] * 20)
     assert analyzer.verb_oblique_marker_counts[("move", "of+out")] == 20
-    result = analyzer.analyze("Technicians moved out of towns.")
+    result = analyzer.analyze("Technicians moved out of cities.")
+    assert [(token.surface, token.upos) for token in result.tokens if token.surface in {"out", "of", "cities"}] == [
+        ("out", "ADP"), ("of", "ADP"), ("cities", "NOUN")
+    ]
     assert any(
         item.relation == "obl" and item.marker == "of+out"
         for item in result.arguments
