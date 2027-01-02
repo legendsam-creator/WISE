@@ -1219,6 +1219,11 @@ class EnglishLinguisticTransfer:
                         "post_object" if object_context_nominal is not None
                         else "no_object"
                     )
+                    predicate_context_support = (
+                        self.verb_oblique_marker_context_counts.get(
+                            (verb_lemma, marker, pp_context), 0
+                        )
+                    )
                     context_adjustment, context_source, context_observations = (
                         self._case_marker_context_attachment_adjustment(
                             marker, pp_context
@@ -1271,11 +1276,6 @@ class EnglishLinguisticTransfer:
                     predicate_marker_share = (
                         marker_support / predicate_oblique_total
                         if predicate_oblique_total else 0.0
-                    )
-                    predicate_context_support = (
-                        self.verb_oblique_marker_context_counts.get(
-                            (verb_lemma, marker, pp_context), 0
-                        )
                     )
                     has_strong_predicate_marker_evidence = (
                         (
