@@ -1,0 +1,78 @@
+name: WISE-HI v0.4 syntax-grounded structural feedback SemCor evaluation
+
+on:
+  pull_request:
+    branches:
+      - research/wise-hi-lexical-feedback-impl-v0.3
+    paths:
+      - "wise_n/lexical_feedback_v1.py"
+      - "wise_n/hybrid_semantic_adapter_v1.py"
+      - "benchmarks/semcor_structural_feedback_v04.py"
+      - "tests/test_lexical_feedback_v1.py"
+      - "tests/test_semcor_structural_feedback_v04.py"
+      - "tests/test_hybrid_semantic_lexical_feedback_v1.py"
+      - ".github/workflows/wise-hi-structural-feedback-v04.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wise-hi-structural-feedback-v04-\${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lexical-feedback:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      PYTHONHASHSEED: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+      - name: Install WISE and SemCor evaluation dependencies
+        run: |
+          python -m pip install -r requirements.txt
+          python -m pip install -r requirements-wsd.txt
+      - name: Run full regression suite under the 2 GiB process limit
+        run: |
+          ulimit -v 2097152
+          python -m pytest -q
+      - name: Fetch the pinned SemCor revision and verify its license notices
+        run: |
+          set -euo pipefail
+          git init /tmp/semcor
+          git -C /tmp/semcor remote add origin https://github.com/globalwordnet/semcor.git
+          git -C /tmp/semcor fetch --depth=1 origin 8512d600358e22e383a777d22872b42f4487bcaf
+          git -C /tmp/semcor checkout --detach FETCH_HEAD
+          test "$(git -C /tmp/semcor rev-parse HEAD)" = "8512d600358e22e383a777d22872b42f4487bcaf"
+          grep -q "Creative Commons Attribution 4.0" /tmp/semcor/LICENSE.md
+          grep -q "Princeton WordNet" /tmp/semcor/LICENSE.md
+          test "$(find /tmp/semcor/data -name '*.yaml' | wc -l)" -ge 300
+      - name: Download and verify pinned Open English WordNet 2026
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/wise-wordnet results
+          SOURCE="https://github.com/globalwordnet/english-wordnet/releases/download/2026-edition/english-wordnet-2026.xml.gz"
+          curl --fail --location --retry 3 --silent --show-error "$SOURCE" -o /tmp/wise-wordnet/english-wordnet-2026.xml.gz
+          echo "4be64823834af267cb311995bcd46fca7a64f1c7d5b5f21c3fd747f78b861c5c  /tmp/wise-wordnet/english-wordnet-2026.xml.gz" | sha256sum --check --strict
+      - name: Run frozen document-disjoint baseline versus hybrid evaluation
+        run: |
+          ulimit -v 2097152
+          python -m benchmarks.semcor_structural_feedback_v04 \
+            --semcor-root /tmp/semcor/data \
+            --wordnet /tmp/wise-wordnet/english-wordnet-2026.xml.gz \
+            --output results/wise_hi_v04_semcor_structural_feedback.json
+      - name: Upload aggregate evaluation metrics only
+        uses: actions/upload-artifact@v4
+        with:
+          name: wise-hi-v04-semcor-structural-feedback-report
+          path: results/wise_hi_v04_semcor_structural_feedback.json
+          if-no-files-found: error
+          retention-days: 90

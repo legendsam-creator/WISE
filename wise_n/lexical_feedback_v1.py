@@ -108,10 +108,15 @@ class ContextRelationIndex:
     same lemma/POS. Document references are hashed; source text is not retained.
     """
 
-    def __init__(self, *, max_evidence_refs: int = 8) -> None:
+    def __init__(
+        self, *, max_evidence_refs: int = 8, feature_mode: str = "lexical"
+    ) -> None:
         if isinstance(max_evidence_refs, bool) or not isinstance(max_evidence_refs, int) or max_evidence_refs < 1:
             raise ValueError("max_evidence_refs must be positive")
+        if feature_mode not in {"lexical", "structural"}:
+            raise ValueError("feature_mode must be lexical or structural")
         self.max_evidence_refs = max_evidence_refs
+        self.feature_mode = feature_mode
         self._sense_counts: Counter[tuple[str, str, str, str]] = Counter()
         self._sense_refs: dict[tuple[str, str, str, str], list[str]] = defaultdict(list)
         self._term_counts: Counter[tuple[str, str, str]] = Counter()
@@ -123,6 +128,19 @@ class ContextRelationIndex:
     def _document_ref(example: object) -> str:
         key = f"{example.genre}/{example.document_id}"
         return "semcor-doc:" + sha256(key.encode("utf-8")).hexdigest()[:24]
+
+    def _features(self, example: object) -> tuple[str, ...]:
+        if self.feature_mode == "structural":
+            values = getattr(example, "context_features", ())
+            prefixes = ("syn:", "vrel:", "p:")
+            return tuple(sorted({
+                str(value) for value in values
+                if isinstance(value, str) and value.startswith(prefixes)
+            }))
+        return tuple(sorted({
+            str(value) for value in getattr(example, "context_terms", ())
+            if isinstance(value, str) and value
+        }))
 
     def fit(self, examples: Iterable[object]) -> "ContextRelationIndex":
         # Re-fitting is deterministic and replaces the previous index rather
@@ -167,7 +185,7 @@ class ContextRelationIndex:
                 sense_keys = set()
                 term_keys = set()
             synset_id = str(example.gold_synset_id)
-            for feature in set(example.context_terms):
+            for feature in self._features(example):
                 if not feature:
                     continue
                 sense_keys.add((
@@ -193,7 +211,7 @@ class ContextRelationIndex:
         if isinstance(min_documents, bool) or not isinstance(min_documents, int) or min_documents < 1:
             raise ValueError("min_documents must be positive")
         output: list[ContextualSenseRelation] = []
-        features = sorted(set(example.context_terms))
+        features = self._features(example)
         for candidate in candidates:
             for feature in features:
                 term_key = (example.lemma, example.part_of_speech, feature)
