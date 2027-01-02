@@ -531,12 +531,18 @@ class EnglishLinguisticTransfer:
                     self.case_marker_context_governor_pos_counts[
                         (normalized_marker, context, governor.upos)
                     ] += 1
-                    case_marker_lemmas = [
-                        normalize_lemma(child.lemma)
-                        for child in children_by_head.get(marked_nominal.token_id, ())
+                    case_marker_children = [
+                        child for child in children_by_head.get(marked_nominal.token_id, ())
                         if child.deprel.split(":", 1)[0] == "case"
                     ]
-                    if len(case_marker_lemmas) > 1:
+                    case_marker_lemmas = [
+                        normalize_lemma(child.lemma) for child in case_marker_children
+                    ]
+                    is_first_case_marker = (
+                        bool(case_marker_children)
+                        and marker.token_id == min(child.token_id for child in case_marker_children)
+                    )
+                    if len(case_marker_lemmas) > 1 and is_first_case_marker:
                         composite_marker = "+".join(sorted(case_marker_lemmas))
                         self.case_marker_governor_pos_counts[
                             (composite_marker, governor.upos)
@@ -553,7 +559,7 @@ class EnglishLinguisticTransfer:
                         self.nominal_nmod_marker_counts[
                             (nominal_lemma, normalized_marker)
                         ] += 1
-                        if len(case_marker_lemmas) > 1:
+                        if len(case_marker_lemmas) > 1 and is_first_case_marker:
                             composite_marker = "+".join(sorted(case_marker_lemmas))
                             self.nominal_nmod_marker_counts[
                                 (nominal_lemma, composite_marker)
@@ -565,7 +571,7 @@ class EnglishLinguisticTransfer:
                                 self.object_nmod_marker_counts[
                                     (nominal_lemma, normalized_marker)
                                 ] += 1
-                                if len(case_marker_lemmas) > 1:
+                                if len(case_marker_lemmas) > 1 and is_first_case_marker:
                                     composite_marker = "+".join(sorted(case_marker_lemmas))
                                     self.object_nmod_marker_counts[
                                         (nominal_lemma, composite_marker)
