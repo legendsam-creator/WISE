@@ -172,3 +172,22 @@ The training script now tracks validation exact predicate-role-span F1 and saves
 
 
 **Validation update — Kaggle CPU run v10:** checked out commit `107ec6ee62bb40fffc3a6a167e190566d4ef191f`; focused tests **73 passed in 5.84 seconds**; complete repository suite **488 passed in 33.97 seconds**; full-suite exit code zero; neural SRL training script bytecode compilation passed. This validates the code at that commit. No training was started because the licensed archive was not attached, and no physical Raspberry Pi run has occurred.
+
+
+## 16. Vector-symbolic retrieval characterization
+
+The packed-binary memory now uses bounded top-k selection via `heapq.nsmallest` and supports streamed SQLite batch insertion in one transaction. The benchmark `benchmarks/evaluate_vector_symbolic_memory_v1.py` compares in-memory Hamming retrieval, SQLite Hamming retrieval and exact-key dictionary lookup; it measures sampled exact collisions, noisy top-1 recall, latency and storage.
+
+**Kaggle CPU run v15**, checked out commit `0b7a7ae033e7689d6f55f93eaf8082c3450f370e`:
+- Focused suite: **75 passed in 4.85 seconds**.
+- Complete suite: **491 passed in 33.65 seconds**.
+- Training script bytecode compilation: passed.
+- Benchmark: 2,000 records, 2,048-bit vectors, 5,000 sampled vector pairs and 50 exact/noisy queries.
+- Sampled exact collisions: **0 / 5,000**.
+- Exact top-1 recall: **100%** in memory and SQLite.
+- Top-1 recall after 5% bit corruption (102 flipped bits): **100%** in memory and SQLite.
+- In-memory Hamming queries: 148.3 ms exact / 149.7 ms noisy total for 50 queries.
+- SQLite Hamming queries: 338.3 ms exact / 336.3 ms noisy total for 50 queries.
+- Packed vector payload: 512,000 bytes; SQLite file: 655,360 bytes.
+
+These results establish only the behavior of this synthetic retrieval workload. They do not establish semantic representation quality, reasoning accuracy, collision behavior at much larger vocabularies, or Raspberry Pi performance. Dictionary lookup is an exact-key baseline and is not directly comparable to nearest-neighbour retrieval.
