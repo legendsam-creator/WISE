@@ -325,11 +325,16 @@ class _MemoizedAnalyzer:
     def __init__(self, analyzer: EnglishLinguisticTransfer) -> None:
         self._analyzer = analyzer
         self.analyses: dict[str, object] = {}
+        self._cache: dict[tuple[str, tuple, tuple], object] = {}
 
-    def analyze(self, text: str):
-        if text not in self.analyses:
-            self.analyses[text] = self._analyzer.analyze(text)
-        return self.analyses[text]
+    def analyze(self, text: str, *args, **kwargs):
+        # Preserve every analyzer option used by the meaning-graph builder.
+        # The diagnostics reuse the latest exact analysis for each source text.
+        key = (text, args, tuple(sorted(kwargs.items())))
+        if key not in self._cache:
+            self._cache[key] = self._analyzer.analyze(text, *args, **kwargs)
+        self.analyses[text] = self._cache[key]
+        return self._cache[key]
 
     def __getattr__(self, name: str):
         return getattr(self._analyzer, name)

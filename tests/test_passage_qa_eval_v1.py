@@ -174,3 +174,29 @@ def test_syntax_candidate_diagnostics_measure_recall_without_changing_prediction
     assert report["unanswerable_candidate_rate"] == 1.0
     assert report["changes_answer_predictions"] is False
     assert report["semantic_roles_asserted"] is False
+
+
+
+def test_memoized_analyzer_forwards_and_caches_keyword_options():
+    from benchmarks.passage_qa_eval_v1 import _MemoizedAnalyzer
+
+    class Analyzer:
+        def __init__(self):
+            self.calls = []
+
+        def analyze(self, text, *, generate_indirect_object_candidates=False):
+            self.calls.append((text, generate_indirect_object_candidates))
+            return object()
+
+    underlying = Analyzer()
+    memoized = _MemoizedAnalyzer(underlying)
+    first = memoized.analyze("Maya delivered it.", generate_indirect_object_candidates=True)
+    second = memoized.analyze("Maya delivered it.", generate_indirect_object_candidates=True)
+    third = memoized.analyze("Maya delivered it.", generate_indirect_object_candidates=False)
+    assert first is second
+    assert third is not first
+    assert underlying.calls == [
+        ("Maya delivered it.", True),
+        ("Maya delivered it.", False),
+    ]
+    assert memoized.analyses["Maya delivered it."] is third
