@@ -1287,8 +1287,11 @@ class EnglishLinguisticTransfer:
                         if nominal_pair_total else 0.0
                     )
                     has_recurrent_object_nominal_attachment = (
-                        nominal_pair_support >= 2
-                        and nominal_pair_share >= 0.25
+                        nominal_pair_support >= 5
+                        or (
+                            nominal_pair_support >= 2
+                            and nominal_pair_share >= 0.25
+                        )
                     )
                     strongly_nominal_marker_without_predicate_evidence = (
                         marker_total >= 8
