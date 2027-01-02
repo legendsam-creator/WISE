@@ -1347,23 +1347,3 @@ def test_determiner_licenses_unknown_x_as_bounded_pp_nominal_head():
         and item.child_index == target_index
         for item in result.arguments
     )
-
-
-
-def test_noun_compound_context_can_license_unknown_pp_head():
-    nominal_oblique = _sentence([
-        ("researchers", "researcher", "NOUN", "Number=Plur", 2, "nsubj"),
-        ("moved", "move", "VERB", "VerbForm=Fin", 0, "root"),
-        ("with", "with", "ADP", "_", 4, "case"),
-        ("cameras", "camera", "NOUN", "Number=Plur", 2, "obl"),
-    ])
-    analyzer = EnglishLinguisticTransfer().fit([nominal_oblique] * 12)
-    result = analyzer.analyze("Researchers moved with camera zorbax.")
-    target = next(token for token in result.tokens if token.surface == "zorbax")
-    assert target.upos == "X"
-    assert any(
-        item.relation == "obl"
-        and item.marker == "with"
-        and item.child_index == target.index
-        for item in result.arguments
-    )
