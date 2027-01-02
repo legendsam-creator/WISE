@@ -6,7 +6,7 @@ import pytest
 
 from benchmarks.passage_qa_eval_v1 import (
     read_records, score_predictions, score_syntax_candidate_diagnostics,
-    score_syntax_candidate_ranking,
+    score_syntax_candidate_ranking, score_syntax_span_overlap_diagnostics,
 )
 from wise_n.passage_question_reasoner_v1 import PassageAnswer
 from wise_n.document_meaning_v1 import compose_document
@@ -236,5 +236,48 @@ def test_syntax_candidate_ranking_diagnostics_report_top_k_without_selection():
     assert report["overall"]["1"]["unanswerable_top_k_candidate_rate"] == 1.0
     assert report["by_question_type"]["who"]["3"]["answerable_top_k_exact_span_recall"] == 1.0
     assert report["by_grammatical_relation"]["obj"]["3"]["answerable_top_k_exact_span_recall"] == 1.0
+    assert report["candidate_selection_performed"] is False
+    assert report["answer_predictions_changed"] is False
+
+
+
+def test_syntax_span_overlap_diagnostics_separate_exact_containment_and_near_miss():
+    candidates = {
+        "q1": SimpleNamespace(candidates=(
+            SimpleNamespace(source_span=(0, 4)),
+            SimpleNamespace(source_span=(0, 5)),
+            SimpleNamespace(source_span=(1, 4)),
+            SimpleNamespace(source_span=(3, 6)),
+            SimpleNamespace(source_span=(7, 9)),
+        )),
+        "q2": SimpleNamespace(candidates=(
+            SimpleNamespace(source_span=(8, 16)),
+            SimpleNamespace(source_span=(10, 12)),
+            SimpleNamespace(source_span=(12, 16)),
+        )),
+        "q3": SimpleNamespace(candidates=(
+            SimpleNamespace(source_span=(20, 24)),
+        )),
+    }
+    rows = ({"questions": (
+        {"question_id": "q1", "question_type": "who", "answerable": True,
+         "gold_answer_spans": ((0, 4),)},
+        {"question_id": "q2", "question_type": "what", "answerable": True,
+         "gold_answer_spans": ((10, 14),)},
+        {"question_id": "q3", "question_type": "where", "answerable": False,
+         "gold_answer_spans": ()},
+    )},)
+    report = score_syntax_span_overlap_diagnostics(rows, candidates)
+    overall = report["overall"]
+    assert overall["candidate_exact_spans"] == 1
+    assert overall["candidate_candidate_contains_gold_spans"] == 2
+    assert overall["candidate_candidate_inside_gold_spans"] == 2
+    assert overall["candidate_partial_overlap_spans"] == 2
+    assert overall["candidate_disjoint_spans"] == 1
+    assert overall["gold_best_exact_spans"] == 1
+    assert overall["gold_best_candidate_contains_gold_spans"] == 1
+    assert overall["gold_spans_with_overlap"] == 2
+    assert overall["unanswerable_candidate_rate"] == 1.0
+    assert report["overlap_is_not_answer_support"] is True
     assert report["candidate_selection_performed"] is False
     assert report["answer_predictions_changed"] is False

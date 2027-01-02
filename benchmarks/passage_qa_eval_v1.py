@@ -388,6 +388,151 @@ def score_syntax_candidate_diagnostics(records: Iterable[dict], candidate_sets: 
     }
 
 
+
+def score_syntax_span_overlap_diagnostics(records: Iterable[dict], candidate_sets: dict) -> dict:
+    """Classify candidate/gold span overlap without treating overlap as correctness."""
+    names = ("exact", "candidate_contains_gold", "candidate_inside_gold",
+             "partial_overlap", "disjoint")
+    totals = {
+        "answerable_questions": 0, "answerable_questions_with_overlap": 0,
+        "answerable_questions_with_exact_span": 0,
+        "unanswerable_questions": 0, "unanswerable_questions_with_candidates": 0,
+        "gold_spans": 0, "gold_spans_with_overlap": 0,
+        "gold_spans_with_boundary_error_le_2": 0,
+        "candidate_spans": 0, "unanswerable_candidate_spans": 0,
+        **{f"candidate_{name}_spans": 0 for name in names},
+        **{f"gold_best_{name}_spans": 0 for name in names},
+        "boundary_error_sum": 0, "boundary_error_count": 0,
+    }
+    by_question_type: dict[str, dict] = {}
+
+    def bucket() -> dict:
+        return {
+            "answerable_questions": 0, "answerable_questions_with_overlap": 0,
+            "answerable_questions_with_exact_span": 0,
+            "unanswerable_questions": 0, "unanswerable_questions_with_candidates": 0,
+            "gold_spans": 0, "gold_spans_with_overlap": 0,
+            "gold_spans_with_boundary_error_le_2": 0,
+            "candidate_spans": 0, "unanswerable_candidate_spans": 0,
+            **{f"candidate_{name}_spans": 0 for name in names},
+            **{f"gold_best_{name}_spans": 0 for name in names},
+            "boundary_error_sum": 0, "boundary_error_count": 0,
+        }
+
+    def classify(candidate: tuple[int, int], gold: tuple[int, int]) -> str:
+        cs, ce = candidate
+        gs, ge = gold
+        if candidate == gold:
+            return "exact"
+        if cs <= gs and ce >= ge:
+            return "candidate_contains_gold"
+        if gs <= cs and ge >= ce:
+            return "candidate_inside_gold"
+        if max(cs, gs) < min(ce, ge):
+            return "partial_overlap"
+        return "disjoint"
+
+    priority = {name: index for index, name in enumerate(names)}
+    for record in records:
+        for question in record["questions"]:
+            qtype = str(question.get("question_type", "unknown"))
+            group = by_question_type.setdefault(qtype, bucket())
+            result = candidate_sets.get(question["question_id"])
+            candidates = {tuple(item.source_span)
+                          for item in getattr(result, "candidates", ())}
+            gold_spans = {tuple(span) for span in question["gold_answer_spans"]}
+            target_groups = (totals, group)
+            is_answerable = bool(question["answerable"])
+            for values in target_groups:
+                if is_answerable:
+                    values["answerable_questions"] += 1
+                else:
+                    values["unanswerable_questions"] += 1
+                    values["unanswerable_questions_with_candidates"] += int(bool(candidates))
+                    values["unanswerable_candidate_spans"] += len(candidates)
+                values["candidate_spans"] += len(candidates)
+
+            if not is_answerable:
+                continue
+            candidate_classes = {}
+            for candidate in candidates:
+                candidate_classes[candidate] = min(
+                    (classify(candidate, gold) for gold in gold_spans),
+                    key=lambda value: priority[value],
+                ) if gold_spans else "disjoint"
+            for values in target_groups:
+                values["gold_spans"] += len(gold_spans)
+                for category in names:
+                    values[f"candidate_{category}_spans"] += sum(
+                        value == category for value in candidate_classes.values()
+                    )
+            question_overlap = False
+            question_exact = False
+            for gold in gold_spans:
+                categories = [classify(candidate, gold) for candidate in candidates]
+                best = min(categories, key=lambda value: priority[value]) if categories else "disjoint"
+                overlap_candidates = [
+                    candidate for candidate in candidates
+                    if classify(candidate, gold) != "disjoint"
+                ]
+                has_overlap = bool(overlap_candidates)
+                question_overlap = question_overlap or has_overlap
+                question_exact = question_exact or best == "exact"
+                boundary_error = min(
+                    (abs(candidate[0] - gold[0]) + abs(candidate[1] - gold[1])
+                     for candidate in overlap_candidates),
+                    default=None,
+                )
+                for values in target_groups:
+                    values[f"gold_best_{best}_spans"] += 1
+                    values["gold_spans_with_overlap"] += int(has_overlap)
+                    values["gold_spans_with_boundary_error_le_2"] += int(
+                        boundary_error is not None and boundary_error <= 2
+                    )
+                    if boundary_error is not None:
+                        values["boundary_error_sum"] += boundary_error
+                        values["boundary_error_count"] += 1
+            for values in target_groups:
+                values["answerable_questions_with_overlap"] += int(question_overlap)
+                values["answerable_questions_with_exact_span"] += int(question_exact)
+
+    def finalize(values: dict) -> dict:
+        result = dict(values)
+        result["answerable_question_overlap_rate"] = (
+            values["answerable_questions_with_overlap"] / values["answerable_questions"]
+            if values["answerable_questions"] else 0.0
+        )
+        result["gold_span_overlap_rate"] = (
+            values["gold_spans_with_overlap"] / values["gold_spans"]
+            if values["gold_spans"] else 0.0
+        )
+        result["gold_span_boundary_error_le_2_rate"] = (
+            values["gold_spans_with_boundary_error_le_2"] / values["gold_spans"]
+            if values["gold_spans"] else 0.0
+        )
+        result["mean_boundary_error_among_overlaps"] = (
+            values["boundary_error_sum"] / values["boundary_error_count"]
+            if values["boundary_error_count"] else None
+        )
+        result["unanswerable_candidate_rate"] = (
+            values["unanswerable_questions_with_candidates"] / values["unanswerable_questions"]
+            if values["unanswerable_questions"] else 0.0
+        )
+        return result
+
+    return {
+        "schema": "WISE.SyntaxAnswerCandidateSpanOverlapDiagnostics.v1",
+        "classification_order": list(names),
+        "overlap_is_not_answer_support": True,
+        "overall": finalize(totals),
+        "by_question_type": {
+            name: finalize(values) for name, values in sorted(by_question_type.items())
+        },
+        "candidate_selection_performed": False,
+        "answer_predictions_changed": False,
+    }
+
+
 def score_syntax_candidate_ranking(records: Iterable[dict], candidate_sets: dict) -> dict:
     """Measure raw-score top-k ranking without selecting or promoting candidates."""
     cutoffs = (1, 3, 5, 10)
@@ -578,6 +723,9 @@ def evaluate(
         records, syntax_candidate_sets
     )
     report["syntax_candidate_ranking_diagnostics"] = score_syntax_candidate_ranking(
+        records, syntax_candidate_sets
+    )
+    report["syntax_candidate_span_overlap_diagnostics"] = score_syntax_span_overlap_diagnostics(
         records, syntax_candidate_sets
     )
     report["split"] = records[0]["split"]
