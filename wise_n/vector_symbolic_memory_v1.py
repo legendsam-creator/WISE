@@ -180,9 +180,11 @@ def encode_lexical_sense_slot(
 ) -> BinaryVector:
     """Encode an already-resolved WordNet sense without loading the full graph."""
     if not isinstance(sense, LexicalSense):
-        raise TypeError("sense must be a validated LexicalSense")
-    if not isinstance(sense.synset_id, str) or not sense.synset_id:
-        raise ValueError("sense must carry a non-empty synset ID")
+        raise TypeError("sense must be a LexicalSense record")
+    for field in ("sense_id", "lemma", "part_of_speech", "synset_id"):
+        value = getattr(sense, field, None)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"sense.{field} must be a non-empty string")
     if not isinstance(role, str) or not role:
         raise ValueError("role must be a non-empty string")
     return encode_slot(
