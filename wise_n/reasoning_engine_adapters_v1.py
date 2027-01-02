@@ -55,12 +55,22 @@ def build_reasoning_engine_registry(
     concept_planner = QueryPlanner()
     rule_executor = WorldTaskExecutor()
 
+    def require_matching_snapshot(context: Any) -> None:
+        # Estimates are tied to the immutable World captured above. Refuse a
+        # different execution context rather than routing with stale graph costs.
+        if context != world:
+            raise ValueError(
+                "execution context differs from the World snapshot used for cost estimates; "
+                "rebuild the registry for the current World"
+            )
+
     def estimate(frame: SemanticFrame, complexity: int) -> CostEstimate:
         return _estimate_world_cost(
             world, frame, complexity, float(latency_per_operation_ms)
         )
 
     def execute_logic(frame: SemanticFrame, context: Any) -> EngineExecutionResult:
+        require_matching_snapshot(context)
         plan = logic_planner.plan(frame, context)
         answer = logic_planner.execute(frame, context, plan)
         expected = reference_evaluate_logic(frame, context)
@@ -69,6 +79,7 @@ def build_reasoning_engine_registry(
         )
 
     def execute_concept(frame: SemanticFrame, context: Any) -> EngineExecutionResult:
+        require_matching_snapshot(context)
         plan = concept_planner.plan(frame, context)
         answer = concept_planner.execute_query(frame, context, plan)
         expected = reference_evaluate(context, concept_query_from_frame(frame))
@@ -77,6 +88,7 @@ def build_reasoning_engine_registry(
         )
 
     def execute_rule(frame: SemanticFrame, context: Any) -> EngineExecutionResult:
+        require_matching_snapshot(context)
         receipt = rule_executor.execute(frame, context)
         return EngineExecutionResult(
             receipt.answer, receipt.expected, receipt.verified, SYMBOLIC_RULE_SCHEMA
