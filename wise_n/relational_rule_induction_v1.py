@@ -216,6 +216,8 @@ def learn_conjunction(
         raise ValueError("search limits must be integers")
     if max_path_depth < 0 or max_features < 1 or max_candidates < 1:
         raise ValueError("max_path_depth must be non-negative; other limits must be positive")
+    if max_path_depth > 3:
+        raise ValueError("max_path_depth cannot exceed the SymbolicRule contract limit of three")
 
     positive_nodes = [by_id[node_id] for node_id in positives]
     positive_types = {node.kind for node in positive_nodes}
