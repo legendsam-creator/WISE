@@ -248,3 +248,4 @@ def test_missed_oblique_diagnostics_distinguish_recognized_marker_from_missing_e
     result = _score_sentence(gold, predicted)
     assert result["pp_attachment_diagnostics"]["gold_verb_oblique_missed"] == 1
     assert result["pp_attachment_diagnostics"]["missed_marker_recognized_no_edge"] == 1
+    assert result["pp_attachment_diagnostics"]["missed_target_selected_but_no_edge"] == 1
