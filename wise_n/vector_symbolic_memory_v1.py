@@ -7,6 +7,7 @@ engine; downstream experiments must measure collision rates and transfer.
 from __future__ import annotations
 
 import hashlib
+import heapq
 import sqlite3
 from dataclasses import dataclass
 from typing import Iterable, Mapping
@@ -20,9 +21,12 @@ class BinaryVector:
     bits: int
 
     def __post_init__(self) -> None:
-        if self.dimension < 1:
-            raise ValueError("dimension must be positive")
-        if self.bits < 0 or self.bits >> self.dimension:
+        if (isinstance(self.dimension, bool) or not isinstance(self.dimension, int)
+                or self.dimension < 1):
+            raise ValueError("dimension must be a positive integer")
+        if isinstance(self.bits, bool) or not isinstance(self.bits, int) or self.bits < 0:
+            raise ValueError("bits must be a non-negative integer")
+        if self.bits >> self.dimension:
             raise ValueError("bits exceed vector dimension")
 
     @property
@@ -137,7 +141,9 @@ class AssociativeMemory:
             MemoryMatch(key, similarity(vector, stored))
             for key, stored in self._items.items()
         )
-        return tuple(sorted(ranked, key=lambda item: (-item.score, item.key))[:top_k])
+        return tuple(heapq.nsmallest(
+            top_k, ranked, key=lambda item: (-item.score, item.key)
+        ))
 
     def __len__(self) -> int:
         return len(self._items)
@@ -208,16 +214,24 @@ class SQLiteAssociativeMemory:
             )
 
     def add(self, key: str, vector: BinaryVector) -> None:
-        if not isinstance(key, str) or not key:
-            raise ValueError("memory key must be a non-empty string")
-        if vector.dimension != self.dimension:
-            raise ValueError("hypervector dimensions must match memory")
-        packed = vector.bits.to_bytes(vector.packed_bytes, "little")
+        self.add_many(((key, vector),))
+
+    def add_many(self, items: Iterable[tuple[str, BinaryVector]]) -> None:
+        """Insert/update vectors in one transaction while consuming input lazily."""
+        def packed_rows():
+            for key, vector in items:
+                if not isinstance(key, str) or not key:
+                    raise ValueError("memory key must be a non-empty string")
+                if not isinstance(vector, BinaryVector) or vector.dimension != self.dimension:
+                    raise ValueError("hypervector dimensions must match memory")
+                packed = vector.bits.to_bytes(vector.packed_bytes, "little")
+                yield key, sqlite3.Binary(packed)
+
         with self._connection:
-            self._connection.execute(
+            self._connection.executemany(
                 "INSERT INTO memory_vectors(key, vector) VALUES(?, ?) "
                 "ON CONFLICT(key) DO UPDATE SET vector=excluded.vector",
-                (key, sqlite3.Binary(packed)),
+                packed_rows(),
             )
 
     def query(self, vector: BinaryVector, top_k: int = 5) -> tuple[MemoryMatch, ...]:
@@ -225,28 +239,31 @@ class SQLiteAssociativeMemory:
             raise ValueError("hypervector dimensions must match memory")
         if top_k < 1:
             raise ValueError("top_k must be positive")
-        best: list[MemoryMatch] = []
         cursor = self._connection.execute(
             "SELECT key, vector FROM memory_vectors ORDER BY key"
         )
-        while True:
-            rows = cursor.fetchmany(self.batch_size)
-            if not rows:
-                break
-            for key, packed in rows:
-                if len(packed) != (self.dimension + 7) // 8:
-                    raise ValueError(
-                        f"corrupt vector length for memory key {key!r}"
+
+        def candidates():
+            while True:
+                rows = cursor.fetchmany(self.batch_size)
+                if not rows:
+                    break
+                for key, packed in rows:
+                    if len(packed) != (self.dimension + 7) // 8:
+                        raise ValueError(
+                            f"corrupt vector length for memory key {key!r}"
+                        )
+                    stored_bits = int.from_bytes(packed, "little")
+                    score = 1.0 - (
+                        (vector.bits ^ stored_bits).bit_count() / self.dimension
                     )
-                stored_bits = int.from_bytes(packed, "little")
-                score = 1.0 - (
-                    (vector.bits ^ stored_bits).bit_count() / self.dimension
-                )
-                best.append(MemoryMatch(key, score))
-                best.sort(key=lambda item: (-item.score, item.key))
-                if len(best) > top_k:
-                    best.pop()
-        return tuple(best)
+                    yield MemoryMatch(key, score)
+
+        # nsmallest keeps only top_k candidates in memory and costs O(N log k),
+        # rather than sorting the entire memory once per scanned record.
+        return tuple(heapq.nsmallest(
+            top_k, candidates(), key=lambda item: (-item.score, item.key)
+        ))
 
     def remove(self, key: str) -> bool:
         with self._connection:
