@@ -44,8 +44,10 @@ def _base_predictions(
 def _randomized_relations(relations, candidates, rng):
     if len(candidates) < 2:
         return tuple(relations)
-    destinations = list(candidates)
-    rng.shuffle(destinations)
+    # Use a random non-zero cyclic offset (a derangement), so every relation
+    # is reassigned and the control preserves the exact adjustment count.
+    offset = rng.randrange(1, len(candidates))
+    destinations = tuple(candidates[offset:]) + tuple(candidates[:offset])
     mapping = {
         source.candidate_id: destination
         for source, destination in zip(candidates, destinations)
@@ -53,8 +55,6 @@ def _randomized_relations(relations, candidates, rng):
     output = []
     for relation in relations:
         destination = mapping[relation.candidate_id]
-        if destination.candidate_id == relation.candidate_id:
-            continue
         output.append(type(relation)(
             relation_id=relation.relation_id + "-random",
             candidate_id=destination.candidate_id,
