@@ -189,10 +189,15 @@ class ContextRelationIndex:
                 contradiction_count = max(0, total_count - support_count)
                 support_refs = tuple(self._sense_refs.get(sense_key, ()))
                 competing_refs: list[str] = []
-                for other_synset in sorted(self._sense_keys_by_term.get(term_key, ())):
-                    if other_synset == candidate.synset_id:
-                        continue
-                    competing_refs.extend(self._sense_refs.get((*term_key, other_synset), ()))
+                # If candidate support refs were truncated, we cannot prove that
+                # a competing-sense document is disjoint from candidate support.
+                # In that case omit counterevidence rather than risk a false
+                # contradiction. This keeps the index bounded and conservative.
+                if support_count <= self.max_evidence_refs:
+                    for other_synset in sorted(self._sense_keys_by_term.get(term_key, ())):
+                        if other_synset == candidate.synset_id:
+                            continue
+                        competing_refs.extend(self._sense_refs.get((*term_key, other_synset), ()))
                 support_set = set(support_refs)
                 contradiction_refs = tuple(
                     ref for ref in dict.fromkeys(competing_refs)
