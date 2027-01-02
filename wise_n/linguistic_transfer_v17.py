@@ -177,6 +177,9 @@ class EnglishLinguisticTransfer:
         self.case_marker_governor_pos_counts: Counter[tuple[str, str]] = Counter()
         # Case-marker governor preferences conditioned on a nearby object NP.
         self.case_marker_context_governor_pos_counts: Counter[tuple[str, str, str]] = Counter()
+        # Object-noun + case-marker evidence for nominal PP attachment.
+        self.object_nmod_marker_counts: Counter[tuple[str, str]] = Counter()
+        self.object_nmod_marker_totals: Counter[str] = Counter()
 
     def to_compact_dict(self) -> dict:
         """Export the fitted, graph-free transfer model without corpus sentences."""
@@ -239,6 +242,12 @@ class EnglishLinguisticTransfer:
             ),
             "case_marker_context_governor_pos_counts": counter_rows(
                 self.case_marker_context_governor_pos_counts
+            ),
+            "object_nmod_marker_counts": counter_rows(
+                self.object_nmod_marker_counts
+            ),
+            "object_nmod_marker_totals": counter_rows(
+                self.object_nmod_marker_totals
             ),
         }
 
@@ -392,6 +401,14 @@ class EnglishLinguisticTransfer:
             read_counter_rows("case_marker_context_governor_pos_counts", 3)
             if "case_marker_context_governor_pos_counts" in payload else Counter()
         )
+        analyzer.object_nmod_marker_counts = (
+            read_counter_rows("object_nmod_marker_counts", 2)
+            if "object_nmod_marker_counts" in payload else Counter()
+        )
+        analyzer.object_nmod_marker_totals = (
+            read_counter_rows("object_nmod_marker_totals", 1)
+            if "object_nmod_marker_totals" in payload else Counter()
+        )
         for name in ("training_sentences", "training_tokens"):
             value = payload.get(name)
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
@@ -481,6 +498,17 @@ class EnglishLinguisticTransfer:
                     self.case_marker_context_governor_pos_counts[
                         (normalized_marker, context, governor.upos)
                     ] += 1
+                    if (
+                        governor.upos in {"NOUN", "PROPN"}
+                        and governor.deprel.split(":", 1)[0] == "obj"
+                    ):
+                        object_lemma = normalize_lemma(governor.lemma)
+                        parent_verb = by_id.get(governor.head) if governor.head else None
+                        if parent_verb is not None and parent_verb.upos == "VERB":
+                            self.object_nmod_marker_totals[object_lemma] += 1
+                            self.object_nmod_marker_counts[
+                                (object_lemma, normalized_marker)
+                            ] += 1
             for token in sentence.tokens:
                 form = token.form.casefold()
                 lemma = normalize_lemma(token.lemma)
@@ -1206,12 +1234,34 @@ class EnglishLinguisticTransfer:
                         marker_support >= 2
                         and predicate_marker_share >= 0.10
                     )
+                    object_lemma = normalize_lemma(obj[1].lemma) if obj is not None else ""
+                    nominal_pair_support = self.object_nmod_marker_counts.get(
+                        (object_lemma, marker), 0
+                    )
+                    nominal_pair_total = self.object_nmod_marker_totals.get(
+                        object_lemma, 0
+                    )
+                    nominal_pair_share = (
+                        nominal_pair_support / nominal_pair_total
+                        if nominal_pair_total else 0.0
+                    )
+                    has_recurrent_object_nominal_attachment = (
+                        nominal_pair_support >= 2
+                        and nominal_pair_share >= 0.25
+                    )
                     strongly_nominal_marker_without_predicate_evidence = (
                         marker_total >= 8
                         and marker_verb_share <= 0.15
                         and not has_strong_predicate_marker_evidence
                     )
                     if strongly_nominal_marker_without_predicate_evidence:
+                        continue
+                    if (
+                        has_recurrent_object_nominal_attachment
+                        and not has_strong_predicate_marker_evidence
+                        and not has_corpus_predicate_marker_preference
+                        and marker != "by"
+                    ):
                         continue
                     ambiguous_object_adjacent_pp = (
                         obj is not None
