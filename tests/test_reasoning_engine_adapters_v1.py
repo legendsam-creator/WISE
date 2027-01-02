@@ -129,3 +129,17 @@ def test_non_executable_frame_is_abstained_before_any_adapter_runs():
     )
     assert result.status == "abstained"
     assert result.answer is None
+
+
+
+def test_adapters_reject_world_snapshot_mismatch():
+    registered_world = sample_world()
+    registry = build_reasoning_engine_registry(registered_world)
+    changed_world = World(
+        nodes=registered_world.nodes + (Node("lab-3", "lab", frozenset({"secure"})),),
+        edges=registered_world.edges,
+    )
+    with pytest.raises(ValueError, match="differs from the World snapshot"):
+        AdaptiveReasoningController().execute(
+            frame_for(CONCEPT_QUERY_SCHEMA), registry, ResourceBudget(), changed_world
+        )
