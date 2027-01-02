@@ -206,3 +206,63 @@ def test_multiword_nominal_phrase_candidate_preserves_determiner_and_modifiers()
     assert {candidate.text for candidate in result.candidates} == {
         "parcel", "the small red parcel"
     }
+
+
+
+def test_oblique_marker_adds_a_preposition_inclusive_candidate():
+    text = "Maya arrived in the old city."
+    utterance = SimpleNamespace(utterance_id="u1", text=text)
+    document = SimpleNamespace(
+        text=text, utterances=(utterance,),
+        source_span_for_utterance=lambda _uid: (0, len(text)),
+    )
+    tokens = (
+        SimpleNamespace(surface="Maya", lemma="Maya", upos="PROPN", start=0, end=4),
+        SimpleNamespace(surface="arrived", lemma="arrive", upos="VERB", start=5, end=12),
+        SimpleNamespace(surface="in", lemma="in", upos="ADP", start=13, end=15),
+        SimpleNamespace(surface="the", lemma="the", upos="DET", start=16, end=19),
+        SimpleNamespace(surface="old", lemma="old", upos="ADJ", start=20, end=23),
+        SimpleNamespace(surface="city", lemma="city", upos="NOUN", start=24, end=28),
+    )
+    analysis = SimpleNamespace(
+        text=text, tokens=tokens,
+        arguments=(SimpleNamespace(
+            head_index=1, child_index=5, relation="obl",
+            confidence=0.8, source="bounded_argument_hypothesis", marker="in",
+        ),),
+    )
+    result = SyntaxGroundedAnswerCandidateLayerV1().generate(
+        document, {"u1": analysis}, "Where did Maya arrive?"
+    )
+    spans = {candidate.text for candidate in result.candidates}
+    assert "city" in spans
+    assert "the old city" in spans
+    assert "in the old city" in spans
+
+
+def test_oblique_marker_must_match_the_source_preposition():
+    text = "Maya arrived from the old city."
+    utterance = SimpleNamespace(utterance_id="u1", text=text)
+    document = SimpleNamespace(
+        text=text, utterances=(utterance,),
+        source_span_for_utterance=lambda _uid: (0, len(text)),
+    )
+    tokens = (
+        SimpleNamespace(surface="Maya", lemma="Maya", upos="PROPN", start=0, end=4),
+        SimpleNamespace(surface="arrived", lemma="arrive", upos="VERB", start=5, end=12),
+        SimpleNamespace(surface="from", lemma="from", upos="ADP", start=13, end=17),
+        SimpleNamespace(surface="the", lemma="the", upos="DET", start=18, end=21),
+        SimpleNamespace(surface="old", lemma="old", upos="ADJ", start=22, end=25),
+        SimpleNamespace(surface="city", lemma="city", upos="NOUN", start=26, end=30),
+    )
+    analysis = SimpleNamespace(
+        text=text, tokens=tokens,
+        arguments=(SimpleNamespace(
+            head_index=1, child_index=5, relation="obl",
+            confidence=0.8, source="bounded_argument_hypothesis", marker="in",
+        ),),
+    )
+    result = SyntaxGroundedAnswerCandidateLayerV1().generate(
+        document, {"u1": analysis}, "Where did Maya arrive?"
+    )
+    assert "in the old city" not in {candidate.text for candidate in result.candidates}

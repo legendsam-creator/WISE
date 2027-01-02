@@ -132,6 +132,44 @@ class SyntaxGroundedAnswerCandidateLayerV1:
             right += 1
         return tokens[left].start, tokens[right].end
 
+    @classmethod
+    def _marked_nominal_phrase_span(
+        cls, tokens: tuple, anchor: int, source_text: str, marker: str
+    ) -> tuple[int, int] | None:
+        """Include a preposition only when the argument arc explicitly supplies it."""
+        if not isinstance(marker, str) or not marker.strip():
+            return None
+        phrase_start, phrase_end = cls._nominal_phrase_span(tokens, anchor, source_text)
+        left_index = next(
+            (index for index, token in enumerate(tokens) if token.start == phrase_start),
+            None,
+        )
+        if left_index is None:
+            return None
+        expected = marker.casefold()
+        for marker_index in range(left_index - 1, -1, -1):
+            token = tokens[marker_index]
+            if token.upos == "ADP":
+                observed = {str(token.surface).casefold(), str(token.lemma).casefold()}
+                if expected not in observed:
+                    return None
+                if any(
+                    item.upos not in {"DET", "ADJ"}
+                    or tokens[index].end > item.start
+                    or source_text[tokens[index].end:item.start].strip()
+                    for index, item in enumerate(tokens[marker_index + 1:left_index],
+                                                  start=marker_index + 1)
+                ):
+                    return None
+                if token.end > tokens[marker_index + 1].start or source_text[
+                    token.end:tokens[marker_index + 1].start
+                ].strip():
+                    return None
+                return token.start, phrase_end
+            if token.upos not in {"DET", "ADJ"}:
+                return None
+        return None
+
     def generate(self, document: object, analyses: Mapping[str, object],
                  question: str) -> SyntaxAnswerCandidateSet:
         if not isinstance(question, str) or not question.strip():
@@ -164,8 +202,19 @@ class SyntaxGroundedAnswerCandidateLayerV1:
                 # Predicate matching is retained as metadata, not a generation gate.
                 predicate_match = self._predicate_matches(question, predicate_token.lemma)
                 spans = {(participant_token.start, participant_token.end)}
+                relation = str(arc.relation)
                 if participant_token.upos in {"NOUN", "PROPN", "PRON", "NUM"}:
-                    spans.add(self._nominal_phrase_span(tokens, arc.child_index, utterance.text))
+                    nominal_span = self._nominal_phrase_span(
+                        tokens, arc.child_index, utterance.text
+                    )
+                    spans.add(nominal_span)
+                    marker = getattr(arc, "marker", None)
+                    if relation.split(":", 1)[0] == "obl" and marker:
+                        marked_span = self._marked_nominal_phrase_span(
+                            tokens, arc.child_index, utterance.text, marker
+                        )
+                        if marked_span is not None:
+                            spans.add(marked_span)
                 for start, end in sorted(spans):
                     if not (0 <= start < end <= len(utterance.text)):
                         continue
@@ -175,7 +224,6 @@ class SyntaxGroundedAnswerCandidateLayerV1:
                     surface = document.text[slice(*global_span)]
                     if not surface:
                         continue
-                    relation = str(arc.relation)
                     source = str(getattr(arc, "source", "linguistic_transfer"))
                     score = getattr(arc, "confidence", 0.0)
                     if (isinstance(score, bool) or not isinstance(score, (int, float))
