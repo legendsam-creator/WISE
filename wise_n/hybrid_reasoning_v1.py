@@ -13,7 +13,7 @@ import re
 from dataclasses import dataclass
 from typing import Callable
 
-from .utterance_meaning_v1 import UtteranceMeaning
+from .utterance_meaning_v1 import SemanticRelation, UtteranceMeaning
 from .utterance_rulebook_v1 import (
     DerivedFact,
     UtteranceReasoningResult,
@@ -118,17 +118,55 @@ def _fact_id(fact: DerivedFact) -> str:
     return "derived-" + hashlib.sha256(payload).hexdigest()[:24]
 
 
+def _source_fact_id(relation: SemanticRelation) -> str:
+    payload = json.dumps(
+        {
+            "relation_id": relation.relation_id,
+            "label": relation.label,
+            "source_id": relation.source_id,
+            "target_id": relation.target_id,
+            "polarity": relation.polarity,
+            "evidence_ids": relation.evidence_ids,
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return "input-" + hashlib.sha256(payload).hexdigest()[:24]
+
+
 def _normalise_label(label: str) -> str:
     return re.sub(r"[-\s]+", "_", label.strip().casefold())
 
 
 def _candidate_feedback(
+    meaning: UtteranceMeaning,
     reasoning: UtteranceReasoningResult,
 ) -> tuple[SemanticFeedback, ...]:
-    """Compare untrusted relation candidates with independently derived facts."""
+    """Compare candidates with independently supported input and derived facts."""
     output: list[SemanticFeedback] = []
     derived = reasoning.derived_facts
     conflicts = reasoning.conflicts
+    direct_facts: list[tuple[str, tuple[str, str], SemanticRelation]] = []
+    for source_relation in meaning.relations:
+        if (
+            source_relation.claim_status not in _TRUTH_STATUSES
+            or source_relation.polarity == "unknown"
+        ):
+            continue
+        source_policy = _RELATION_FACTS.get(_normalise_label(source_relation.label))
+        if source_policy is None:
+            continue
+        source_predicate, source_reverse = source_policy
+        source, target = (
+            (source_relation.target_id, source_relation.source_id)
+            if source_reverse else (source_relation.source_id, source_relation.target_id)
+        )
+        signed_predicate = (
+            ("-" if source_relation.polarity == "negative" else "")
+            + source_predicate
+        )
+        direct_facts.append((signed_predicate, (source, target), source_relation))
 
     for candidate in reasoning.candidate_claims:
         relation = candidate.source_relation
@@ -172,38 +210,63 @@ def _candidate_feedback(
             if item.predicate == opposite
             and item.arguments == (source_id, target_id)
         ]
+        matching_direct = [
+            item for signed, args, item in direct_facts
+            if signed == expected and args == (source_id, target_id)
+        ]
+        opposing_direct = [
+            item for signed, args, item in direct_facts
+            if signed == opposite and args == (source_id, target_id)
+        ]
         matching_conflicts = [
             item for item in conflicts
             if item.predicate == predicate
             and item.arguments == (source_id, target_id)
         ]
+        direct_conflict = bool(matching_direct and opposing_direct)
 
         candidate_evidence = set(candidate.evidence_ids)
-        independent = [
+        independent_derived = [
             item for item in matching
             if item.evidence_ids
             and candidate_evidence.isdisjoint(item.evidence_ids)
         ]
-        support_ids = tuple(sorted({_fact_id(item) for item in independent}))
-        counter_ids = tuple(sorted({_fact_id(item) for item in opposing}))
+        independent_direct = [
+            item for item in matching_direct
+            if item.evidence_ids
+            and candidate_evidence.isdisjoint(item.evidence_ids)
+        ]
+        independent = bool(independent_derived or independent_direct)
+        support_ids = tuple(sorted(
+            {_fact_id(item) for item in independent_derived}
+            | {_source_fact_id(item) for item in independent_direct}
+        ))
+        counter_ids = tuple(sorted(
+            {_fact_id(item) for item in opposing}
+            | {_source_fact_id(item) for item in opposing_direct}
+        ))
         evidence_ids = set(candidate.evidence_ids)
-        for item in independent:
+        for item in independent_derived:
+            evidence_ids.update(item.evidence_ids)
+        for item in independent_direct:
             evidence_ids.update(item.evidence_ids)
         for item in opposing:
+            evidence_ids.update(item.evidence_ids)
+        for item in opposing_direct:
             evidence_ids.update(item.evidence_ids)
         for item in matching_conflicts:
             evidence_ids.update(item.evidence_ids)
 
-        if matching_conflicts:
+        if matching_conflicts or direct_conflict:
             disposition = "conflicted"
             reason = "positive_and_negative_evidence_conflict"
         elif independent:
             disposition = "corroborated"
-            reason = "independent_evidence_entails_candidate_relation"
-        elif opposing:
+            reason = "independent_evidence_supports_candidate_relation"
+        elif opposing or opposing_direct:
             disposition = "contradicted"
-            reason = "derived_opposite_polarity"
-        elif matching:
+            reason = "independent_opposite_polarity_evidence"
+        elif matching or matching_direct:
             disposition = "unresolved"
             reason = "support_not_independent_of_candidate_evidence"
         else:
@@ -304,7 +367,7 @@ class HybridReasoningEngine:
         for index in range(max_rounds):
             current_fingerprint = _fingerprint(current)
             reasoning = self.reasoner.reason(current)
-            feedback = _candidate_feedback(reasoning)
+            feedback = _candidate_feedback(current, reasoning)
             rounds.append(HybridReasoningRound(
                 round_index=index + 1,
                 meaning_fingerprint=current_fingerprint,
