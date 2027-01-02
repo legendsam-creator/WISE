@@ -1001,25 +1001,17 @@ class EnglishLinguisticTransfer:
                 is_nominal_to = (
                     prep.surface.casefold() == "to" and prep.upos == "PART"
                 )
-                is_multiword_sconj = (
-                    prep.upos == "SCONJ"
-                    and prep_index + 1 < span_end
-                    and tokens[prep_index + 1].upos == "ADP"
-                )
-                if prep.upos != "ADP" and not is_nominal_to and not is_multiword_sconj:
+                if prep.upos != "ADP" and not is_nominal_to:
                     continue
-                # Consecutive ADPs, and SCONJ+ADP sequences such as "because
-                # of", can form a single multiword case marker.
-                if prep_index > span_start and (
+                # Consecutive ADPs can form a single multiword case marker.
+                # Process the group once, rather than treating the second ADP
+                # as a boundary that hides the nominal complement.
+                if prep.upos == "ADP" and prep_index > span_start and (
                     tokens[prep_index - 1].upos == "ADP"
-                    or (
-                        tokens[prep_index - 1].upos == "SCONJ"
-                        and prep_index - 1 in pp_marker_text_by_index
-                    )
                 ):
                     continue
                 marker_end = prep_index
-                if prep.upos in {"ADP", "SCONJ"}:
+                if prep.upos == "ADP":
                     while (
                         marker_end + 1 < span_end
                         and tokens[marker_end + 1].upos == "ADP"
