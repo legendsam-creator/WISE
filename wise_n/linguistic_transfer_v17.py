@@ -1176,10 +1176,27 @@ class EnglishLinguisticTransfer:
                     marker_adjustment, marker_source, marker_observations = (
                         self._case_marker_attachment_adjustment(marker)
                     )
+                    object_context_nominal = (
+                        obj[1]
+                        if obj is not None and obj[1].index < prep_index
+                        else None
+                    )
+                    if object_context_nominal is None and not any(
+                        tokens[index].upos == "ADP"
+                        for index in range(verb_index + 1, prep_index)
+                    ):
+                        preceding_nominals = [
+                            tokens[index]
+                            for index in range(verb_index + 1, prep_index)
+                            if tokens[index].upos in nominal
+                            and index not in pp_targets
+                        ]
+                        object_context_nominal = (
+                            preceding_nominals[-1] if preceding_nominals else None
+                        )
                     pp_context = (
-                        "post_object"
-                        if obj is not None and obj[1].index < target.index
-                        else "pre_object" if obj is not None else "no_object"
+                        "post_object" if object_context_nominal is not None
+                        else "no_object"
                     )
                     context_adjustment, context_source, context_observations = (
                         self._case_marker_context_attachment_adjustment(
@@ -1234,7 +1251,10 @@ class EnglishLinguisticTransfer:
                         marker_support >= 2
                         and predicate_marker_share >= 0.10
                     )
-                    object_lemma = normalize_lemma(obj[1].lemma) if obj is not None else ""
+                    object_lemma = (
+                        normalize_lemma(object_context_nominal.lemma)
+                        if object_context_nominal is not None else ""
+                    )
                     nominal_pair_support = self.object_nmod_marker_counts.get(
                         (object_lemma, marker), 0
                     )
@@ -1257,14 +1277,15 @@ class EnglishLinguisticTransfer:
                     if strongly_nominal_marker_without_predicate_evidence:
                         continue
                     if (
-                        has_recurrent_object_nominal_attachment
+                        object_context_nominal is not None
+                        and has_recurrent_object_nominal_attachment
                         and not has_strong_predicate_marker_evidence
                         and not has_corpus_predicate_marker_preference
                         and marker != "by"
                     ):
                         continue
                     ambiguous_object_adjacent_pp = (
-                        obj is not None
+                        object_context_nominal is not None
                         and (
                             marker_support < 2
                             or (
