@@ -95,11 +95,10 @@ def _signature(expression: Expression, examples: Sequence[SynthesisExample]):
             value = expression.evaluate(example.inputs)
         except (ArithmeticError, KeyError, TypeError, ValueError, OverflowError):
             return None
-        if isinstance(value, float) and not math.isfinite(value):
+        if not _is_hashable_scalar(value):
             return None
-        try: hash(value)
-        except TypeError: return None
-        values.append(value)
+        # Python considers True == 1 and 1.0 == 1. Keep output types distinct.
+        values.append((type(value).__name__, value))
     return tuple(values)
 
 def synthesize(
@@ -116,9 +115,17 @@ def synthesize(
     """
     if not examples:
         raise ValueError("at least one synthesis example is required")
+    limits = (max_depth, max_candidates, max_solutions, max_per_signature)
+    if any(isinstance(value, bool) or not isinstance(value, int) for value in limits):
+        raise ValueError("search limits must be integers")
     if (max_depth < 0 or max_candidates < 1 or max_solutions < 1
             or max_per_signature < 1):
         raise ValueError("search limits must be positive (max_depth may be zero)")
+    if any(not isinstance(example.inputs, Mapping) for example in examples):
+        raise TypeError("each example inputs value must be a mapping")
+    for example in examples:
+        if any(not _is_hashable_scalar(value) for value in example.inputs.values()):
+            raise TypeError("input values must be finite hashable scalars")
     all_names = [name for example in examples for name in example.inputs]
     if any(not isinstance(name, str) or not name for name in all_names):
         raise ValueError("input names must be non-empty strings")
@@ -196,7 +203,9 @@ def synthesize(
     return SynthesisResult(tuple(solutions[:max_solutions]), explored, truncated, max_depth)
 
 def _is_hashable_scalar(value: object) -> bool:
-    return value is None or isinstance(value, (str, int, float, bool))
+    if value is None or isinstance(value, (str, int, bool)):
+        return True
+    return isinstance(value, float) and math.isfinite(value)
 
 def _render(expression: Expression) -> str:
     if expression.op == "input": return "$" + str(expression.value)
