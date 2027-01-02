@@ -332,7 +332,7 @@ def score_syntax_candidate_diagnostics(records: Iterable[dict], candidate_sets: 
                 rbucket["unique_candidate_spans"] += len(rel_spans)
                 rbucket["exact_gold_span_candidate_spans"] += len(rel_exact)
 
-    def finalize(groups: dict[str, dict]) -> dict:
+    def finalize(groups: dict[str, dict], *, include_unanswerable_rate: bool = True) -> dict:
         output = {}
         for name, values in sorted(groups.items()):
             item = dict(values)
@@ -344,10 +344,11 @@ def score_syntax_candidate_diagnostics(records: Iterable[dict], candidate_sets: 
                 values["answerable_questions_with_exact_span"] / values["answerable_questions"]
                 if values["answerable_questions"] else 0.0
             )
-            item["unanswerable_candidate_rate"] = (
-                values["unanswerable_questions_with_candidates"] / values["unanswerable_questions"]
-                if values["unanswerable_questions"] else 0.0
-            ) if values["unanswerable_questions"] else None
+            if include_unanswerable_rate:
+                item["unanswerable_candidate_rate"] = (
+                    values["unanswerable_questions_with_candidates"] / values["unanswerable_questions"]
+                    if values["unanswerable_questions"] else None
+                )
             output[name] = item
         return output
 
@@ -379,7 +380,7 @@ def score_syntax_candidate_diagnostics(records: Iterable[dict], candidate_sets: 
             unanswerable_with_candidates / unanswerable if unanswerable else 0.0
         ),
         "by_question_type": finalize(by_question_type),
-        "by_grammatical_relation": finalize(by_grammatical_relation),
+        "by_grammatical_relation": finalize(by_grammatical_relation, include_unanswerable_rate=False),
         "candidate_generation_only": True,
         "changes_answer_predictions": False,
         "candidate_scores_are_calibrated_probabilities": False,
