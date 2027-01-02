@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 
 from wise_n.neural_semantic_role_span_v1 import (
-    NO_ROLE, candidate_spans, labels_for_predicate, sentence_training_examples,
+    NO_ROLE, candidate_spans, labels_for_predicate, make_role_vocabulary, sentence_training_examples,
 )
 
 
@@ -56,3 +56,34 @@ def test_negative_sampling_is_deterministic_and_keeps_all_positive_spans():
     assert (1, (0, 0), "A0") in first
     assert (1, (2, 3), "A1") in first
     assert any(label == NO_ROLE for _, _, label in first)
+
+
+
+def test_predicate_overlapping_gold_span_is_explicitly_rejected():
+    row = Sentence(
+        "doc-overlap", "sent-overlap",
+        ("Ruth", "gave", "the", "book"),
+        (Predicate(1, (
+            Argument("PREDICATE_OVERLAP", 1, 2),
+            Argument("A0", 0, 0),
+        )),),
+    )
+    assert "PREDICATE_OVERLAP" not in make_role_vocabulary([row])
+    assert "A0" in make_role_vocabulary([row])
+    import pytest
+    with pytest.raises(ValueError, match="not representable"):
+        sentence_training_examples(row, max_span_tokens=3)
+
+
+def test_every_training_gold_span_is_in_the_shared_candidate_set():
+    row = _row()
+    for predicate in row.predicates:
+        candidates = set(candidate_spans(
+            len(row.tokens), predicate.token_index, max_span_tokens=5
+        ))
+        labels = labels_for_predicate(predicate, max_span_tokens=5)
+        assert set(labels).issubset(candidates)
+    examples = sentence_training_examples(row, max_span_tokens=5)
+    assert all(span in set(candidate_spans(
+        len(row.tokens), predicate_index, max_span_tokens=5
+    )) for predicate_index, span, _label in examples)
