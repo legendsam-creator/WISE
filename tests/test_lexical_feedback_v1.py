@@ -64,7 +64,7 @@ def test_feedback_reranks_candidates_without_selecting_or_promoting_them():
     ]
     index = ContextRelationIndex().fit(train)
     candidates = _candidates()
-    relations = index.relations_for(_example("test", SENSE_A), candidates, min_documents=1)
+    relations = index.relations_for(_example("test", SENSE_A), candidates, min_documents=2)
     result = LexicalSenseFeedbackEngine().rerank(
         "mention-bank", candidates, {"bank-a": 0.5, "bank-b": 0.5},
         relations, weight=0.5,
