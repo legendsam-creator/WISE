@@ -128,3 +128,50 @@ def test_weight_sweep_reports_top1_and_full_ranking_changes(monkeypatch):
     assert rows[0]["top1_changed_examples"] == 0
     assert rows[1]["top1_changed_examples"] == 1
     assert rows[1]["ranking_changed_examples"] == 1
+
+
+def test_feedback_disposition_slice_summary_separates_strength_rank_and_family():
+    from benchmarks.semcor_structural_feedback_v04 import _feedback_disposition_slices
+
+    class FakeIndex:
+        def relations_for(self, example, candidates, min_documents=2):
+            return (
+                SimpleNamespace(
+                    candidate_id="bank|n|a", relation="supports",
+                    document_count=4, feature="syn:prep_object:river",
+                ),
+                SimpleNamespace(
+                    candidate_id="bank|n|b", relation="contradicts",
+                    document_count=8, feature="p:n:water",
+                ),
+            )
+
+    class FakeEngine:
+        def rerank(self, mention_id, candidates, scores, relations, weight=0.1):
+            return SimpleNamespace(feedback=(
+                SimpleNamespace(candidate_id="bank|n|a", synset_id=SENSE_A,
+                                disposition="corroborated"),
+                SimpleNamespace(candidate_id="bank|n|b", synset_id=SENSE_B,
+                                disposition="contradicted"),
+            ))
+
+    import benchmarks.semcor_structural_feedback_v04 as benchmark
+    original = benchmark.LexicalSenseFeedbackEngine
+    benchmark.LexicalSenseFeedbackEngine = FakeEngine
+    try:
+        example_row = SimpleNamespace(
+            lemma="bank", part_of_speech="n", gold_synset_id=SENSE_A,
+            genre="news", document_id="heldout", sentence_id="s1", token_index=0,
+        )
+        result = _feedback_disposition_slices(
+            [example_row], [((SENSE_A, 0.6), (SENSE_B, 0.4))], FakeIndex()
+        )
+    finally:
+        benchmark.LexicalSenseFeedbackEngine = original
+
+    assert result["candidate_decisions"] == 2
+    assert result["support_strength"]["4-7"]["support_precision"] == 1.0
+    assert result["contradiction_strength"]["8+"]["contradiction_precision"] == 1.0
+    assert result["baseline_candidate_rank"]["1"]["support_recall"] == 1.0
+    assert "syntax" in result["feature_family"]
+    assert "phrase" in result["feature_family"]
