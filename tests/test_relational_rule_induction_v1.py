@@ -181,3 +181,11 @@ def test_relational_rule_depth_cannot_exceed_export_contract():
             world, {"lab-a": True, "lab-b": False, "lab-c": True},
             max_path_depth=4,
         )
+
+
+
+def test_learned_conjunction_rejects_invalid_structure():
+    with pytest.raises(ValueError, match="root_type"):
+        LearnedConjunction("", "secure", ())
+    with pytest.raises(TypeError, match="tuple of RelationalFeature"):
+        LearnedConjunction("lab", "secure", [RelationalFeature((), "lab", "secure")])
