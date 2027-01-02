@@ -1,3 +1,5 @@
+import pytest
+
 from wise_n.program_induction_v1 import (
     Expression, SynthesisExample, synthesize, synthesize_with_counterexamples,
 )
