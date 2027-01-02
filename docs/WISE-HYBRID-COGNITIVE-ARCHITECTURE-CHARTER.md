@@ -159,3 +159,8 @@ The first follow-on prototypes have been added without replacing existing WISE s
 
 
 **Validation note:** Kaggle CPU run v5 checked out the controller implementation before its final test-fixture correction. It reported **470 passed, 1 failed**; the failure was the new non-executable-classification test using an invalid status value rejected by the existing SemanticFrame contract. The fixture was corrected to the contract's `accepted` status in commit `59aa0eee0c0366090953e1515261d08f27f3d3c6`. Kaggle CPU run v6 checked out commit `59aa0eee0c0366090953e1515261d08f27f3d3c6` after the fixture correction. The focused suite passed **68 tests** and the complete repository suite passed **471 tests in 33.23 seconds**. Both exit codes were zero. This validates that commit; later commits require their own fresh validation.
+
+
+## 14. Counterexample-guided program induction
+
+The bounded scalar synthesizer now includes a CEGIS loop. A caller-supplied verifier can reject a candidate with a new input/output counterexample; WISE then constrains the next synthesis round with that example. Candidate search across rounds shares a total budget, and repeated counterexample inputs are rejected to prevent non-progress. A result is verified only relative to the supplied verifier, not a formal proof unless that verifier provides one. The new CEGIS tests require a fresh full-suite run before this extension is considered validated.
