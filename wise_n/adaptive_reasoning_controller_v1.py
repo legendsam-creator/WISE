@@ -1,9 +1,10 @@
 """Budget-aware routing between WISE reasoning engines.
 
-This module selects an engine for an already validated SemanticFrame. It does
-not parse language, execute plans, or make non-executable utterance meanings
-executable. Cost values are estimates; runtime enforcement and independent
-verification remain responsibilities of the selected engine adapter.
+This module selects an engine for an already validated SemanticFrame and can
+dispatch a registered adapter. It does not parse language or make
+non-executable utterance meanings executable. Cost values are estimates;
+adapters execute and independently verify, while the controller blocks
+unverified or inconsistent results.
 """
 from __future__ import annotations
 
@@ -185,10 +186,11 @@ def task_complexity(frame: SemanticFrame) -> int:
 
 
 class AdaptiveReasoningController:
-    """Choose the lowest normalized estimated-cost compatible engine.
+    """Choose a feasible engine and dispatch only through registered adapters.
 
-    The controller is deliberately a routing policy, not an execution engine.
-    A caller must still enforce real runtime limits and verify every result.
+    Resource estimates are advisory, not hard runtime enforcement. The selected
+    adapter must independently verify its result; the controller blocks any
+    mismatch and never persists memory or retries an unverified alternative.
     """
 
     def route(
