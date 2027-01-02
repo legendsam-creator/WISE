@@ -233,7 +233,7 @@ def test_oblique_marker_adds_a_preposition_inclusive_candidate():
     )
     result = SyntaxGroundedAnswerCandidateLayerV1().generate(
         document, {"u1": analysis}, "Where did Maya arrive?"
-    )
+   , include_marker_phrase=True )
     spans = {candidate.text for candidate in result.candidates}
     assert "city" in spans
     assert "the old city" in spans
@@ -264,7 +264,7 @@ def test_oblique_marker_must_match_the_source_preposition():
     )
     result = SyntaxGroundedAnswerCandidateLayerV1().generate(
         document, {"u1": analysis}, "Where did Maya arrive?"
-    )
+   , include_marker_phrase=True )
     assert "in the old city" not in {candidate.text for candidate in result.candidates}
 
 
