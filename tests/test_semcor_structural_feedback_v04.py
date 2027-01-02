@@ -137,11 +137,11 @@ def test_feedback_disposition_slice_summary_separates_strength_rank_and_family()
         def relations_for(self, example, candidates, min_documents=2):
             return (
                 SimpleNamespace(
-                    candidate_id="bank|n|a", relation="supports",
+                    candidate_id=candidates[0].candidate_id, relation="supports",
                     document_count=4, feature="syn:prep_object:river",
                 ),
                 SimpleNamespace(
-                    candidate_id="bank|n|b", relation="contradicts",
+                    candidate_id=candidates[1].candidate_id, relation="contradicts",
                     document_count=8, feature="p:n:water",
                 ),
             )
@@ -149,9 +149,9 @@ def test_feedback_disposition_slice_summary_separates_strength_rank_and_family()
     class FakeEngine:
         def rerank(self, mention_id, candidates, scores, relations, weight=0.1):
             return SimpleNamespace(feedback=(
-                SimpleNamespace(candidate_id="bank|n|a", synset_id=SENSE_A,
+                SimpleNamespace(candidate_id=candidates[0].candidate_id, synset_id=SENSE_A,
                                 disposition="corroborated"),
-                SimpleNamespace(candidate_id="bank|n|b", synset_id=SENSE_B,
+                SimpleNamespace(candidate_id=candidates[1].candidate_id, synset_id=SENSE_B,
                                 disposition="contradicted"),
             ))
 
