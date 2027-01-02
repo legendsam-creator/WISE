@@ -108,11 +108,20 @@ def _validate_world(world: World) -> dict[str, object]:
         raise TypeError("world must be a WISE World")
     by_id = {}
     for node in world.nodes:
-        if not node.node_id or node.node_id in by_id:
-            raise ValueError("world node IDs must be non-empty and unique")
+        if (not isinstance(node.node_id, str) or not node.node_id.strip()
+                or node.node_id in by_id):
+            raise ValueError("world node IDs must be non-empty unique strings")
+        if not isinstance(node.kind, str) or not node.kind.strip():
+            raise ValueError("world node kinds must be non-empty strings")
+        if (not isinstance(node.attributes, (set, frozenset, tuple, list))
+                or any(not isinstance(value, str) or not value.strip()
+                       for value in node.attributes)):
+            raise ValueError("world node attributes must be non-empty strings")
         by_id[node.node_id] = node
-    if any(edge.source not in by_id or edge.target not in by_id for edge in world.edges):
-        raise ValueError("world edges must reference existing nodes")
+    for edge in world.edges:
+        if (not isinstance(edge.relation, str) or not edge.relation.strip()
+                or edge.source not in by_id or edge.target not in by_id):
+            raise ValueError("world edges must have a relation and reference existing nodes")
     return by_id
 
 
