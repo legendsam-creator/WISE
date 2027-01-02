@@ -5,6 +5,7 @@ from wise_n.adaptive_reasoning_controller_v1 import (
     EngineRegistry, ResourceBudget, CostEstimate,
 )
 from wise_n.reasoning_engine_adapters_v1 import build_reasoning_engine_registry
+from wise_n.engine_cost_model_v1 import SQLiteEngineCostModel
 from wise_n.semantic_ir import (
     CONCEPT_QUERY_SCHEMA, LOGIC_QUERY_SCHEMA, SYMBOLIC_RULE_SCHEMA, SemanticFrame,
 )
@@ -143,3 +144,26 @@ def test_adapters_reject_world_snapshot_mismatch():
         AdaptiveReasoningController().execute(
             frame_for(CONCEPT_QUERY_SCHEMA), registry, ResourceBudget(), changed_world
         )
+
+
+
+def test_adapters_use_persisted_cost_calibration_and_record_execution():
+    frame = frame_for(LOGIC_QUERY_SCHEMA)
+    world = sample_world()
+    controller = AdaptiveReasoningController()
+    with SQLiteEngineCostModel(
+        ":memory:", min_samples=1, safety_factor=1.25
+    ) as model:
+        registry = build_reasoning_engine_registry(world, cost_model=model)
+        result = controller.execute(frame, registry, ResourceBudget(), world)
+        assert result.status == "verified"
+        model.observe_execution(
+            frame, result, operations=3, memory_bytes=2048
+        )
+        route = controller.route(frame, registry, ResourceBudget())
+        assert route.selected_engine == "logic_query_planner_v14"
+        assert route.selected_estimate.operations == 4
+        assert route.selected_estimate.memory_bytes == 2560
+        assert route.selected_estimate.latency_ms >= result.actual_latency_ms
+        stats = model.stats("logic_query_planner_v14", LOGIC_QUERY_SCHEMA, 1)
+        assert stats.sample_count == 1
