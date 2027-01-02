@@ -179,14 +179,14 @@ def _score_sentence(
         for details in gold_pp_attachment_by_child.values():
             if details["relation"] != "nmod" or details["head_relation"] != "obj":
                 continue
-            support = analyzer.object_nmod_marker_counts.get(
+            support = analyzer.nominal_nmod_marker_counts.get(
                 (details["head_lemma"], details["marker"]), 0
             )
             bucket = (
                 "0" if support == 0 else "1" if support == 1
                 else "2-4" if support <= 4 else "5-9" if support <= 9 else "10+"
             )
-            object_nmod_pair_diagnostics[f"gold_object_nmod_pair_support_{bucket}"] += 1
+            object_nmod_pair_diagnostics[f"gold_object_nmod_nominal_pair_support_{bucket}"] += 1
     gold_verb_obliques = {
         child: details for child, details in gold_pp_attachment_by_child.items()
         if details["governor_pos"] == "VERB"
@@ -210,7 +210,7 @@ def _score_sentence(
                 analyzer is not None
                 and gold_attachment["head_relation"] == "obj"
             ):
-                support = analyzer.object_nmod_marker_counts.get(
+                support = analyzer.nominal_nmod_marker_counts.get(
                     (gold_attachment["head_lemma"], gold_attachment["marker"]), 0
                 )
                 bucket = (
@@ -218,7 +218,7 @@ def _score_sentence(
                     else "2-4" if support <= 4 else "5-9" if support <= 9 else "10+"
                 )
                 object_nmod_pair_diagnostics[
-                    f"predicted_false_positive_on_object_nmod_pair_support_{bucket}"
+                    f"predicted_false_positive_on_object_nmod_nominal_pair_support_{bucket}"
                 ] += 1
         elif (
             gold_attachment["governor_pos"] == "VERB"
@@ -533,13 +533,17 @@ def evaluate(train: tuple[ConlluSentence, ...], dev: tuple[ConlluSentence, ...],
         },
         "pp_attachment_diagnostics": dict(sorted(pp_attachment_totals.items())),
         "object_nmod_pair_diagnostics": dict(sorted(object_nmod_pair_totals.items())),
+        "nominal_nmod_marker_training_support": {
+            "unique_pairs": len(analyzer.nominal_nmod_marker_counts),
+            "observations": sum(analyzer.nominal_nmod_marker_counts.values()),
+            "top_pairs": [
+                {"nominal_head_lemma": lemma, "marker": marker, "support": count}
+                for (lemma, marker), count in analyzer.nominal_nmod_marker_counts.most_common(30)
+            ],
+        },
         "object_nmod_marker_training_support": {
             "unique_pairs": len(analyzer.object_nmod_marker_counts),
             "observations": sum(analyzer.object_nmod_marker_counts.values()),
-            "top_pairs": [
-                {"object_lemma": lemma, "marker": marker, "support": count}
-                for (lemma, marker), count in analyzer.object_nmod_marker_counts.most_common(30)
-            ],
         },
         "pp_marker_attachment_diagnostics": {
             marker: dict(sorted(values.items()))
