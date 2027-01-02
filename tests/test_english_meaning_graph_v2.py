@@ -893,3 +893,95 @@ def test_predicted_graph_evidence_contract_rejects_promoted_unreviewed_roles():
 
     with pytest.raises(RuntimeError, match="unreviewed_semantic_roles_promoted"):
         _enforce_predicted_graph_evidence_contract(meaning, reasoning)
+
+
+def test_hybrid_semantic_adapter_connects_contextual_wsd_to_reasoning_feedback():
+    from wise_n.hybrid_semantic_adapter_v1 import HybridSemanticAdapter
+    from wise_n.word_sense_v16 import SparseSenseDisambiguator, WordSenseExample
+
+    graph = _graph()
+    analyzer = _analyzer(graph)
+    model = SparseSenseDisambiguator()
+    model.fit((
+        WordSenseExample(
+            document_id="semcor-train-a",
+            genre="news",
+            sentence_id="sentence-1",
+            token_index=2,
+            lemma="engine",
+            part_of_speech="n",
+            gold_synset_id="n-engine",
+            context_terms=("machine", "energy"),
+            context_features=("w:machine", "w:energy", "R1:machine"),
+        ),
+    ), graph)
+    adapter = HybridSemanticAdapter(
+        analyzer,
+        sense_disambiguator=model,
+        sense_model_parameters={"context_scale": 0.3},
+    )
+    result = adapter.analyze("Nora repairs engine", max_rounds=1)
+
+    assert result.schema == "WISE.HybridReasoning.v1"
+    assert result.executable is False
+    assert result.utterance_id == result.final_meaning.utterance_id
+    assert any(
+        item.kind == "semcor_contextual_sense_candidate"
+        for item in result.final_meaning.evidence
+    )
+    evidence_by_id = {
+        item.evidence_id: item for item in result.final_meaning.evidence
+    }
+    assert any(
+        any(
+            evidence_by_id[evidence_id].kind == "semcor_contextual_sense_candidate"
+            for evidence_id in candidate.evidence_ids
+        )
+        for mention in result.final_meaning.mentions
+        for candidate in mention.candidates
+    )
+    assert all(
+        item.claim_status == "hypothesized"
+        for item in result.final_meaning.relations
+    )
+
+
+def test_hybrid_semantic_adapter_routes_feedback_through_bounded_refiner():
+    from wise_n.hybrid_semantic_adapter_v1 import HybridSemanticAdapter
+
+    analyzer = _analyzer(_graph())
+    adapter = HybridSemanticAdapter(analyzer)
+    calls = []
+
+    def refine(current, feedback):
+        calls.append(feedback)
+        revised = tuple(
+            replace(item, confidence=0.25)
+            if item.label == "hypernym" and item.claim_status == "hypothesized"
+            else item
+            for item in current.relations
+        )
+        return replace(current, relations=revised)
+
+    result = adapter.analyze(
+        "Nora repairs engine",
+        refiner=refine,
+        max_rounds=2,
+    )
+
+    assert calls
+    assert len(result.rounds) == 2
+    assert result.executable is False
+    assert all(item.claim_status == "hypothesized" for item in result.final_meaning.relations)
+    assert any(
+        item.label == "hypernym" and item.confidence == 0.25
+        for item in result.final_meaning.relations
+    )
+
+
+def test_hybrid_semantic_adapter_prevents_dependency_override():
+    from wise_n.hybrid_semantic_adapter_v1 import HybridSemanticAdapter
+
+    adapter = HybridSemanticAdapter(_analyzer(_graph()))
+    with pytest.raises(ValueError, match="adapter-owned options"):
+        adapter.analyze("Nora repairs engine", analyzer=object())
