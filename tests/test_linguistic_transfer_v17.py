@@ -1285,3 +1285,22 @@ def test_object_noun_marker_counts_survive_compact_model_roundtrip():
     restored = EnglishLinguisticTransfer.from_compact_dict(analyzer.to_compact_dict())
     assert restored.object_nmod_marker_counts == analyzer.object_nmod_marker_counts
     assert restored.object_nmod_marker_totals == analyzer.object_nmod_marker_totals
+    assert restored.nominal_nmod_marker_counts == analyzer.nominal_nmod_marker_counts
+    assert restored.nominal_nmod_marker_totals == analyzer.nominal_nmod_marker_totals
+
+
+
+def test_nominal_marker_pattern_transfers_from_non_object_noun_head():
+    nominal_modifier = _sentence([
+        ("devices", "device", "NOUN", "Number=Plur", 0, "root"),
+        ("with", "with", "ADP", "_", 3, "case"),
+        ("cameras", "camera", "NOUN", "Number=Plur", 1, "nmod"),
+    ])
+    analyzer = EnglishLinguisticTransfer().fit([nominal_modifier] * 8)
+    assert analyzer.nominal_nmod_marker_counts[("device", "with")] == 8
+    assert analyzer.object_nmod_marker_counts.get(("device", "with"), 0) == 0
+    result = analyzer.analyze("Technicians inspect devices with cameras.")
+    assert not any(
+        item.relation == "obl" and item.marker == "with"
+        for item in result.arguments
+    )
