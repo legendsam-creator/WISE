@@ -21,6 +21,17 @@ of returned solutions and equivalent-signature retention. Search is
 deterministic. Constants are supplied explicitly; target outputs are not
 automatically added to the constant vocabulary.
 
+## Counterexample-guided refinement
+
+The module also exposes a bounded CEGIS loop. A caller-supplied verifier either
+accepts a candidate by returning None or supplies a new input/output
+counterexample. The loop adds that example and resynthesizes under a shared
+candidate budget and a maximum round count. Repeated counterexample inputs are
+rejected to prevent non-progress loops.
+
+CEGIS is only as strong as its verifier. A test oracle is not a formal proof;
+the result is labeled verified only relative to the supplied verifier.
+
 ## Scientific limitations
 This is not general program synthesis, an autonomous coding agent, or evidence
 of general intelligence. It currently handles a small scalar DSL and finite
