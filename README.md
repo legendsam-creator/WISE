@@ -1,6 +1,6 @@
 > **Active research direction:** WISE is pursuing a hybrid cognitive architecture with parallel non-neural and neural-symbolic candidates. The durable engineering constraints, architecture, implementation sequence and acceptance gates are recorded in [the WISE Hybrid Cognitive Architecture Charter](docs/WISE-HYBRID-COGNITIVE-ARCHITECTURE-CHARTER.md). Read this charter before starting or redirecting WISE work. The 2 GiB Raspberry Pi limit applies only to final offline inference; research and training are unrestricted by that device limit.
 
-Current architecture prototypes: [vector-symbolic memory](docs/WISE-N-vector-symbolic-memory-v1.md), [bounded program induction](docs/WISE-N-program-induction-v1.md), and [adaptive reasoning controller](docs/WISE-N-adaptive-reasoning-controller-v1.md). These are research components, not yet release capabilities.
+Current architecture prototypes: [vector-symbolic memory](docs/WISE-N-vector-symbolic-memory-v1.md) and its [retrieval benchmark](benchmarks/evaluate_vector_symbolic_memory_v1.py), [bounded program induction](docs/WISE-N-program-induction-v1.md), and [adaptive reasoning controller](docs/WISE-N-adaptive-reasoning-controller-v1.md). These are research components, not yet release capabilities.
 
 # WISE-N v0.3 — compositional concept learning
 
