@@ -52,9 +52,10 @@ def test_candidate_features_are_numeric_and_separate_evidence_families():
     assert len(rows[0].features) == len(FEATURE_NAMES)
     assert rows[0].features[6] == 1.0
     assert rows[1].features[8] == 2.0
-    assert rows[1].features[13] == 1.0
-    assert rows[1].features[15] == 1.0
-    assert rows[1].features[17] == 1.0
+    # Family counts are split by relation polarity: these two are contradictions.
+    assert rows[1].features[14] == 1.0  # syntax_contradiction_count
+    assert rows[1].features[16] == 1.0  # verb_relation_contradiction_count
+    assert rows[1].features[17] == 1.0  # phrase_support_count
     assert all(np.isfinite(row.features).all() for row in rows)
 
 
