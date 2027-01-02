@@ -6,17 +6,21 @@ on:
       - research/wise-hi-feedback-weight-diagnostics-v0.6
       - research/wise-hi-feedback-disposition-analysis-v0.7
       - research/wise-hi-development-disposition-slices-v0.8
+      - research/wise-hi-selective-contradiction-gating-v0.9
   pull_request:
     branches:
       - research/wise-hi-lexical-feedback-impl-v0.3
       - research/wise-hi-calibration-aware-feedback-v0.5
       - research/wise-hi-feedback-disposition-analysis-v0.7
+      - research/wise-hi-development-disposition-slices-v0.8
     paths:
       - "wise_n/lexical_feedback_v1.py"
       - "wise_n/hybrid_semantic_adapter_v1.py"
       - "benchmarks/semcor_structural_feedback_v04.py"
       - "tests/test_lexical_feedback_v1.py"
       - "tests/test_semcor_structural_feedback_v04.py"
+      - "benchmarks/semcor_selective_feedback_v09.py"
+      - "tests/test_semcor_selective_feedback_v09.py"
       - "tests/test_hybrid_semantic_lexical_feedback_v1.py"
       - ".github/workflows/wise-hi-structural-feedback-v04.yml"
   workflow_dispatch:
@@ -73,10 +77,15 @@ jobs:
             --semcor-root /tmp/semcor/data \
             --wordnet /tmp/wise-wordnet/english-wordnet-2026.xml.gz \
             --output results/wise_hi_v04_semcor_structural_feedback.json
+      - name: Run v0.9 rank-aware selective contradiction experiment
+        run: |
+          python -m benchmarks.semcor_selective_feedback_v09 \\\n            --semcor-root /tmp/semcor/data \\\n            --wordnet /tmp/wise-wordnet/english-wordnet-2026.xml.gz \\\n            --output results/wise_hi_v09_selective_feedback.json
       - name: Upload aggregate evaluation metrics only
         uses: actions/upload-artifact@v4
         with:
           name: wise-hi-v04-semcor-structural-feedback-report
-          path: results/wise_hi_v04_semcor_structural_feedback.json
+          path: |
+            results/wise_hi_v04_semcor_structural_feedback.json
+            results/wise_hi_v09_selective_feedback.json
           if-no-files-found: error
           retention-days: 90
