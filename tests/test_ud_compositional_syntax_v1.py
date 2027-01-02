@@ -227,3 +227,24 @@ def test_pp_diagnostics_confirm_correct_verb_oblique_attachment():
         "gold_VERB:obl": 1,
         "predicted_oblique": 1,
     }
+
+
+
+def test_missed_oblique_diagnostics_distinguish_recognized_marker_from_missing_edge():
+    gold = ConlluSentence((
+        ConlluToken(1, "Technicians", "technician", "NOUN", "_", 2, "nsubj"),
+        ConlluToken(2, "inspect", "inspect", "VERB", "_", 0, "root"),
+        ConlluToken(3, "devices", "device", "NOUN", "_", 2, "obj"),
+        ConlluToken(4, "with", "with", "ADP", "_", 5, "case"),
+        ConlluToken(5, "cameras", "camera", "NOUN", "_", 2, "obl"),
+    ))
+    predicted = type("Prediction", (), {
+        "tokens": tuple(
+            type("Token", (), {"upos": token.upos})()
+            for token in gold.tokens
+        ),
+        "arguments": (),
+    })()
+    result = _score_sentence(gold, predicted)
+    assert result["pp_attachment_diagnostics"]["gold_verb_oblique_missed"] == 1
+    assert result["pp_attachment_diagnostics"]["missed_marker_recognized_no_edge"] == 1
