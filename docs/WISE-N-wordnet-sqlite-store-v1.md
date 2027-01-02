@@ -14,6 +14,8 @@ indexed SQLite tables and retrieves only the requested records.
 - Indexed lemma/POS, synset and relation lookups.
 - Query methods for senses, synonyms, synsets, typed relations and bounded
   related-synset traversal.
+- Returned `LexicalSense` records can feed `encode_lexical_sense_slot` directly,
+  so only selected sense records need to enter the vector-symbolic working set.
 - SQLite cache and mmap settings keep the application-side working set small.
 - Metadata records the WordNet release and license.
 - Raw task text is never stored; this is a lexical resource store.
