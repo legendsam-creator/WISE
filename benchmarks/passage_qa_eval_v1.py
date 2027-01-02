@@ -692,6 +692,11 @@ def evaluate(
     documents = {}
     syntax_candidate_layer = SyntaxGroundedAnswerCandidateLayerV1()
     syntax_candidate_sets = {}
+    syntax_candidate_ablation_sets = {
+        "head_only": {},
+        "nominal_phrase": {},
+        "marker_inclusive": {},
+    }
     for index, record in enumerate(records):
         texts = tuple(item["text"] for item in record["utterances"])
         source_text = record.get("source_text")
@@ -715,8 +720,27 @@ def evaluate(
             predictions[question["question_id"]] = reasoner.answer(
                 interpreted.document, question["text"]
             )
-            syntax_candidate_sets[question["question_id"]] = syntax_candidate_layer.generate(
+            question_id = question["question_id"]
+            syntax_candidate_sets[question_id] = syntax_candidate_layer.generate(
                 interpreted.document, analyses, question["text"]
+            )
+            syntax_candidate_ablation_sets["head_only"][question_id] = (
+                syntax_candidate_layer.generate(
+                    interpreted.document, analyses, question["text"],
+                    include_nominal_phrase=False, include_marker_phrase=False,
+                )
+            )
+            syntax_candidate_ablation_sets["nominal_phrase"][question_id] = (
+                syntax_candidate_layer.generate(
+                    interpreted.document, analyses, question["text"],
+                    include_nominal_phrase=True, include_marker_phrase=False,
+                )
+            )
+            syntax_candidate_ablation_sets["marker_inclusive"][question_id] = (
+                syntax_candidate_layer.generate(
+                    interpreted.document, analyses, question["text"],
+                    include_nominal_phrase=True, include_marker_phrase=True,
+                )
             )
     report = score_predictions(records, predictions, documents)
     report["syntax_candidate_diagnostics"] = score_syntax_candidate_diagnostics(
@@ -728,6 +752,20 @@ def evaluate(
     report["syntax_candidate_span_overlap_diagnostics"] = score_syntax_span_overlap_diagnostics(
         records, syntax_candidate_sets
     )
+    report["syntax_candidate_ablation"] = {
+        "schema": "WISE.SyntaxAnswerCandidateAblation.v1",
+        "same_analyzer_outputs_reused": True,
+        "candidate_selection_performed": False,
+        "answer_predictions_changed": False,
+        "variants": {
+            name: {
+                "candidate_diagnostics": score_syntax_candidate_diagnostics(records, sets),
+                "ranking_diagnostics": score_syntax_candidate_ranking(records, sets),
+                "span_overlap_diagnostics": score_syntax_span_overlap_diagnostics(records, sets),
+            }
+            for name, sets in syntax_candidate_ablation_sets.items()
+        },
+    }
     report["split"] = records[0]["split"]
     report["analyzer"] = "caller-supplied compact EnglishLinguisticTransfer"
     report["semantic_components"] = component_metadata or {

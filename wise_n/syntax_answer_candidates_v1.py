@@ -167,7 +167,8 @@ class SyntaxGroundedAnswerCandidateLayerV1:
         return None
 
     def generate(self, document: object, analyses: Mapping[str, object],
-                 question: str) -> SyntaxAnswerCandidateSet:
+                 question: str, *, include_nominal_phrase: bool = True,
+                 include_marker_phrase: bool = True) -> SyntaxAnswerCandidateSet:
         if not isinstance(question, str) or not question.strip():
             raise ValueError("question must be a non-empty string")
         if not isinstance(analyses, Mapping):
@@ -203,9 +204,11 @@ class SyntaxGroundedAnswerCandidateLayerV1:
                     nominal_span = self._nominal_phrase_span(
                         tokens, arc.child_index, utterance.text
                     )
-                    spans.add(nominal_span)
+                    if include_nominal_phrase:
+                        spans.add(nominal_span)
                     marker = getattr(arc, "marker", None)
-                    if relation.split(":", 1)[0] == "obl" and marker:
+                    if (include_nominal_phrase and include_marker_phrase
+                            and relation.split(":", 1)[0] == "obl" and marker):
                         marked_span = self._marked_nominal_phrase_span(
                             tokens, arc.child_index, utterance.text, marker
                         )

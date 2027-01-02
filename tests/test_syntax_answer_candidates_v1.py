@@ -266,3 +266,46 @@ def test_oblique_marker_must_match_the_source_preposition():
         document, {"u1": analysis}, "Where did Maya arrive?"
     )
     assert "in the old city" not in {candidate.text for candidate in result.candidates}
+
+
+
+def test_candidate_ablation_flags_isolate_head_nominal_and_marker_spans():
+    text = "Maya arrived in the old city."
+    utterance = SimpleNamespace(utterance_id="u1", text=text)
+    document = SimpleNamespace(
+        text=text, utterances=(utterance,),
+        source_span_for_utterance=lambda _uid: (0, len(text)),
+    )
+    tokens = (
+        SimpleNamespace(surface="Maya", lemma="Maya", upos="PROPN", start=0, end=4),
+        SimpleNamespace(surface="arrived", lemma="arrive", upos="VERB", start=5, end=12),
+        SimpleNamespace(surface="in", lemma="in", upos="ADP", start=13, end=15),
+        SimpleNamespace(surface="the", lemma="the", upos="DET", start=16, end=19),
+        SimpleNamespace(surface="old", lemma="old", upos="ADJ", start=20, end=23),
+        SimpleNamespace(surface="city", lemma="city", upos="NOUN", start=24, end=28),
+    )
+    analysis = SimpleNamespace(
+        text=text, tokens=tokens,
+        arguments=(SimpleNamespace(
+            head_index=1, child_index=5, relation="obl",
+            confidence=0.8, source="bounded_argument_hypothesis", marker="in",
+        ),),
+    )
+    layer = SyntaxGroundedAnswerCandidateLayerV1()
+    head = layer.generate(
+        document, {"u1": analysis}, "Where did Maya arrive?",
+        include_nominal_phrase=False, include_marker_phrase=False,
+    )
+    nominal = layer.generate(
+        document, {"u1": analysis}, "Where did Maya arrive?",
+        include_nominal_phrase=True, include_marker_phrase=False,
+    )
+    marked = layer.generate(
+        document, {"u1": analysis}, "Where did Maya arrive?",
+        include_nominal_phrase=True, include_marker_phrase=True,
+    )
+    assert {item.text for item in head.candidates} == {"city"}
+    assert {item.text for item in nominal.candidates} == {"city", "the old city"}
+    assert {item.text for item in marked.candidates} == {
+        "city", "the old city", "in the old city"
+    }
