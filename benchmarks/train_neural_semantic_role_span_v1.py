@@ -21,6 +21,7 @@ from transformers import AutoModel, AutoTokenizer
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from benchmarks.evaluate_grammar_chart_parser_v1 import load_archive
+from wise_n.checkpoint_selection_v1 import BestCheckpointTracker
 from wise_n.neural_semantic_role_span_v1 import (
     NO_ROLE, PredicateConditionedSpanScorer, candidate_spans,
     make_role_vocabulary, sentence_training_examples, word_level_states,
@@ -127,6 +128,9 @@ def main():
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.learning_rate)
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats(device)
+    output = Path(args.output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    checkpoint_tracker = BestCheckpointTracker("exact_predicate_role_span.f1")
     training_started = time.perf_counter()
     history = []
     training_length_skips = 0
@@ -166,19 +170,33 @@ def main():
             model, tokenizer, validation, label_to_id, device,
             args.max_span_tokens, args.max_length,
         )
+        validation_f1 = float(validation_metrics["exact_predicate_role_span"]["f1"])
         history.append({"epoch": epoch + 1,
                         "mean_training_loss": sum(losses) / max(1, len(losses)),
                         "validation": validation_metrics["exact_predicate_role_span"]})
+        if checkpoint_tracker.consider(epoch + 1, validation_f1):
+            checkpoint_payload = {
+                "schema": "WISE.PredicateConditionedSpanScorer.v1",
+                "base_model": args.model, "max_span_tokens": args.max_span_tokens,
+                "max_length": args.max_length, "role_labels": list(role_labels),
+                "model_state": {
+                    key: value.detach().cpu()
+                    for key, value in model.state_dict().items()
+                },
+                "seed": args.seed,
+                "best_epoch": checkpoint_tracker.best_epoch,
+                "best_validation_f1": checkpoint_tracker.best_score,
+                "selection_metric": checkpoint_tracker.metric_name,
+            }
+            temporary_output = output.with_name(output.name + ".tmp")
+            torch.save(checkpoint_payload, temporary_output)
+            temporary_output.replace(output)
         print(json.dumps(history[-1], sort_keys=True), flush=True)
 
-    output = Path(args.output)
-    output.parent.mkdir(parents=True, exist_ok=True)
-    torch.save({
-        "schema": "WISE.PredicateConditionedSpanScorer.v1",
-        "base_model": args.model, "max_span_tokens": args.max_span_tokens,
-        "max_length": args.max_length, "role_labels": list(role_labels),
-        "model_state": model.state_dict(), "seed": args.seed,
-    }, output)
+    if checkpoint_tracker.best_epoch == 0 or not output.is_file():
+        raise RuntimeError("training produced no valid best-validation checkpoint")
+    best_checkpoint = torch.load(output, map_location=device, weights_only=True)
+    model.load_state_dict(best_checkpoint["model_state"], strict=True)
     final_metrics = evaluate(
         model, tokenizer, validation, label_to_id, device,
         args.max_span_tokens, args.max_length,
@@ -200,6 +218,9 @@ def main():
         "checkpoint_bytes": output.stat().st_size,
         "training_sentence_length_skips_total_across_epochs": training_length_skips,
         "epochs": history,
+        "checkpoint_selection_metric": checkpoint_tracker.metric_name,
+        "best_validation_epoch": checkpoint_tracker.best_epoch,
+        "best_validation_f1": checkpoint_tracker.best_score,
         "validation": final_metrics, "predictions_auto_accepted": False,
         "calibrated": False, "raw_text_predicate_detection_measured": False,
     }
