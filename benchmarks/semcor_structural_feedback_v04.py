@@ -370,13 +370,32 @@ def _document_group_summary(examples, rankings, temperature):
 
 
 def _select_weight(dev, baseline, index, graph) -> float:
+    """Select feedback strength by calibrated development quality, not accuracy alone.
+
+    Every candidate weight gets its own temperature fitted on development data.
+    Selection prioritizes proper scoring rules (NLL, then Brier), then ECE,
+    with accuracy/MRR as tie-breakers. The frozen test split is never consulted.
+    """
     best = None
-    for weight in (0.0, 0.025, 0.05, 0.1, 0.2, 0.35, 0.5, 0.75):
+    for weight in (0.0, 0.0125, 0.025, 0.05, 0.075, 0.1, 0.15, 0.2, 0.35, 0.5):
         ranked = _hybrid_predictions(dev, baseline, index, weight=weight)
-        metrics = _metrics(dev, ranked, graph, 1.0)
+        temperature = _fit_temperature(dev, ranked)
+        metrics = _metrics(dev, ranked, graph, temperature)
+
+        def lower(name):
+            value = metrics.get(name)
+            return float(value) if value is not None else float("inf")
+
+        def higher(name):
+            value = metrics.get(name)
+            return float(value) if value is not None else float("-inf")
+
         key = (
-            metrics["top1_accuracy_all_examples"] or 0.0,
-            metrics["mean_reciprocal_rank_all_examples"] or 0.0,
+            -lower("negative_log_likelihood_answered"),
+            -lower("top1_brier_answered"),
+            -lower("expected_calibration_error_answered"),
+            higher("top1_accuracy_all_examples"),
+            higher("mean_reciprocal_rank_all_examples"),
             -weight,
         )
         if best is None or key > best[0]:
@@ -526,6 +545,17 @@ def evaluate(semcor_root: Path, wordnet_path: Path) -> dict:
         "training": fit_stats,
         "model_selection": {
             "feedback_weight_selected_on_development_only": selected_weight,
+            "selection_objective": [
+                "development negative log-likelihood (minimize)",
+                "development top-1 Brier score (minimize)",
+                "development expected calibration error (minimize)",
+                "development top-1 accuracy (maximize; tie-breaker)",
+                "development mean reciprocal rank (maximize; tie-breaker)",
+                "lower feedback weight (tie-breaker)",
+            ],
+            "selected_hybrid_development_metrics": _metrics(
+                splits["dev"], dev_hybrid, graph, temperatures["hybrid"]
+            ),
             "temperature_selected_on_development_only": temperatures,
             "context_index_minimum_document_support": 2,
             "randomized_control_seed": 20270102,
@@ -572,7 +602,8 @@ def evaluate(semcor_root: Path, wordnet_path: Path) -> dict:
         "resources": {
             "elapsed_seconds": round(elapsed, 3),
             "peak_rss_bytes": peak_memory,
-            "runtime_memory_limit_bytes": 2 * 1024 * 1024 * 1024,
+            "research_process_limit_bytes": None,
+            "final_deployment_memory_target_bytes": 2 * 1024 * 1024 * 1024,
         },
         "limitations": [
             "The lexical feedback index is a document-backed contextual co-occurrence signal, not a proof of semantic truth.",
