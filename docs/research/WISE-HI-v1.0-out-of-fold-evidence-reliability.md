@@ -79,4 +79,11 @@ If no candidate reliability model beats baseline under these gates, retain basel
 
 ## Current status
 
-Design specification only. No reliability model is implemented in this branch yet. The v0.9 result is recorded in PR #32; that PR remains draft and unmerged.
+Implemented in this branch:
+
+- Deterministic document-grouped fold assignment helper.
+- Source-text-free candidate evidence feature extraction.
+- L2-regularized logistic reliability estimator using NumPy.
+- Unit tests for fold stability, feature extraction, invalid inputs, and model fitting.
+
+Not yet implemented: the five-fold out-of-fold SemCor dataset builder, end-to-end model selection, shuffled-target control, and benchmark integration. The estimator must not be used for WISE inference until those stages and leakage checks pass. The v0.9 result is recorded in PR #32; that PR remains draft and unmerged.
