@@ -4,6 +4,7 @@ from wise_n.relational_rule_induction_v1 import (
     LearnedConjunction, RelationalFeature, learn_conjunction,
 )
 from wise_n.world import Edge, Node, World
+from wise_n.unified import WorldTaskExecutor
 
 
 def sample_world():
@@ -97,7 +98,7 @@ def test_feature_matching_handles_cycles_with_bounded_paths():
         edges=(Edge("a", "to", "b"), Edge("b", "back", "a")),
     )
     feature = RelationalFeature((("to", "sensor", "active"), ("back", "lab", "secure")))
-    assert LearnedConjunction((feature,)).matches(world, "a")
+    assert LearnedConjunction("lab", "secure", (feature,)).matches(world, "a")
 
 
 
@@ -118,8 +119,8 @@ def test_every_path_step_enforces_its_target_type_and_attribute():
         ("first", "sensor", "active"),
         ("second", "sensor", "active"),
     ))
-    assert LearnedConjunction((valid,)).matches(world, "root")
-    assert not LearnedConjunction((invalid_intermediate,)).matches(world, "root")
+    assert LearnedConjunction("lab", "secure", (valid,)).matches(world, "root")
+    assert not LearnedConjunction("lab", "secure", (invalid_intermediate,)).matches(world, "root")
 
 
 def test_path_state_expansion_has_an_independent_bound():
@@ -135,3 +136,48 @@ def test_path_state_expansion_has_an_independent_bound():
     )
     assert result.status == "truncated"
     assert result.truncated
+
+
+
+def test_learned_rule_exports_to_existing_symbolic_rule_contract():
+    world = sample_world()
+    result = learn_conjunction(
+        world, {"lab-a": True, "lab-b": False, "lab-c": True},
+        max_path_depth=1,
+    )
+    assert result.rule is not None
+    frame = result.rule.to_semantic_frame(
+        name="labs-connected-to-active-sensors",
+        source="relational-rule-induction-test",
+        confidence=0.95,
+    )
+    receipt = WorldTaskExecutor().execute(frame, world)
+    assert receipt.verified
+    assert receipt.answer == ["lab-a", "lab-c"]
+
+
+def test_root_only_rule_is_exportable_when_root_attributes_separate_examples():
+    world = World(
+        nodes=(
+            Node("positive", "lab", frozenset({"secure"})),
+            Node("negative", "lab", frozenset({"open"})),
+        ),
+        edges=(),
+    )
+    result = learn_conjunction(world, {"positive": True, "negative": False})
+    assert result.status == "found"
+    assert result.rule is not None
+    assert result.rule.features == ()
+    frame = result.rule.to_semantic_frame(name="secure-labs", source="root-only-test")
+    receipt = WorldTaskExecutor().execute(frame, world)
+    assert receipt.verified
+    assert receipt.answer == ["positive"]
+
+
+def test_relational_rule_depth_cannot_exceed_export_contract():
+    world = sample_world()
+    with pytest.raises(ValueError, match="SymbolicRule contract"):
+        learn_conjunction(
+            world, {"lab-a": True, "lab-b": False, "lab-c": True},
+            max_path_depth=4,
+        )
