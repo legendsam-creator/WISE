@@ -592,6 +592,7 @@ def evaluate(train: tuple[ConlluSentence, ...], dev: tuple[ConlluSentence, ...],
             for key_name, values in sorted(oblique_predicate_marker_totals.items())
         },
         "pp_attachment_diagnostics": dict(sorted(pp_attachment_totals.items())),
+        "pp_attachment_decision_diagnostics": dict(sorted(analyzer.pp_attachment_decision_counts.items())),
         "object_nmod_pair_diagnostics": dict(sorted(object_nmod_pair_totals.items())),
         "nominal_nmod_marker_training_support": {
             "unique_pairs": len(analyzer.nominal_nmod_marker_counts),
