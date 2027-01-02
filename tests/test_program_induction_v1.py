@@ -53,7 +53,7 @@ def test_expression_evaluator_has_no_dynamic_code_execution():
 def test_output_types_are_not_collapsed_by_python_numeric_equality():
     examples = [
         SynthesisExample({"x": 1}, True),
-        SynthesisExample({"x": 2}, False),
+        SynthesisExample({"x": 2}, 1),
     ]
     result = synthesize(examples, max_depth=1)
     assert not result.found
