@@ -1,0 +1,39 @@
+name: WISE-N v1.1 MASSIVE real-language sparse learning
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wise-n-v11-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  massive-sparse-learning:
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    env:
+      PYTHONHASHSEED: "0"
+      WISE_MASSIVE_CACHE: /tmp/wise-massive-cache
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+      - name: Install core dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Run full repository suite
+        run: ulimit -v 2097152; python -m pytest -q
+      - name: Install evaluation-only Parquet reader
+        run: python -m pip install -r requirements-benchmark.txt
+      - name: Run pinned MASSIVE 1.1 benchmark
+        run: ulimit -v 2097152; python -m benchmarks.massive_v11_benchmark
+      - name: Upload measured report
+        uses: actions/upload-artifact@v4
+        with:
+          name: wise-n-v11-massive-real-language-report
+          path: results/massive_v11_report.json
+          if-no-files-found: error

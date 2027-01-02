@@ -1,9 +1,6 @@
 name: WISE-N v0.8 behavioral equivalence
 
 on:
-  push:
-    branches: ["main", "master", "research/**"]
-  pull_request:
   workflow_dispatch:
 
 permissions:

@@ -1,0 +1,503 @@
+from __future__ import annotations
+
+from wise_n.linguistic_analysis_v15 import ConlluSentence, ConlluToken
+from wise_n.linguistic_transfer_v17 import (
+    EnglishLinguisticTransfer,
+    LinguisticTransferAnalysis,
+)
+from wise_n.wordnet_semantics_v15 import (
+    LexicalEntry,
+    LexicalSense,
+    WordNetLexicalGraph,
+    WordNetSynset,
+    WordNetRelation,
+)
+
+
+def _sentence(rows):
+    return ConlluSentence(tuple(
+        ConlluToken(index, form, lemma, upos, feats, head, relation)
+        for index, (form, lemma, upos, feats, head, relation) in enumerate(rows, start=1)
+    ))
+
+
+def _training_sentences():
+    return [
+        _sentence([
+            ("mechanics", "mechanic", "NOUN", "Number=Plur", 2, "nsubj"),
+            ("repair", "repair", "VERB", "VerbForm=Fin", 0, "root"),
+            ("engines", "engine", "NOUN", "Number=Plur", 2, "obj"),
+            ("carefully", "carefully", "ADV", "_", 2, "advmod"),
+        ]),
+        _sentence([
+            ("technicians", "technician", "NOUN", "Number=Plur", 2, "nsubj"),
+            ("inspect", "inspect", "VERB", "VerbForm=Fin", 0, "root"),
+            ("devices", "device", "NOUN", "Number=Plur", 2, "obj"),
+            ("regularly", "regularly", "ADV", "_", 2, "advmod"),
+        ]),
+        _sentence([
+            ("the", "the", "DET", "_", 2, "det"),
+            ("laboratories", "laboratory", "NOUN", "Number=Plur", 3, "nsubj"),
+            ("operate", "operate", "VERB", "VerbForm=Fin", 0, "root"),
+            ("safely", "safely", "ADV", "_", 3, "advmod"),
+        ]),
+    ]
+
+
+def test_transfer_learns_morphology_pos_and_argument_hypotheses():
+    analyzer = EnglishLinguisticTransfer().fit(_training_sentences())
+    result = analyzer.analyze("Mechanics repaired engines with tools.")
+    by_surface = {token.surface.casefold(): token for token in result.tokens}
+    assert by_surface["mechanics"].lemma == "mechanic"
+    assert by_surface["repaired"].upos == "VERB"
+    assert by_surface["engines"].lemma == "engine"
+    relations = {item.relation for item in result.arguments}
+    assert "nsubj" in relations
+    assert "obj" in relations
+    assert result.pos_coverage > 0.5
+    assert any(feature.startswith("arg_nsubj") for feature in result.features)
+    assert result.schema == "WISE.LinguisticTransfer.v1"
+
+
+def test_argument_reasoning_frames_generalize_across_different_nouns():
+    analyzer = EnglishLinguisticTransfer().fit(_training_sentences())
+    first = analyzer.analyze("Mechanics repair engines.")
+    second = analyzer.analyze("Technicians inspect devices.")
+
+    first_features = set(first.features)
+    second_features = set(second.features)
+    assert "reason_frame_nsubj_verb_noun" in first_features
+    assert "reason_frame_obj_verb_noun" in first_features
+    assert "reason_frame_nsubj_verb_noun" in second_features
+    assert "reason_frame_obj_verb_noun" in second_features
+    assert "reason_predicate_repair_nsubj" in first_features
+    assert "reason_predicate_inspect_nsubj" in second_features
+    assert LinguisticTransferAnalysis.feature_family("reason_frame_nsubj_verb_noun") == "argument_reasoning"
+
+
+def test_argument_reasoning_features_are_separately_ablated():
+    analyzer = EnglishLinguisticTransfer().fit(_training_sentences())
+    result = analyzer.analyze("Mechanics repair engines.")
+    assert any(
+        feature.startswith("reason_")
+        for feature in result.features
+    )
+    assert any(feature.startswith("arg_") for feature in result.features)
+    assert LinguisticTransferAnalysis.feature_family("arg_nsubj_repair_engine") == "argument_structure"
+
+
+def test_unseen_domain_words_keep_conservative_unknown_pos_and_surface_lemma():
+    analyzer = EnglishLinguisticTransfer().fit(_training_sentences())
+    result = analyzer.analyze("Microreactors calibrate quantum transponders.")
+    rows = {token.surface: token for token in result.tokens}
+    assert rows["Microreactors"].lemma == "microreactor"
+    assert rows["quantum"].lemma == "quantum"
+    assert rows["calibrate"].upos == "X"
+    assert rows["Microreactors"].upos in {"NOUN", "X"}
+    assert result.text == "Microreactors calibrate quantum transponders."
+
+
+def test_contextual_wordnet_grounding_adds_synonym_and_hypernym_features():
+    graph = WordNetLexicalGraph(
+        version="2026",
+        license="CC BY 4.0",
+        entries=[
+            LexicalEntry("aircraft-n", "aircraft", "n"),
+            LexicalEntry("plane-n", "plane", "n"),
+            LexicalEntry("vehicle-n", "vehicle", "n"),
+        ],
+        senses=[
+            LexicalSense("aircraft-sense", None, "aircraft-n", "aircraft", "n", "aircraft-synset"),
+            LexicalSense("plane-sense", None, "plane-n", "plane", "n", "plane-synset"),
+            LexicalSense("vehicle-sense", None, "vehicle-n", "vehicle", "n", "vehicle-synset"),
+        ],
+        synsets=[
+            WordNetSynset("aircraft-synset", "n", "i1", ("a vehicle that can fly",), (), ("aircraft-n",)),
+            WordNetSynset("plane-synset", "n", "i2", ("an aircraft that flies",), (), ("plane-n",)),
+            WordNetSynset("vehicle-synset", "n", "i3", ("a conveyance used for transport",), (), ("vehicle-n",)),
+        ],
+        relations=[
+            # A single related sense gives a typed, traceable taxonomy edge.
+            WordNetRelation("plane-synset", "vehicle-synset", "hypernym", "synset", "synset")
+        ],
+    )
+    analyzer = EnglishLinguisticTransfer(graph=graph).fit(_training_sentences())
+    result = analyzer.analyze("The plane is a vehicle.")
+    assert any(feature.startswith("wn_sense_plane") for feature in result.features)
+    assert any(feature.startswith("wn_hypernym_vehicle") for feature in result.features)
+
+
+def test_ambiguous_wordnet_senses_do_not_emit_unqualified_synonyms():
+    graph = WordNetLexicalGraph(
+        version="2026",
+        license="CC BY 4.0",
+        entries=[LexicalEntry("bank-n", "bank", "n")],
+        senses=[
+            LexicalSense("bank-finance", None, "bank-n", "bank", "n", "finance"),
+            LexicalSense("bank-river", None, "bank-n", "bank", "n", "river"),
+        ],
+        synsets=[
+            WordNetSynset("finance", "n", "i1", ("financial institution that lends money",), (), ("bank-n",)),
+            WordNetSynset("river", "n", "i2", ("land beside a flowing river",), (), ("bank-n",)),
+        ],
+        relations=[],
+    )
+    analyzer = EnglishLinguisticTransfer(graph=graph).fit(_training_sentences())
+    ambiguous = analyzer.analyze("The bank is nearby.")
+    assert "wn_ambiguous_n_2" in ambiguous.features
+    assert not any(feature.startswith("wn_synonym_") for feature in ambiguous.features)
+
+
+
+def test_argument_hypotheses_connect_to_contextual_wordnet_role_evidence():
+    graph = WordNetLexicalGraph(
+        version="2026",
+        license="CC BY 4.0",
+        entries=[
+            LexicalEntry("teach-v", "teach", "v"),
+            LexicalEntry("teacher-n", "teacher", "n"),
+        ],
+        senses=[
+            LexicalSense("teach-educate", None, "teach-v", "teach", "v", "teach-educate"),
+            LexicalSense("teach-suggest", None, "teach-v", "teach", "v", "teach-suggest"),
+            LexicalSense("teacher-agent", None, "teacher-n", "teacher", "n", "teacher-person"),
+        ],
+        synsets=[
+            WordNetSynset("teach-educate", "v", "i1", ("a teacher instructs a class",), (), ("teach-v",)),
+            WordNetSynset("teach-suggest", "v", "i2", ("to propose an idea",), (), ("teach-v",)),
+            WordNetSynset("teacher-person", "n", "i3", ("a person who teaches students",), (), ("teacher-n",)),
+        ],
+        relations=[
+            WordNetRelation(
+                "teacher-agent", "teach-educate", "agent", "sense", "sense"
+            )
+        ],
+    )
+    training = _training_sentences() + [
+        _sentence([
+            ("teacher", "teacher", "NOUN", "_", 2, "nsubj"),
+            ("teach", "teach", "VERB", "VerbForm=Fin", 0, "root"),
+        ])
+    ]
+    analyzer = EnglishLinguisticTransfer(graph=graph).fit(training)
+    result = analyzer.analyze("Teacher teach.")
+    assert any(feature == "gram_nsubj" for feature in result.features)
+    assert any(feature.startswith("role_candidate_agent") for feature in result.features)
+    assert any(feature.startswith("role_context_grounded_agent") for feature in result.features)
+
+
+def test_argument_reasoning_uses_one_hop_hypernym_for_role_candidates():
+    graph = WordNetLexicalGraph(
+        version="2026",
+        license="CC BY 4.0",
+        entries=[
+            LexicalEntry("teach-v", "teach", "v"),
+            LexicalEntry("teacher-n", "teacher", "n"),
+            LexicalEntry("person-n", "person", "n"),
+        ],
+        senses=[
+            LexicalSense("teach-sense", None, "teach-v", "teach", "v", "teach-synset"),
+            LexicalSense("teacher-sense", None, "teacher-n", "teacher", "n", "teacher-synset"),
+            LexicalSense("person-sense", None, "person-n", "person", "n", "person-synset"),
+        ],
+        synsets=[
+            WordNetSynset("teach-synset", "v", "i1", ("to instruct",), (), ("teach-v",)),
+            WordNetSynset("teacher-synset", "n", "i2", ("a person who teaches",), (), ("teacher-n",)),
+            WordNetSynset("person-synset", "n", "i3", ("a human being",), (), ("person-n",)),
+        ],
+        relations=[
+            WordNetRelation("teacher-synset", "person-synset", "hypernym", "synset", "synset"),
+            WordNetRelation("person-sense", "teach-sense", "agent", "sense", "sense"),
+        ],
+    )
+    training = _training_sentences() + [
+        _sentence([
+            ("teacher", "teacher", "NOUN", "_", 2, "nsubj"),
+            ("teach", "teach", "VERB", "VerbForm=Fin", 0, "root"),
+        ])
+    ]
+    analyzer = EnglishLinguisticTransfer(graph=graph).fit(training)
+    result = analyzer.analyze("Teacher teach.")
+    assert "reason_frame_nsubj_verb_noun" in result.features
+    assert "role_candidate_agent" in result.features
+    assert "reason_role_agent_nsubj_noun" in result.features
+    assert "reason_role_depth_agent_1" in result.features
+    assert "reason_role_context_grounded_agent_nsubj" in result.features
+
+
+def test_training_and_analysis_reject_invalid_inputs():
+    analyzer = EnglishLinguisticTransfer()
+    try:
+        analyzer.analyze(None)
+    except TypeError:
+        pass
+    else:
+        raise AssertionError("non-text analysis input was accepted")
+    try:
+        analyzer.fit([])
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("empty training data was accepted")
+
+
+def test_linguistic_feature_text_is_typed_hashed_and_supports_family_ablation():
+    from hashlib import sha256
+    from wise_n.linguistic_transfer_v17 import (
+        LINGUISTIC_TRANSFER_SCHEMA,
+        LinguisticTransferAnalysis,
+    )
+
+    analysis = LinguisticTransferAnalysis(
+        LINGUISTIC_TRANSFER_SCHEMA,
+        "microreactors calibrate",
+        (),
+        (),
+        (
+            "lemma_microreactor", "morph_plural", "upos_noun",
+            "gram_nsubj", "arg_nsubj_calibrate_microreactor",
+            "wn_sense_microreactor_n", "role_candidate_agent",
+        ),
+        0.5, 1.0, 0.5,
+    )
+    morphology_text = analysis.feature_text({"morphology_pos"})
+    assert morphology_text.startswith("microreactors calibrate ")
+    assert "wisefeat" + sha256(b"morph_plural").hexdigest() in morphology_text
+    assert "gram_nsubj" not in morphology_text
+    assert "wn_sense_microreactor_n" not in morphology_text
+    assert "role_candidate_agent" not in morphology_text
+    all_text = analysis.feature_text()
+    assert "wisefeat" + sha256(b"gram_nsubj").hexdigest() in all_text
+    assert "gram_nsubj" not in all_text
+
+
+
+def test_argument_reasoning_learns_predicate_specific_preposition_attachment():
+    training = _training_sentences() + [
+        _sentence([
+            ("deliver", "deliver", "VERB", "VerbForm=Fin", 0, "root"),
+            ("packages", "package", "NOUN", "Number=Plur", 1, "obj"),
+            ("to", "to", "ADP", "_", 4, "case"),
+            ("clients", "client", "NOUN", "Number=Plur", 1, "obl"),
+        ]),
+        _sentence([
+            ("deliver", "deliver", "VERB", "VerbForm=Fin", 0, "root"),
+            ("parcels", "parcel", "NOUN", "Number=Plur", 1, "obj"),
+            ("to", "to", "ADP", "_", 4, "case"),
+            ("buyers", "buyer", "NOUN", "Number=Plur", 1, "obl"),
+        ]),
+        _sentence([
+            ("store", "store", "VERB", "VerbForm=Fin", 0, "root"),
+            ("supplies", "supply", "NOUN", "Number=Plur", 1, "obj"),
+            ("in", "in", "ADP", "_", 4, "case"),
+            ("cabinets", "cabinet", "NOUN", "Number=Plur", 1, "obl"),
+        ]),
+        _sentence([
+            ("store", "store", "VERB", "VerbForm=Fin", 0, "root"),
+            ("items", "item", "NOUN", "Number=Plur", 1, "obj"),
+            ("in", "in", "ADP", "_", 4, "case"),
+            ("drawers", "drawer", "NOUN", "Number=Plur", 1, "obl"),
+        ]),
+    ]
+    analyzer = EnglishLinguisticTransfer().fit(training)
+
+    positive = analyzer.analyze("Deliver packages to buyers.")
+    learned = [
+        item for item in positive.arguments
+        if item.relation == "obl" and item.marker == "to"
+    ]
+    assert learned
+    assert learned[0].source == "ud_verb_frame_plus_order"
+
+    negative = analyzer.analyze("Deliver packages in cabinets.")
+    unsupported = [
+        item for item in negative.arguments
+        if item.relation == "obl" and item.marker == "in"
+    ]
+    assert unsupported
+    assert learned[0].confidence > unsupported[0].confidence
+    assert analyzer.summary()["learned_verb_oblique_marker_observations"] >= 4
+
+
+
+def test_wordnet_unique_pos_fallback_recovers_unseen_predicate_and_participant():
+    graph = WordNetLexicalGraph(
+        version="2026",
+        license="CC BY 4.0",
+        entries=[
+            LexicalEntry("calibrate-v", "calibrate", "v"),
+            LexicalEntry("transponder-n", "transponder", "n"),
+        ],
+        senses=[
+            LexicalSense("calibrate-sense", None, "calibrate-v", "calibrate", "v", "calibrate-synset"),
+            LexicalSense("transponder-sense", None, "transponder-n", "transponder", "n", "transponder-synset"),
+        ],
+        synsets=[
+            WordNetSynset("calibrate-synset", "v", "i1", ("to adjust an instrument for accuracy",), (), ("calibrate-v",)),
+            WordNetSynset("transponder-synset", "n", "i2", ("a device that receives and transmits signals",), (), ("transponder-n",)),
+        ],
+        relations=[],
+    )
+    analyzer = EnglishLinguisticTransfer(graph=graph).fit(_training_sentences())
+    result = analyzer.analyze("Mechanics calibrate transponder.")
+    by_surface = {token.surface.casefold(): token for token in result.tokens}
+    assert by_surface["calibrate"].upos == "VERB"
+    assert by_surface["transponder"].upos == "NOUN"
+    assert {item.relation for item in result.arguments} >= {"nsubj", "obj"}
+
+
+def test_clause_aware_arguments_do_not_cross_subordinate_clause_boundaries():
+    training = [
+        _sentence([
+            ("technicians", "technician", "NOUN", "Number=Plur", 2, "nsubj"),
+            ("repaired", "repair", "VERB", "Tense=Past|VerbForm=Fin", 0, "root"),
+            ("engines", "engine", "NOUN", "Number=Plur", 2, "obj"),
+        ]),
+        _sentence([
+            ("pilots", "pilot", "NOUN", "Number=Plur", 2, "nsubj"),
+            ("requested", "request", "VERB", "Tense=Past|VerbForm=Fin", 0, "root"),
+            ("service", "service", "NOUN", "Number=Sing", 2, "obj"),
+        ]),
+    ]
+    analyzer = EnglishLinguisticTransfer().fit(training)
+    result = analyzer.analyze(
+        "Technicians repaired engines because pilots requested service."
+    )
+    tokens = {token.index: token.surface.casefold() for token in result.tokens}
+    edges = {
+        (tokens[item.head_index], tokens[item.child_index], item.relation)
+        for item in result.arguments
+    }
+    assert ("repaired", "technicians", "nsubj") in edges
+    assert ("repaired", "engines", "obj") in edges
+    assert ("requested", "pilots", "nsubj") in edges
+    assert ("requested", "service", "obj") in edges
+    assert ("requested", "engines", "nsubj") not in edges
+    assert ("repaired", "pilots", "obj") not in edges
+
+
+def test_clause_aware_coordination_inherits_unexpressed_subject_and_shared_object():
+    training = [
+        _sentence([
+            ("engineers", "engineer", "NOUN", "Number=Plur", 2, "nsubj"),
+            ("repair", "repair", "VERB", "VerbForm=Fin", 0, "root"),
+            ("engines", "engine", "NOUN", "Number=Plur", 2, "obj"),
+            ("and", "and", "CCONJ", "_", 2, "cc"),
+            ("inspect", "inspect", "VERB", "VerbForm=Fin", 2, "conj"),
+            ("sensors", "sensor", "NOUN", "Number=Plur", 5, "obj"),
+        ]),
+        _sentence([
+            ("technicians", "technician", "NOUN", "Number=Plur", 2, "nsubj"),
+            ("repair", "repair", "VERB", "VerbForm=Fin", 0, "root"),
+            ("devices", "device", "NOUN", "Number=Plur", 2, "obj"),
+            ("and", "and", "CCONJ", "_", 2, "cc"),
+            ("inspect", "inspect", "VERB", "VerbForm=Fin", 2, "conj"),
+        ]),
+    ]
+    analyzer = EnglishLinguisticTransfer().fit(training)
+    result = analyzer.analyze("Engineers repair and inspect devices.")
+    by_surface = {token.index: token.surface.casefold() for token in result.tokens}
+    inherited = [
+        item for item in result.arguments
+        if item.source == "clause_coordination_inheritance"
+    ]
+    assert any(
+        by_surface[item.head_index] == "inspect"
+        and by_surface[item.child_index] == "engineers"
+        and item.relation == "nsubj"
+        for item in inherited
+    )
+    assert any(
+        by_surface[item.head_index] == "repair"
+        and by_surface[item.child_index] == "devices"
+        and item.relation == "obj"
+        for item in inherited
+    )
+
+
+def test_wordnet_role_index_reports_sense_and_synset_level_links():
+    graph = WordNetLexicalGraph(
+        version="2026",
+        license="CC BY 4.0",
+        entries=[
+            LexicalEntry("teach-v", "teach", "v"),
+            LexicalEntry("teacher-n", "teacher", "n"),
+        ],
+        senses=[
+            LexicalSense("teach-sense", None, "teach-v", "teach", "v", "teach-synset"),
+            LexicalSense("teacher-sense", None, "teacher-n", "teacher", "n", "teacher-synset"),
+        ],
+        synsets=[
+            WordNetSynset("teach-synset", "v", "i1", ("to instruct",), (), ("teach-v",)),
+            WordNetSynset("teacher-synset", "n", "i2", ("a person who teaches",), (), ("teacher-n",)),
+        ],
+        relations=[
+            WordNetRelation("teach-sense", "teacher-sense", "agent", "sense", "sense"),
+            WordNetRelation("teach-synset", "teacher-synset", "involved_agent", "synset", "synset"),
+        ],
+    )
+    analyzer = EnglishLinguisticTransfer(graph=graph).fit(_training_sentences())
+    index = analyzer._role_relation_index()
+    diagnostics = analyzer._role_index_diagnostics
+    assert diagnostics["recognized_role_edges"] == 2
+    assert diagnostics["usable_verb_participant_links"] == 1
+    assert diagnostics["source_target_level_counts"] == {
+        "sense->sense": 1,
+        "synset->synset": 1,
+    }
+    assert "teach-synset" in index
+    assert "agent" in index["teach-synset"]
+
+
+
+def test_role_matching_uses_three_hypernym_hops_and_disambiguates_a_verb_sense():
+    graph = WordNetLexicalGraph(
+        version="2026",
+        license="CC BY 4.0",
+        entries=[
+            LexicalEntry("repair-v", "repair", "v"),
+            LexicalEntry("mechanic-n", "mechanic", "n"),
+            LexicalEntry("technician-n", "technician", "n"),
+            LexicalEntry("worker-n", "worker", "n"),
+            LexicalEntry("person-n", "person", "n"),
+        ],
+        senses=[
+            LexicalSense("repair-fix", None, "repair-v", "repair", "v", "repair-fix-synset"),
+            LexicalSense("repair-reimburse", None, "repair-v", "repair", "v", "repair-reimburse-synset"),
+            LexicalSense("mechanic-sense", None, "mechanic-n", "mechanic", "n", "mechanic-synset"),
+            LexicalSense("technician-sense", None, "technician-n", "technician", "n", "technician-synset"),
+            LexicalSense("worker-sense", None, "worker-n", "worker", "n", "worker-synset"),
+            LexicalSense("person-sense", None, "person-n", "person", "n", "person-synset"),
+        ],
+        synsets=[
+            WordNetSynset("repair-fix-synset", "v", "i1", ("to mend equipment",), (), ("repair-v",)),
+            WordNetSynset("repair-reimburse-synset", "v", "i2", ("to repay money",), (), ("repair-v",)),
+            WordNetSynset("mechanic-synset", "n", "i3", ("a skilled machine worker",), (), ("mechanic-n",)),
+            WordNetSynset("technician-synset", "n", "i4", ("a skilled technical worker",), (), ("technician-n",)),
+            WordNetSynset("worker-synset", "n", "i5", ("a person who works",), (), ("worker-n",)),
+            WordNetSynset("person-synset", "n", "i6", ("a human being",), (), ("person-n",)),
+        ],
+        relations=[
+            WordNetRelation("mechanic-synset", "technician-synset", "hypernym", "synset", "synset"),
+            WordNetRelation("technician-synset", "worker-synset", "hypernym", "synset", "synset"),
+            WordNetRelation("worker-synset", "person-synset", "hypernym", "synset", "synset"),
+            # OEWN role relations can point from a noun sense to a verb sense.
+            WordNetRelation("person-sense", "repair-fix", "agent", "sense", "sense"),
+        ],
+    )
+    training = _training_sentences() + [
+        _sentence([
+            ("mechanics", "mechanic", "NOUN", "Number=Plur", 2, "nsubj"),
+            ("repair", "repair", "VERB", "VerbForm=Fin", 0, "root"),
+        ])
+    ]
+    analyzer = EnglishLinguisticTransfer(graph=graph).fit(training)
+    result = analyzer.analyze("Mechanics repair.")
+
+    assert "role_candidate_agent" in result.features
+    assert "role_hypernym_generalized_agent_3" in result.features
+    assert "role_relation_disambiguated_agent" in result.features
+    assert "reason_role_relation_disambiguated_agent_nsubj" in result.features
+    diagnostics = analyzer.summary()["semantic_role_matching_diagnostics"]
+    assert diagnostics["role_matches_depth_3"] >= 1
+    assert diagnostics["arguments_with_role_relation_disambiguation"] >= 1

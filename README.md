@@ -228,3 +228,67 @@ The semantic parser is broader than the exact v0.9 lexicon: it accepts human-wri
 The v1.0 gate checks two context-specific senses of bank, new terms taught from a few examples, eight human-authored English instructions, independent evaluator verification, and refusal when evidence is insufficient. The prompts are authored evaluation items, not an independently collected language corpus.
 
 See docs/WISE-N-v1.0-design-and-evaluation.md and docs/WISE-N-v1.0-results.md. No pretrained model, embeddings, external LLM, NumPy, or trainable neural weights are used by this research route. It stores discrete word and context frequency counts.
+
+
+---
+
+# WISE-N v1.2 — unified semantic architecture (initial integration)
+
+The v1.2 research branch introduces a common WISE.SemanticFrame.v1 envelope and a single UnifiedWISE interpretation/execution interface for the existing lexical and symbolic routes.
+
+- TinyLexicalGrounder v0.3, SymbolicGrounder v0.9 and ContextualLexicon v1.0 are exposed through adapters that preserve evidence and provenance.
+- SparseLabelMemory v1.1 is exposed as an utterance/slot classification route. Classification is not promoted to an executable command.
+- The existing WISE.ConceptQuery.v1 remains the executable query payload.
+- WorldTaskExecutor accepts only validated concept-query frames and compares results with the independent reference evaluator.
+- Integration tests exercise varied human-written instructions through the shared interface.
+
+This is an initial integration milestone, not unrestricted natural-language understanding. The v1.1 MASSIVE benchmark remains a separate measured release gate. See docs/WISE-N-unified-architecture-v1.2.md and docs/WISE-N-research-roadmap.md for architecture, boundaries and subsequent research goals.
+
+
+---
+
+# WISE-N v1.3 — end-to-end bounded agent integration
+
+v1.3 connects contextual instruction interpretation, the versioned semantic frame, persistent verified memory, cost-ordered symbolic planning, read-only execution and an independent reference evaluator.
+
+The complete integration gate passed:
+- 102 repository tests under a 2 GiB per-process virtual-memory cap.
+- 400 held-out instructions across 20 parallel benchmark shards.
+- 397 distinct task compositions and zero complete-query training examples.
+- 100% exact semantic interpretation, 100% answer agreement with the independent evaluator, and 100% verified execution.
+- Maximum shard process RSS: 22.12 MiB; mean end-to-end latency: 3.27 ms.
+
+This is compositional generalisation within a fixed vocabulary, controlled grammar and synthetic relational World. It is not unrestricted language understanding, open-domain planning or frontier-level intelligence. A physical 2 GB device test and independent human-authored evaluations remain outstanding.
+
+See docs/WISE-N-v1.3-end-to-end.md and docs/WISE-N-v1.3-results.md.
+
+
+---
+
+# WISE-N v1.4 — unfamiliar concept learning and validated operator discovery
+
+v1.4 adds three research components:
+
+- Boolean semantic frames with explicit AND / OR / NOT groups, bounded planning, stale-plan rejection and independent reference evaluation.
+- Example-driven relational concept induction using unfamiliar graph vocabularies, with separate training, validation and held-out splits.
+- Candidate reasoning-operator discovery from demonstrations and counterexamples. Candidate operators are non-executable until a separate validation certificate passes.
+
+The release gate adds a 400-case, two-domain synthetic compositional benchmark and an independent CLINC150 evaluation. The CLINC150 evaluation withholds the complete `auto_and_commute` and `travel` domains from training and measures both held-out-domain rejection and out-of-scope rejection.
+
+**Important:** CLINC150 measures intent-level classification, not full semantic parsing or task execution. The concept and operator tests are graph-based program-induction experiments using labeled examples, not unsupervised concept discovery. Final performance claims remain pending the full v1.4 Actions report.
+
+See the [v1.4 design](docs/WISE-N-v1.4-generalisation.md) and [inspected results](docs/WISE-N-v1.4-results.md). The v1.4 research branch is [research/v1.4-generalisation-and-logic](https://github.com/legendsam-creator/WISE/tree/research/v1.4-generalisation-and-logic).
+
+## WISE-N v1.5 — linguistic structure and unfamiliar-domain transfer
+
+The v1.5 research branch adds morphology-aware lexical grounding, evidence-labelled lexical relations, a grammar-construction inventory, and a lexical-semantic bridge to the core Open English WordNet 2026 release. The external audits separately measure suffixal morphology, learner-grammar construction coverage, and real WordNet source fidelity/graph integrity. None is a full natural-language understanding benchmark.
+
+The WordNet audit verifies the pinned 2026 XML asset by SHA-256 and does not commit the database. Sense ambiguity is preserved; gloss-overlap ranking is not treated as validated disambiguation. See [the v1.5 linguistic design and evaluation protocol](docs/WISE-N-v1.5-linguistic-analysis.md).
+
+## WISE-N v1.6 research direction — open-domain English
+
+The next research stage is specified in [the v1.6 open-English research plan](docs/WISE-N-v1.6-open-english-research-plan.md). It separates open-domain meaning analysis, contextual word-sense selection, real parsing and evidence-backed etymology. These are planned capabilities, not current validated features. The plan preserves WISE's non-neural default and requires independent evaluation, provenance and abstention before execution.
+
+## WISE-N v1.6-B — SemCor word-sense-selection prototype
+
+The `development` branch now contains an initial non-neural contextual WSD prototype. It compares most-frequent-sense, WordNet gloss overlap and sparse contextual Naive Bayes using document-held-out SemCor annotations aligned to Open English WordNet 2026. Confidence thresholds are selected on the development split, not the held-out test split. The CI job uploads aggregate metrics only; the corpus text is not committed or distributed by WISE. See [the v1.6-B evaluation protocol](docs/WISE-N-v1.6-semcor-wsd.md). This stage does not establish universal or human-level word-sense selection.
