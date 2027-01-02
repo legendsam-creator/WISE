@@ -219,3 +219,11 @@ def test_resolved_lexical_sense_encoding_does_not_need_full_wordnet_graph():
         {"agent": pilot, "alias": aviator}, 1024, seed=3
     )
     assert record.dimension == 1024
+
+
+
+def test_resolved_sense_record_requires_synset_identity():
+    from wise_n.wordnet_semantics_v15 import LexicalSense
+    invalid = LexicalSense("sense-x", None, "entry-x", "x", "n", "")
+    with pytest.raises(ValueError, match="sense.synset_id"):
+        encode_lexical_sense_slot("agent", invalid, 256)
