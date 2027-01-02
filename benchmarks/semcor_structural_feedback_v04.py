@@ -369,12 +369,15 @@ def _document_group_summary(examples, rankings, temperature):
     }
 
 
+_FEEDBACK_WEIGHTS = (0.0, 0.0125, 0.025, 0.05, 0.075, 0.1, 0.15, 0.2, 0.35, 0.5)
+
+
 def _weight_sweep(dev, baseline, index, graph) -> list[dict]:
     """Measure every development-only feedback weight and its ranking impact."""
     if len(dev) != len(baseline):
         raise ValueError("development examples and baseline rankings must align")
     rows = []
-    for weight in (0.0, 0.0125, 0.025, 0.05, 0.075, 0.1, 0.15, 0.2, 0.35, 0.5):
+    for weight in _FEEDBACK_WEIGHTS:
         ranked = _hybrid_predictions(dev, baseline, index, weight=weight)
         temperature = _fit_temperature(dev, ranked)
         metrics = _metrics(dev, ranked, graph, temperature)
