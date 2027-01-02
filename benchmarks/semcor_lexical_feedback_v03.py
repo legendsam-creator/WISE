@@ -241,6 +241,131 @@ def _metrics(examples, rankings, graph, temperature: float) -> dict:
     }
 
 
+def _grouped_metrics(examples, rankings, temperature, key_fn):
+    groups = {}
+    for index, example in enumerate(examples):
+        groups.setdefault(str(key_fn(example)), []).append(index)
+    output = {}
+    for key, indices in sorted(groups.items()):
+        total = len(indices)
+        answered = 0
+        correct = 0
+        reciprocal = 0.0
+        bins = 10
+        counts = [0] * bins
+        confidence_totals = [0.0] * bins
+        correct_totals = [0] * bins
+        for index in indices:
+            example = examples[index]
+            ranked = _temperature_scale(rankings[index], temperature)
+            if not ranked:
+                continue
+            answered += 1
+            top_synset, confidence = ranked[0]
+            is_correct = top_synset == example.gold_synset_id
+            correct += int(is_correct)
+            for rank, (synset_id, _) in enumerate(ranked, start=1):
+                if synset_id == example.gold_synset_id:
+                    reciprocal += 1.0 / rank
+                    break
+            bucket = min(bins - 1, int(confidence * bins))
+            counts[bucket] += 1
+            confidence_totals[bucket] += confidence
+            correct_totals[bucket] += int(is_correct)
+        ece = None
+        if answered:
+            ece = sum(
+                count / answered * abs(
+                    confidence_totals[bucket] / count - correct_totals[bucket] / count
+                )
+                for bucket, count in enumerate(counts) if count
+            )
+        output[key] = {
+            "examples": total,
+            "prediction_coverage": answered / total,
+            "top1_accuracy_all_examples": correct / total,
+            "top1_accuracy_answered": correct / answered if answered else None,
+            "mean_reciprocal_rank_all_examples": reciprocal / total,
+            "expected_calibration_error_answered": ece,
+        }
+    return output
+
+
+def _feedback_disposition_metrics(examples, baseline, index):
+    rows = []
+    engine = LexicalSenseFeedbackEngine()
+    for example, ranked in zip(examples, baseline):
+        if not ranked:
+            continue
+        candidates = tuple(
+            LexicalSenseCandidate(
+                candidate_id=f"{example.lemma}|{example.part_of_speech}|{synset_id}",
+                synset_id=synset_id,
+            )
+            for synset_id, _ in ranked
+        )
+        scores = {
+            candidate.candidate_id: score
+            for candidate, (_, score) in zip(candidates, ranked)
+        }
+        relations = index.relations_for(example, candidates, min_documents=2)
+        result = engine.rerank(
+            f"{example.genre}/{example.document_id}/{example.sentence_id}/{example.token_index}",
+            candidates, scores, relations, weight=0.1,
+        )
+        rows.extend(
+            (item.disposition, item.synset_id == example.gold_synset_id)
+            for item in result.feedback
+        )
+
+    support = [correct for disposition, correct in rows if disposition == "corroborated"]
+    contradiction = [correct for disposition, correct in rows if disposition == "contradicted"]
+    gold_total = sum(correct for _, correct in rows)
+    wrong_total = len(rows) - gold_total
+    return {
+        "candidate_decisions": len(rows),
+        "corroborated": len(support),
+        "support_precision": sum(support) / len(support) if support else None,
+        "support_recall": sum(support) / gold_total if gold_total else None,
+        "contradicted": len(contradiction),
+        "contradiction_precision": (
+            sum(not correct for correct in contradiction) / len(contradiction)
+            if contradiction else None
+        ),
+        "contradiction_recall": (
+            sum(not correct for correct in contradiction) / wrong_total
+            if wrong_total else None
+        ),
+        "conflicted": sum(disposition == "conflicted" for disposition, _ in rows),
+        "unresolved": sum(disposition == "unresolved" for disposition, _ in rows),
+        "interpretation": (
+            "Gold labels are used only to score feedback dispositions after ranking; "
+            "they are never available to the feedback index or reranker."
+        ),
+    }
+
+
+def _document_group_summary(examples, rankings, temperature):
+    grouped = _grouped_metrics(
+        examples, rankings, temperature,
+        lambda example: f"{example.genre}/{example.document_id}",
+    )
+    accuracies = sorted(
+        row["top1_accuracy_all_examples"] for row in grouped.values()
+    )
+    coverages = [row["prediction_coverage"] for row in grouped.values()]
+    if not accuracies:
+        return {"document_groups": 0}
+    return {
+        "document_groups": len(accuracies),
+        "mean_document_accuracy": sum(accuracies) / len(accuracies),
+        "median_document_accuracy": accuracies[len(accuracies) // 2],
+        "p10_document_accuracy": accuracies[int(0.10 * (len(accuracies) - 1))],
+        "p90_document_accuracy": accuracies[int(0.90 * (len(accuracies) - 1))],
+        "mean_document_prediction_coverage": sum(coverages) / len(coverages),
+    }
+
+
 def _select_weight(dev, baseline, index, graph) -> float:
     best = None
     for weight in (0.0, 0.025, 0.05, 0.1, 0.2, 0.35, 0.5, 0.75):
@@ -403,6 +528,20 @@ def evaluate(semcor_root: Path, wordnet_path: Path) -> dict:
         },
         "evaluation": {
             "methods": methods,
+            "feedback_disposition_diagnostics": _feedback_disposition_metrics(
+                splits["test"], test_baseline, index
+            ),
+            "hybrid_by_lemma": _grouped_metrics(
+                splits["test"], test_hybrid, temperatures["hybrid"],
+                lambda example: example.lemma,
+            ),
+            "hybrid_by_genre": _grouped_metrics(
+                splits["test"], test_hybrid, temperatures["hybrid"],
+                lambda example: example.genre,
+            ),
+            "hybrid_document_group_summary": _document_group_summary(
+                splits["test"], test_hybrid, temperatures["hybrid"]
+            ),
             "accuracy_delta_hybrid_minus_baseline": (
                 hybrid_accuracy - baseline_accuracy
                 if hybrid_accuracy is not None and baseline_accuracy is not None else None
