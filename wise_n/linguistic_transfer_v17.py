@@ -1304,7 +1304,6 @@ class EnglishLinguisticTransfer:
                         object_context_nominal is not None
                         and has_recurrent_object_nominal_attachment
                         and not has_strong_predicate_marker_evidence
-                        and not has_corpus_predicate_marker_preference
                         and marker != "by"
                     ):
                         continue
