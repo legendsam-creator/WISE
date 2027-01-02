@@ -7,12 +7,14 @@ on:
       - research/wise-hi-feedback-disposition-analysis-v0.7
       - research/wise-hi-development-disposition-slices-v0.8
       - research/wise-hi-selective-contradiction-gating-v0.9
+      - research/wise-hi-oof-evidence-reliability-v1.0
   pull_request:
     branches:
       - research/wise-hi-lexical-feedback-impl-v0.3
       - research/wise-hi-calibration-aware-feedback-v0.5
       - research/wise-hi-feedback-disposition-analysis-v0.7
       - research/wise-hi-development-disposition-slices-v0.8
+      - research/wise-hi-selective-contradiction-gating-v0.9
     paths:
       - "wise_n/lexical_feedback_v1.py"
       - "wise_n/hybrid_semantic_adapter_v1.py"
@@ -21,6 +23,9 @@ on:
       - "tests/test_semcor_structural_feedback_v04.py"
       - "benchmarks/semcor_selective_feedback_v09.py"
       - "tests/test_semcor_selective_feedback_v09.py"
+      - "wise_n/feedback_reliability_v1.py"
+      - "tests/test_feedback_reliability_v1.py"
+      - "docs/research/WISE-HI-v1.0-out-of-fold-evidence-reliability.md"
       - "tests/test_hybrid_semantic_lexical_feedback_v1.py"
       - ".github/workflows/wise-hi-structural-feedback-v04.yml"
   workflow_dispatch:
