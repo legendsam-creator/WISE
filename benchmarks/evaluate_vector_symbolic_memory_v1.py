@@ -152,7 +152,8 @@ def main() -> int:
     )
     rendered = json.dumps(report, indent=2, sort_keys=True)
     if args.output:
-        args.output.write_text(rendered + "\\n", encoding="utf-8")
+        args.output.write_text(rendered + "
+", encoding="utf-8")
     print(rendered)
     return 0
 
