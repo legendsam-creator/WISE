@@ -418,7 +418,14 @@ def test_that_clause_distinguishes_relative_object_gap_from_content_complement()
         and relative_tokens[item.head_index] == "device"
         and relative_tokens[item.child_index] == "repaired"
         for item in relative.arguments
-    )
+    ), {
+        "tokens": [(item.index, item.surface, item.lemma, item.upos) for item in relative.tokens],
+        "arguments": [
+            (item.head_index, item.child_index, item.relation, item.source, item.marker)
+            for item in relative.arguments
+        ],
+        "frames": dict(analyzer.verb_relation_counts),
+    }
     assert not any(
         item.relation == "ccomp"
         and relative_tokens[item.head_index] == "believe"
