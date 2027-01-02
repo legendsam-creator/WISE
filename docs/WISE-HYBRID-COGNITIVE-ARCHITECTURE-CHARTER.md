@@ -191,3 +191,13 @@ The packed-binary memory now uses bounded top-k selection via `heapq.nsmallest` 
 - Packed vector payload: 512,000 bytes; SQLite file: 655,360 bytes.
 
 These results establish only the behavior of this synthetic retrieval workload. They do not establish semantic representation quality, reasoning accuracy, collision behavior at much larger vocabularies, or Raspberry Pi performance. Dictionary lookup is an exact-key baseline and is not directly comparable to nearest-neighbour retrieval.
+
+
+## 17. Existing-engine execution adapters
+
+The adaptive controller now dispatches three existing WISE engines through read-only adapters:
+- `LogicQueryPlanner` v1.4 for `WISE.LogicQuery.v1`.
+- `QueryPlanner` v1.3 for `WISE.ConceptQuery.v1`.
+- `WorldTaskExecutor` for `WISE.SymbolicRule.v1`.
+
+Each adapter consumes a validated SemanticFrame and a World, computes an answer and an independent reference result, and returns both. The controller accepts an answer only when the adapter's verification flag is true and the answer exactly equals the reference result. It measures actual adapter latency and blocks mismatches. It does not persist memory, reinterpret raw text, or automatically retry another engine after a failed verification. The registry's resource estimates are tied to the World snapshot used to build it; rebuild after world changes. The new adapter integration tests require a fresh full-suite run before promotion.
