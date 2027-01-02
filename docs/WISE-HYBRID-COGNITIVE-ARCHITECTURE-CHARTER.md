@@ -116,7 +116,7 @@ Build vector-symbolic memory, non-neural reasoning/program-induction, relational
 Add active learning, counterexample generation, teacher-assisted annotation with independent validation, distillation and continual learning. Expand natural-language and cross-domain held-out evaluations. Add causal and planning tasks.
 
 ### Phase 4 — Adaptive resource controller
-Route by estimated task difficulty and evidence sufficiency. Bound compute, memory, search and retrieval. Prefetch likely-needed external knowledge. Verify before accepting answers or executing plans.
+Route by estimated task difficulty and evidence sufficiency. Calibrate estimates using measured operation counts, peak memory and latency in persistent aggregate statistics; never treat estimates as measurements or hard runtime limits. Bound compute, memory, search and retrieval. Prefetch likely-needed external knowledge. Verify before accepting answers or executing plans.
 
 ### Phase 5 — Physical deployment gate
 Build an offline ARM64 package. Measure complete-device RAM and WISE peak memory on the actual 2 GiB target. Measure latency, energy, storage I/O, thermal throttling and long-run stability. Run core evaluations offline. Do not claim readiness from hosted CI caps alone.
