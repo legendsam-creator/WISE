@@ -7,11 +7,40 @@ from wise_n.vector_symbolic_memory_v1 import (
     bind,
     bundle,
     encode_record,
+    encode_lexical_sense_record,
+    encode_lexical_sense_slot,
+    encode_sense_record,
+    encode_sense_slot,
     encode_slot,
     permute,
     random_vector,
     similarity,
 )
+from wise_n.wordnet_semantics_v15 import (
+    LexicalEntry, LexicalSense, WordNetLexicalGraph, WordNetSynset,
+)
+
+
+def _tiny_wordnet_graph():
+    return WordNetLexicalGraph(
+        version="test",
+        license="test",
+        entries=(
+            LexicalEntry("entry-pilot", "pilot", "n"),
+            LexicalEntry("entry-aviator", "aviator", "n"),
+            LexicalEntry("entry-bank", "bank", "n"),
+        ),
+        senses=(
+            LexicalSense("sense-pilot", None, "entry-pilot", "pilot", "n", "synset-aviator"),
+            LexicalSense("sense-aviator", None, "entry-aviator", "aviator", "n", "synset-aviator"),
+            LexicalSense("sense-bank", None, "entry-bank", "bank", "n", "synset-bank-finance"),
+        ),
+        synsets=(
+            WordNetSynset("synset-aviator", "n", None, (), (), ("entry-pilot", "entry-aviator")),
+            WordNetSynset("synset-bank-finance", "n", None, (), (), ("entry-bank",)),
+        ),
+        relations=(),
+    )
 
 
 def test_deterministic_random_hypervectors_are_reproducible():
@@ -227,3 +256,29 @@ def test_resolved_sense_record_requires_synset_identity():
     invalid = LexicalSense("sense-x", None, "entry-x", "x", "n", "")
     with pytest.raises(ValueError, match="sense.synset_id"):
         encode_lexical_sense_slot("agent", invalid, 256)
+
+
+
+def test_wordnet_synonyms_share_sense_grounded_hypervectors():
+    graph = _tiny_wordnet_graph()
+    pilot = encode_sense_slot("agent", "sense-pilot", graph, 2048, seed=17)
+    aviator = encode_sense_slot("agent", "sense-aviator", graph, 2048, seed=17)
+    bank = encode_sense_slot("agent", "sense-bank", graph, 2048, seed=17)
+    assert pilot == aviator
+    assert similarity(pilot, aviator) == 1.0
+    assert bank != pilot
+
+
+def test_sense_record_requires_explicit_known_wordnet_senses():
+    graph = _tiny_wordnet_graph()
+    first = encode_sense_record(
+        {"agent": "sense-pilot", "action": "sense-aviator"},
+        graph, 1024, seed=9,
+    )
+    second = encode_sense_record(
+        {"action": "sense-aviator", "agent": "sense-pilot"},
+        graph, 1024, seed=9,
+    )
+    assert first == second
+    with pytest.raises(KeyError, match="unknown WordNet sense"):
+        encode_sense_slot("agent", "missing-sense", graph, 1024)
