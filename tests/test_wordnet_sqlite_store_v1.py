@@ -3,6 +3,7 @@ import gzip
 import pytest
 
 from wise_n.wordnet_sqlite_store_v1 import SQLiteWordNetLexicalStore
+from wise_n.wordnet_semantics_v15 import WordNetLexicalGraph
 
 
 XML = """<?xml version="1.0" encoding="UTF-8"?>
@@ -119,3 +120,22 @@ def test_unknown_sense_returns_no_synonyms_or_relations(tmp_path):
         assert store.sense_by_id("missing") is None
         assert store.synonyms_for_sense("missing") == ()
         assert store.relations_for_sense("missing") == ()
+
+
+
+def test_sqlite_store_matches_in_memory_wordnet_queries(tmp_path):
+    source = _write_xml(tmp_path / "equivalence.xml")
+    graph = WordNetLexicalGraph.from_gwn_lmf(source)
+    with SQLiteWordNetLexicalStore.import_gwn_lmf(
+        source, str(tmp_path / "equivalence.sqlite")
+    ) as store:
+        assert store.senses_for("pilot", "n") == graph.senses_for("pilot", "n")
+        assert store.synonyms_for_sense("sense-pilot") == graph.synonyms_for_sense("sense-pilot")
+        assert store.relations_for_synset("synset-aviator") == graph.relations_for_synset("synset-aviator")
+        assert [
+            (synset.synset_id, depth)
+            for synset, depth in store.related_synsets("sense-pilot", max_hops=2)
+        ] == [
+            (synset.synset_id, depth)
+            for synset, depth in graph.related_synsets("sense-pilot", max_hops=2)
+        ]
