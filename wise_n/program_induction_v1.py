@@ -218,6 +218,19 @@ class CEGISResult:
     reason: str
 
 
+def _validate_synthesis_example(example: SynthesisExample) -> None:
+    if not isinstance(example, SynthesisExample):
+        raise TypeError("examples must be SynthesisExample instances")
+    if not isinstance(example.inputs, Mapping):
+        raise TypeError("each example inputs value must be a mapping")
+    if any(not isinstance(name, str) or not name for name in example.inputs):
+        raise ValueError("input names must be non-empty strings")
+    if any(not _is_hashable_scalar(value) for value in example.inputs.values()):
+        raise TypeError("input values must be finite hashable scalars")
+    if not _is_hashable_scalar(example.output):
+        raise TypeError("outputs must be hashable scalar values")
+
+
 def _input_key(inputs: Mapping[str, Scalar]) -> tuple[tuple[str, str, Scalar], ...]:
     return tuple(sorted(
         (name, type(value).__name__, value) for name, value in inputs.items()
@@ -250,8 +263,11 @@ def synthesize_with_counterexamples(
             or max_total_candidates < 1):
         raise ValueError("max_total_candidates must be a positive integer")
     current = list(examples)
-    seen_inputs = {_input_key(example.inputs) for example in current
-                   if isinstance(example, SynthesisExample)}
+    if not current:
+        raise ValueError("at least one synthesis example is required")
+    for example in current:
+        _validate_synthesis_example(example)
+    seen_inputs = {_input_key(example.inputs) for example in current}
     counterexamples: list[SynthesisExample] = []
     explored_total = 0
     any_truncated = False
@@ -288,8 +304,7 @@ def synthesize_with_counterexamples(
         if not isinstance(counterexample, SynthesisExample):
             raise TypeError("verifier must return SynthesisExample or None")
         # Validate the new example before using it to constrain the next search.
-        _signature(Expression("input", value=next(iter(counterexample.inputs), "")),
-                   (counterexample,))
+        _validate_synthesis_example(counterexample)
         key = _input_key(counterexample.inputs)
         if key in seen_inputs:
             raise ValueError("verifier returned an input already present in the example set")
