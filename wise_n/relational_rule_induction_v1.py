@@ -1,9 +1,9 @@
 """Bounded inductive relational rule learning over WISE Worlds.
 
-Learns minimal conjunctions of existential path/attribute predicates from
-labelled node examples. This is a non-neural ILP-style baseline, not natural
-language understanding. Candidate rules are hypotheses and require held-out
-validation before promotion.
+Learns minimal conjunctions of existential, typed path predicates from labelled
+node examples. Every path step retains its relation, target type and target
+attribute, matching WISE SymbolicRule path semantics. This is a non-neural ILP
+baseline, not natural-language understanding.
 """
 from __future__ import annotations
 
@@ -14,42 +14,69 @@ from typing import Mapping
 from .world import World
 
 
-def _world_index(world: World):
-    by_id = {node.node_id: node for node in world.nodes}
-    adjacency: dict[str, dict[str, set[str]]] = {}
-    for edge in world.edges:
-        adjacency.setdefault(edge.source, {}).setdefault(edge.relation, set()).add(edge.target)
-    return by_id, adjacency
-
-
-def _matches_index(feature: "RelationalFeature", node_id: str, by_id, adjacency) -> bool:
-    if node_id not in by_id:
-        return False
-    frontier = {node_id}
-    for relation in feature.path:
-        next_frontier = set()
-        for current in frontier:
-            next_frontier.update(adjacency.get(current, {}).get(relation, ()))
-        frontier = next_frontier
-        if not frontier:
-            return False
-    return any(
-        (target := by_id.get(candidate)) is not None
-        and target.kind == feature.target_type
-        and feature.target_attribute in target.attributes
-        for candidate in frontier
-    )
+def _nonempty(value: str, field: str) -> None:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{field} must be a non-empty string")
 
 
 @dataclass(frozen=True, order=True)
 class RelationalFeature:
-    path: tuple[str, ...]
-    target_type: str
-    target_attribute: str
+    # Each step is (relation, target_type, target_attribute), matching the
+    # typed path representation used by WISE.SymbolicRule.v1.
+    path: tuple[tuple[str, str, str], ...]
+    target_type: str = ""
+    target_attribute: str = ""
 
-    def matches(self, world: World, node_id: str) -> bool:
-        by_id, adjacency = _world_index(world)
-        return _matches_index(self, node_id, by_id, adjacency)
+    def __post_init__(self) -> None:
+        if not isinstance(self.path, tuple):
+            raise TypeError("feature path must be a tuple")
+        if not self.path:
+            _nonempty(self.target_type, "root feature target_type")
+            _nonempty(self.target_attribute, "root feature target_attribute")
+        else:
+            if self.target_type or self.target_attribute:
+                raise ValueError("non-empty path features store type and attribute on each path step")
+            for step in self.path:
+                if not isinstance(step, tuple) or len(step) != 3:
+                    raise ValueError("each path step must be a (relation, target_type, target_attribute) tuple")
+                for field, value in zip(("relation", "target_type", "target_attribute"), step):
+                    _nonempty(value, f"path step {field}")
+
+
+def _world_index(world: World):
+    by_id = {node.node_id: node for node in world.nodes}
+    adjacency: dict[str, list[tuple[str, str]]] = {}
+    for edge in world.edges:
+        adjacency.setdefault(edge.source, []).append((edge.relation, edge.target))
+    return by_id, adjacency
+
+
+def _matches_index(feature: RelationalFeature, node_id: str, by_id, adjacency) -> bool:
+    root = by_id.get(node_id)
+    if root is None:
+        return False
+    if not feature.path:
+        return (
+            root.kind == feature.target_type
+            and feature.target_attribute in root.attributes
+        )
+    frontier = {node_id}
+    for relation, target_type, target_attribute in feature.path:
+        next_frontier = set()
+        for current in frontier:
+            for edge_relation, target_id in adjacency.get(current, ()):
+                target = by_id.get(target_id)
+                if (
+                    edge_relation == relation
+                    and target is not None
+                    and target.kind == target_type
+                    and target_attribute in target.attributes
+                ):
+                    next_frontier.add(target_id)
+        frontier = next_frontier
+        if not frontier:
+            return False
+    return bool(frontier)
 
 
 @dataclass(frozen=True)
@@ -90,23 +117,23 @@ def _validate_world(world: World) -> dict[str, object]:
 
 
 def _observed_paths(world: World, max_depth: int, max_features: int):
-    adjacency: dict[str, list[tuple[str, str]]] = {}
-    for edge in world.edges:
-        adjacency.setdefault(edge.source, []).append((edge.relation, edge.target))
-    paths: set[tuple[str, ...]] = {()}
+    by_id, adjacency = _world_index(world)
+    paths: set[tuple[tuple[str, str, str], ...]] = {()}
     frontier = {(node.node_id, ()) for node in world.nodes}
     state_budget = max_features * 10
     visited_states = 0
     for _ in range(max_depth):
         next_frontier = set()
         for node_id, path in frontier:
-            for relation, target in adjacency.get(node_id, ()):
-                next_path = path + (relation,)
-                paths.add(next_path)
-                next_frontier.add((target, next_path))
-                visited_states += 1
-                if len(paths) > max_features or visited_states > state_budget:
-                    return None
+            for relation, target_id in adjacency.get(node_id, ()):
+                target = by_id[target_id]
+                for attribute in target.attributes:
+                    next_path = path + ((relation, target.kind, attribute),)
+                    paths.add(next_path)
+                    next_frontier.add((target_id, next_path))
+                    visited_states += 1
+                    if len(paths) > max_features or visited_states > state_budget:
+                        return None
         frontier = next_frontier
     return tuple(sorted(paths))
 
@@ -121,8 +148,8 @@ def learn_conjunction(
 ) -> RuleLearningResult:
     """Find a smallest conjunction that covers positives and rejects negatives.
 
-    Only path/attribute predicates observed in the supplied World are
-    considered. The search is deterministic, finite and explicitly bounded.
+    Only typed relation paths observed in the supplied World are considered.
+    Search is deterministic, finite and explicitly bounded.
     """
     by_id = _validate_world(world)
     if not isinstance(labels, Mapping) or not labels:
@@ -146,33 +173,41 @@ def learn_conjunction(
     if paths is None:
         return RuleLearningResult(
             "truncated", None, 0, 0, True,
-            "observed path vocabulary exceeded max_features",
+            "observed typed path vocabulary or traversal-state budget exceeded",
         )
-    target_types = sorted({node.kind for node in world.nodes})
-    target_attributes = sorted({
+
+    root_types = sorted({node.kind for node in world.nodes})
+    root_attributes = sorted({
         attribute for node in world.nodes for attribute in node.attributes
     })
     features = []
     explored = 0
     for path in paths:
-        for target_type in target_types:
-            for attribute in target_attributes:
-                if explored >= max_candidates:
-                    return RuleLearningResult(
-                        "truncated", None, explored, len(features), True,
-                        "feature evaluation exceeded max_candidates",
-                    )
-                explored += 1
-                feature = RelationalFeature(path, target_type, attribute)
-                if all(_matches_index(feature, node_id, by_id, adjacency)
-                       for node_id in positives):
-                    excluded = tuple(
-                        node_id for node_id in negatives
-                        if not _matches_index(feature, node_id, by_id, adjacency)
-                    )
-                    if excluded:
-                        features.append((feature, frozenset(excluded)))
-    # Keep the lexicographically first feature for each identical exclusion set.
+        if not path:
+            candidates = (
+                RelationalFeature((), root_type, attribute)
+                for root_type in root_types for attribute in root_attributes
+            )
+        else:
+            candidates = (RelationalFeature(path),)
+        for feature in candidates:
+            if explored >= max_candidates:
+                return RuleLearningResult(
+                    "truncated", None, explored, len(features), True,
+                    "feature evaluation exceeded max_candidates",
+                )
+            explored += 1
+            if all(_matches_index(feature, node_id, by_id, adjacency)
+                   for node_id in positives):
+                excluded = frozenset(
+                    node_id for node_id in negatives
+                    if not _matches_index(feature, node_id, by_id, adjacency)
+                )
+                if excluded:
+                    features.append((feature, excluded))
+
+    # One representative per identical negative-exclusion signature suffices:
+    # all retained features already cover every positive example.
     by_exclusion = {}
     for feature, excluded in sorted(features, key=lambda item: item[0]):
         by_exclusion.setdefault(excluded, feature)
@@ -183,7 +218,7 @@ def learn_conjunction(
     if not candidates:
         return RuleLearningResult(
             "no_solution", None, explored, 0, False,
-            "no single observed predicate separates any negative example while covering all positives",
+            "no observed typed predicate separates any negative while covering all positives",
         )
 
     all_negatives = frozenset(negatives)
@@ -201,9 +236,9 @@ def learn_conjunction(
                 rule = LearnedConjunction(tuple(candidates[index][0] for index in indices))
                 return RuleLearningResult(
                     "found", rule, explored + search_explored, len(candidates), False,
-                    "smallest observed-predicate conjunction separates supplied examples",
+                    "smallest observed typed-predicate conjunction separates supplied examples",
                 )
     return RuleLearningResult(
         "no_solution", None, explored + search_explored, len(candidates), False,
-        "no conjunction in the observed predicate vocabulary separates the examples",
+        "no conjunction in the observed typed-predicate vocabulary separates the examples",
     )
