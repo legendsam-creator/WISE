@@ -236,9 +236,36 @@ class GrammarChartParser:
 
     def fit(self, sentences: Sequence[object], allowed_split: str = "train"):
         if not sentences: raise ValueError("training sentences required")
+        # Validate the complete input split before changing fitted state. A
+        # failed refit must not destroy a previously usable grammar.
         for sentence in sentences:
             if getattr(sentence, "split", allowed_split) != allowed_split:
                 raise ValueError("non-training document passed to grammar induction")
+
+        # fit() is replacement training, not implicit incremental training.
+        # Reusing an instance must produce the same model as a fresh instance.
+        self.counts = Counter()
+        self.lhs_counts = Counter()
+        self.lexicon = defaultdict(Counter)
+        self.pos_counts = Counter()
+        self.documents = set()
+        self.rules = ()
+        self.binary = {}
+        self.binary_by_left = {}
+        self.binary_by_right = {}
+        self.unary = {}
+        self.start_counts = Counter()
+        self.start_total = 0
+        self.start_pos_counts = Counter()
+        self.rootless_training_sentences = 0
+        self.multi_root_training_sentences = 0
+        self.start_rules = ()
+        self.start_by_symbol = {}
+        self.reachable_symbols = frozenset()
+        self.reachable_rule_ids = frozenset()
+        self.fitted = False
+
+        for sentence in sentences:
             doc = str(getattr(sentence, "document_id", ""))
             if doc: self.documents.add(doc)
             words, tags = tuple(sentence.tokens), tuple(upos(x) for x in sentence.pos)
@@ -481,24 +508,41 @@ class GrammarChartParser:
             return True
 
         def unary_close(start, end):
-            changed, rounds = True, 0
-            while changed and rounds < 32 and not budget_exhausted:
-                changed, rounds = False, rounds + 1
-                snapshot = [(sym, tuple(vals))
-                            for sym, vals in chart[(start, end)].items()]
-                for child_sym, vals in snapshot:
-                    for rule in self.unary.get(child_sym, ()):
-                        for child in vals:
-                            item = Alternative(
-                                new_id("a"), rule.lhs, start, end,
-                                child.score + self.grammar_weight * math.log(max(rule.probability, 1e-12)),
-                                rule.rule_id, left_id=child.alternative_id,
-                                pos_tag=child.pos_tag,
-                                left=child, head_index=child.head_index,
-                            )
-                            changed = add(item) or changed
-                            if budget_exhausted:
-                                return
+            # Worklist closure has no arbitrary depth limit. Prevent unary
+            # cycles per derivation path: a same-span symbol may not recur in
+            # its own unary ancestry. This retains arbitrarily deep acyclic
+            # chains while guaranteeing termination for cyclic grammars.
+            pending = deque(chart[(start, end)].keys())
+            queued = set(pending)
+            while pending and not budget_exhausted:
+                child_sym = pending.popleft()
+                queued.discard(child_sym)
+                values = tuple(chart[(start, end)].get(child_sym, ()))
+                for rule in self.unary.get(child_sym, ()):
+                    for child in values:
+                        ancestor = child
+                        cyclic = False
+                        while (ancestor is not None
+                               and ancestor.start == start
+                               and ancestor.end == end):
+                            if ancestor.symbol == rule.lhs:
+                                cyclic = True
+                                break
+                            ancestor = ancestor.left
+                        if cyclic:
+                            continue
+                        item = Alternative(
+                            new_id("a"), rule.lhs, start, end,
+                            child.score + self.grammar_weight * math.log(max(rule.probability, 1e-12)),
+                            rule.rule_id, left_id=child.alternative_id,
+                            pos_tag=child.pos_tag,
+                            left=child, head_index=child.head_index,
+                        )
+                        if add(item) and rule.lhs not in queued:
+                            pending.append(rule.lhs)
+                            queued.add(rule.lhs)
+                        if budget_exhausted:
+                            return
 
         for i, word in enumerate(words):
             candidates = (tuple(pos_candidates[i]) if pos_candidates is not None

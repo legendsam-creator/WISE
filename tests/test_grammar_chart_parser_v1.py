@@ -475,3 +475,51 @@ def test_research_defaults_do_not_apply_deployment_search_caps():
     assert parser.max_tokens is None
     assert summary["max_tokens"] is None
     assert summary["research_search_unbounded"] is True
+
+
+
+def test_refitting_replaces_all_learned_grammar_state():
+    first, second = _training()
+    parser = GrammarChartParser().fit([first])
+    parser.fit([second])
+    fresh = GrammarChartParser().fit([second])
+
+    assert parser.summary() == fresh.summary()
+    assert parser.lexicon == fresh.lexicon
+    assert parser.counts == fresh.counts
+    assert parser.documents == fresh.documents
+
+
+def test_unary_closure_supports_chains_deeper_than_32_and_blocks_cycles():
+    from wise_n.grammar_chart_parser_v1 import Rule
+
+    target = "FRAG_NP|ROOT_NOUN"
+    parser = GrammarChartParser().fit([
+        _sentence("noun-root", ["silence"], ["NOUN"], [-1], ["root"])
+    ])
+
+    # Forty-two unary transitions prove closure is not silently capped at 32.
+    chain = ["NOUN"] + [f"U{i}" for i in range(42)] + [target]
+    unary = {}
+    for index, (source, lhs) in enumerate(zip(chain, chain[1:])):
+        unary.setdefault(source, []).append(
+            Rule(f"deep-{index}", lhs, (source,), 1, 1.0)
+        )
+
+    # Add a cycle on a separate branch. The valid route to target must remain.
+    unary.setdefault("NOUN", []).append(
+        Rule("cycle-enter", "CYCLE_A", ("NOUN",), 1, 1.0)
+    )
+    unary.setdefault("CYCLE_A", []).append(
+        Rule("cycle-forward", "CYCLE_B", ("CYCLE_A",), 1, 1.0)
+    )
+    unary.setdefault("CYCLE_B", []).extend([
+        Rule("cycle-back", "CYCLE_A", ("CYCLE_B",), 1, 1.0),
+        Rule("cycle-exit", target, ("CYCLE_B",), 1, 1.0),
+    ])
+    parser.unary = {key: tuple(value) for key, value in unary.items()}
+
+    forest = parser.parse(["silence"])
+    assert forest.complete
+    assert any(item.symbol == target for item in forest.alternatives)
+    assert len(forest.alternatives) < 100
