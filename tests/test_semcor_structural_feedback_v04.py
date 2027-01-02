@@ -123,7 +123,7 @@ def test_weight_sweep_reports_top1_and_full_ranking_changes(monkeypatch):
         "top1_accuracy_all_examples": 0.5,
         "mean_reciprocal_rank_all_examples": 0.75,
     })
-    monkeypatch.setattr(benchmark, "_weight_values", (0.0, 0.1), raising=False)
+    monkeypatch.setattr(benchmark, "_FEEDBACK_WEIGHTS", (0.0, 0.1))
     rows = benchmark._weight_sweep(examples, baseline, object(), object())
     assert rows[0]["top1_changed_examples"] == 0
     assert rows[1]["top1_changed_examples"] == 1
