@@ -1358,7 +1358,7 @@ def test_adjective_led_unknown_x_can_head_a_bounded_pp():
         ("cameras", "camera", "NOUN", "Number=Plur", 2, "obl"),
     ])
     analyzer = EnglishLinguisticTransfer().fit([nominal_oblique] * 12)
-    result = analyzer.analyze("Researchers moved with advanced zorbax.")
+    result = analyzer.analyze("Researchers moved with new zorbax.")
     target = next(token for token in result.tokens if token.surface == "zorbax")
     assert target.upos == "X"
     assert any(
