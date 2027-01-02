@@ -275,6 +275,29 @@ def _score_sentence(
                     pp_attachment_diagnostics["missed_marker_attached_to_other_child"] += 1
                 else:
                     pp_attachment_diagnostics["missed_marker_recognized_no_edge"] += 1
+                    marker_index = marker_predicted_indices[0]
+                    nominal_candidates = []
+                    for candidate_index in range(marker_index + 1, len(predicted.tokens)):
+                        candidate = predicted.tokens[candidate_index]
+                        if candidate.upos in {"PUNCT", "CCONJ", "SCONJ", "ADP", "VERB"}:
+                            break
+                        if candidate.upos in {"NOUN", "PROPN", "PRON"}:
+                            nominal_candidates.append(candidate_index)
+                    if not nominal_candidates:
+                        pp_attachment_diagnostics["missed_marker_no_nominal_target"] += 1
+                    else:
+                        selected_target = nominal_candidates[-1]
+                        selected_gold = predicted_to_gold.get(selected_target)
+                        if selected_gold == child:
+                            pp_attachment_diagnostics["missed_target_selected_but_no_edge"] += 1
+                        elif child in {
+                            predicted_to_gold[index]
+                            for index in nominal_candidates
+                            if index in predicted_to_gold
+                        }:
+                            pp_attachment_diagnostics["missed_gold_child_not_selected_by_target_rule"] += 1
+                        else:
+                            pp_attachment_diagnostics["missed_gold_child_not_in_candidate_span"] += 1
     for child, details in gold_pp_attachment_by_child.items():
         if details["relation"] == "nmod":
             pp_attachment_diagnostics["gold_nominal_modifier"] += 1
