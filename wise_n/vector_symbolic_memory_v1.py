@@ -12,6 +12,8 @@ import sqlite3
 from dataclasses import dataclass
 from typing import Iterable, Mapping
 
+from .wordnet_semantics_v15 import WordNetLexicalGraph
+
 
 @dataclass(frozen=True)
 class BinaryVector:
@@ -165,6 +167,49 @@ def encode_record(fields: Mapping[str, str], dimension: int = 8192,
     slots = [
         encode_slot(role, value, dimension=dimension, seed=seed)
         for role, value in sorted(fields.items())
+    ]
+    return bundle(slots, tie_seed=seed)
+
+
+
+def encode_sense_slot(
+    role: str,
+    sense_id: str,
+    lexical_graph: WordNetLexicalGraph,
+    dimension: int = 8192,
+    seed: int = 0,
+) -> BinaryVector:
+    """Bind a role to an evidence-backed WordNet synset identity.
+
+    Lexical synonyms resolving to the same synset share a concept vector;
+    distinct senses remain distinct. The function does not perform WSD: callers
+    must supply a validated sense ID and preserve alternative senses upstream.
+    """
+    if not isinstance(lexical_graph, WordNetLexicalGraph):
+        raise TypeError("lexical_graph must be a WordNetLexicalGraph")
+    sense = lexical_graph.senses.get(sense_id)
+    if sense is None:
+        raise KeyError(f"unknown WordNet sense ID: {sense_id!r}")
+    if sense.synset_id not in lexical_graph.synsets:
+        raise ValueError("WordNet sense references a missing synset")
+    return encode_slot(
+        role, "wordnet-synset:" + sense.synset_id,
+        dimension=dimension, seed=seed,
+    )
+
+
+def encode_sense_record(
+    fields: Mapping[str, str],
+    lexical_graph: WordNetLexicalGraph,
+    dimension: int = 8192,
+    seed: int = 0,
+) -> BinaryVector:
+    """Bundle role/sense associations after explicit contextual WSD selection."""
+    if not fields:
+        raise ValueError("sense record must contain at least one field")
+    slots = [
+        encode_sense_slot(role, sense_id, lexical_graph, dimension, seed)
+        for role, sense_id in sorted(fields.items())
     ]
     return bundle(slots, tie_seed=seed)
 
