@@ -12,7 +12,8 @@ import sqlite3
 from dataclasses import dataclass
 from typing import Any
 
-from .adaptive_reasoning_controller_v1 import CostEstimate
+from .adaptive_reasoning_controller_v1 import CostEstimate, ExecutionDecision, task_complexity
+from .semantic_ir import SemanticFrame
 
 
 @dataclass(frozen=True)
@@ -178,6 +179,30 @@ class SQLiteEngineCostModel:
             operations=math.ceil(stats.mean_operations * self.safety_factor),
             memory_bytes=math.ceil(stats.mean_memory_bytes * self.safety_factor),
             latency_ms=latency_upper * self.safety_factor,
+        )
+
+    def observe_execution(
+        self,
+        frame: SemanticFrame,
+        decision: ExecutionDecision,
+        *,
+        operations: int,
+        memory_bytes: int,
+    ) -> CostModelStats:
+        """Record measured resource telemetry for a completed adapter execution."""
+        if not isinstance(frame, SemanticFrame):
+            raise TypeError("frame must be a SemanticFrame")
+        if not isinstance(decision, ExecutionDecision):
+            raise TypeError("decision must be an ExecutionDecision")
+        if not decision.engine_name or decision.actual_latency_ms is None:
+            raise ValueError("decision must contain a completed engine execution")
+        return self.observe(
+            decision.engine_name,
+            frame.task_schema,
+            task_complexity(frame),
+            operations=operations,
+            memory_bytes=memory_bytes,
+            latency_ms=decision.actual_latency_ms,
         )
 
     def close(self) -> None:
