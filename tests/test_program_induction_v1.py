@@ -1,4 +1,4 @@
-from wise_n.program_induction_v1 import Expression, SynthesisExample, synthesize
+from wise_n.program_induction_v1 import (\n    Expression, SynthesisExample, synthesize, synthesize_with_counterexamples,\n)
 
 
 def test_synthesizes_identity_from_multiple_examples():
@@ -72,3 +72,65 @@ def test_rejects_non_scalar_constants():
     import pytest
     with pytest.raises(TypeError, match="constants must be hashable scalar"):
         synthesize([SynthesisExample({"x": 1}, 2)], constants=([1],))
+
+
+
+def test_cegis_adds_counterexample_then_verifies_candidate():
+    examples = [
+        SynthesisExample({"x": 1}, 2),
+        SynthesisExample({"x": 2}, 3),
+    ]
+    calls = []
+
+    def verifier(candidate):
+        calls.append(candidate)
+        if len(calls) == 1:
+            return SynthesisExample({"x": 10}, 11)
+        assert candidate.evaluate({"x": 20}) == 21
+        return None
+
+    result = synthesize_with_counterexamples(examples, verifier, max_depth=1)
+    assert result.verified
+    assert result.solution is not None
+    assert len(result.counterexamples) == 1
+    assert result.counterexamples[0].inputs == {"x": 10}
+    assert result.rounds == 2
+
+
+def test_cegis_reports_unverified_when_round_limit_is_reached():
+    examples = [SynthesisExample({"x": 1}, 2), SynthesisExample({"x": 2}, 3)]
+    result = synthesize_with_counterexamples(
+        examples,
+        lambda candidate: SynthesisExample({"x": 10}, 11),
+        max_depth=1,
+        max_rounds=0,
+    )
+    assert not result.verified
+    assert result.solution is None
+    assert result.reason == "maximum counterexample rounds reached"
+
+
+def test_cegis_rejects_repeated_counterexample_inputs():
+    examples = [SynthesisExample({"x": 1}, 2), SynthesisExample({"x": 2}, 3)]
+    with pytest.raises(ValueError, match="already present"):
+        synthesize_with_counterexamples(
+            examples,
+            lambda candidate: SynthesisExample({"x": 1}, 2),
+            max_depth=1,
+        )
+
+
+def test_cegis_rejects_invalid_verifier_results():
+    examples = [SynthesisExample({"x": 1}, 2), SynthesisExample({"x": 2}, 3)]
+    with pytest.raises(TypeError, match="SynthesisExample or None"):
+        synthesize_with_counterexamples(examples, lambda candidate: {"x": 3}, max_depth=1)
+
+
+def test_cegis_rejects_invalid_counterexample_values():
+    examples = [SynthesisExample({"x": 1}, 2), SynthesisExample({"x": 2}, 3)]
+    with pytest.raises(TypeError, match="finite hashable scalars"):
+        synthesize_with_counterexamples(
+            examples,
+            lambda candidate: SynthesisExample({"x": []}, 4),
+            max_depth=1,
+        )
