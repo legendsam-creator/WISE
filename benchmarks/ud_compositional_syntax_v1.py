@@ -94,7 +94,8 @@ def _token_alignment(gold: ConlluSentence, predicted) -> tuple[dict[int, int], s
 
 
 def _score_sentence(
-    gold: ConlluSentence, predicted, predicted_to_gold: dict[int, int] | None = None
+    gold: ConlluSentence, predicted, predicted_to_gold: dict[int, int] | None = None,
+    analyzer: EnglishLinguisticTransfer | None = None,
 ) -> dict:
     """Score exact dependency arcs after conservative one-to-one token alignment."""
     if predicted_to_gold is None:
@@ -131,6 +132,8 @@ def _score_sentence(
                 "relation": token.deprel,
                 "governor_pos": governor_pos,
                 "marker": marker,
+                "head_lemma": gold.tokens[head_position].lemma.casefold(),
+                "head_relation": gold.tokens[head_position].deprel.split(":", 1)[0],
             }
             gold_pp_marker_attachment[marker][f"{governor_pos}:{token.deprel}"] += 1
         if token.deprel not in TARGET_RELATIONS:
@@ -170,7 +173,20 @@ def _score_sentence(
             )
 
     pp_attachment_diagnostics = Counter()
+    object_nmod_pair_diagnostics = Counter()
     pp_marker_attachment_diagnostics: dict[str, Counter] = defaultdict(Counter)
+    if analyzer is not None:
+        for details in gold_pp_attachment_by_child.values():
+            if details["relation"] != "nmod" or details["head_relation"] != "obj":
+                continue
+            support = analyzer.object_nmod_marker_counts.get(
+                (details["head_lemma"], details["marker"]), 0
+            )
+            bucket = (
+                "0" if support == 0 else "1" if support == 1
+                else "2-4" if support <= 4 else "5-9" if support <= 9 else "10+"
+            )
+            object_nmod_pair_diagnostics[f"gold_object_nmod_pair_support_{bucket}"] += 1
     gold_verb_obliques = {
         child: details for child, details in gold_pp_attachment_by_child.items()
         if details["governor_pos"] == "VERB"
@@ -190,6 +206,20 @@ def _score_sentence(
         elif gold_attachment["relation"] == "nmod":
             pp_attachment_diagnostics["predicted_on_gold_nmod"] += 1
             pp_marker_attachment_diagnostics[marker]["predicted_on_gold_nmod"] += 1
+            if (
+                analyzer is not None
+                and gold_attachment["head_relation"] == "obj"
+            ):
+                support = analyzer.object_nmod_marker_counts.get(
+                    (gold_attachment["head_lemma"], gold_attachment["marker"]), 0
+                )
+                bucket = (
+                    "0" if support == 0 else "1" if support == 1
+                    else "2-4" if support <= 4 else "5-9" if support <= 9 else "10+"
+                )
+                object_nmod_pair_diagnostics[
+                    f"predicted_false_positive_on_object_nmod_pair_support_{bucket}"
+                ] += 1
         elif (
             gold_attachment["governor_pos"] == "VERB"
             and gold_attachment["relation"] in {"obl", "obl:agent"}
@@ -254,6 +284,7 @@ def _score_sentence(
         "by_oblique_marker": by_oblique_marker,
         "by_oblique_predicate_marker": by_oblique_predicate_marker,
         "pp_attachment_diagnostics": dict(pp_attachment_diagnostics),
+        "object_nmod_pair_diagnostics": dict(object_nmod_pair_diagnostics),
         "pp_marker_attachment_diagnostics": {
             marker: dict(values)
             for marker, values in sorted(pp_marker_attachment_diagnostics.items())
@@ -298,6 +329,7 @@ def evaluate(train: tuple[ConlluSentence, ...], dev: tuple[ConlluSentence, ...],
     oblique_marker_totals: dict[str, Counter] = defaultdict(Counter)
     oblique_predicate_marker_totals: dict[str, Counter] = defaultdict(Counter)
     pp_attachment_totals = Counter()
+    object_nmod_pair_totals = Counter()
     pp_marker_attachment_totals: dict[str, Counter] = defaultdict(Counter)
     confidence_bins = Counter()
     source_counts = Counter()
@@ -333,7 +365,7 @@ def evaluate(train: tuple[ConlluSentence, ...], dev: tuple[ConlluSentence, ...],
         scored_sentences += 1
         mapped_gold_tokens += len(set(mapping.values()))
         mapped_predicted_tokens += len(mapping)
-        scored = _score_sentence(sentence, result, mapping)
+        scored = _score_sentence(sentence, result, mapping, analyzer)
         totals["gold"] += len(scored["gold"])
         totals["predicted"] += len(scored["predicted"])
         totals["tp"] += len(scored["true_positive"])
@@ -352,6 +384,7 @@ def evaluate(train: tuple[ConlluSentence, ...], dev: tuple[ConlluSentence, ...],
         pp_attachment_totals.update(scored["pp_attachment_diagnostics"])
         for marker, values in scored["pp_marker_attachment_diagnostics"].items():
             pp_marker_attachment_totals[marker].update(values)
+        object_nmod_pair_totals.update(scored["object_nmod_pair_diagnostics"])
         for item in result.arguments:
             if item.relation not in TARGET_RELATIONS:
                 continue
@@ -499,6 +532,15 @@ def evaluate(train: tuple[ConlluSentence, ...], dev: tuple[ConlluSentence, ...],
             for key_name, values in sorted(oblique_predicate_marker_totals.items())
         },
         "pp_attachment_diagnostics": dict(sorted(pp_attachment_totals.items())),
+        "object_nmod_pair_diagnostics": dict(sorted(object_nmod_pair_totals.items())),
+        "object_nmod_marker_training_support": {
+            "unique_pairs": len(analyzer.object_nmod_marker_counts),
+            "observations": sum(analyzer.object_nmod_marker_counts.values()),
+            "top_pairs": [
+                {"object_lemma": lemma, "marker": marker, "support": count}
+                for (lemma, marker), count in analyzer.object_nmod_marker_counts.most_common(30)
+            ],
+        },
         "pp_marker_attachment_diagnostics": {
             marker: dict(sorted(values.items()))
             for marker, values in sorted(pp_marker_attachment_totals.items())
