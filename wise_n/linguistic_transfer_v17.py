@@ -1278,11 +1278,8 @@ class EnglishLinguisticTransfer:
                         if predicate_oblique_total else 0.0
                     )
                     has_strong_predicate_marker_evidence = (
-                        (
-                            marker_support >= 2
-                            and predicate_marker_share >= 0.10
-                        )
-                        or predicate_context_support >= 2
+                        marker_support >= 2
+                        and predicate_marker_share >= 0.10
                     )
                     object_lemma = (
                         normalize_lemma(object_context_nominal.lemma)
